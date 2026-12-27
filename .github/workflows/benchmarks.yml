@@ -1,0 +1,47 @@
+name: Benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      repetitions:
+        description: Measured processes per case and workload
+        default: '30'
+        required: true
+      runtime:
+        description: CoreCLR runtime major or exact version
+        default: '10'
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - name: Benchmark
+        env:
+          REPETITIONS: ${{ inputs.repetitions }}
+          RUNTIME: ${{ inputs.runtime }}
+        run: >-
+          cargo xtask bench --native
+          --repetitions "$env:REPETITIONS"
+          --runtime "$env:RUNTIME"
+          --output artifacts/benchmarks/windows-x64.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-observations
+          path: artifacts/benchmarks

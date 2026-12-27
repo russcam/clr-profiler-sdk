@@ -1,0 +1,500 @@
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+// Copyright Russ Cam and contributors.
+//
+// Portions derived from the Elastic APM .NET agent (https://github.com/elastic/apm-agent-dotnet).
+// Original notice:
+//
+//   Licensed to Elasticsearch B.V under
+//   one or more agreements.
+//   Elasticsearch B.V licenses this file to you under the Apache 2.0 License.
+//   See the LICENSE file in the project root for more information
+//
+// Portions ported from the .NET runtime (https://github.com/dotnet/runtime).
+// Original notice:
+//
+//   Licensed to the .NET Foundation under one or more agreements.
+//   The .NET Foundation licenses this file to you under the MIT license.
+
+use crate::{ffi::*, interfaces::*};
+use crate::{GUID, HRESULT, IUnknown};
+use std::ffi::c_void;
+
+interfaces! {
+    /// Provides methods for importing and manipulating existing metadata from a portable
+    /// executable (PE) file or other source, such as a type library or a stand-alone,
+    /// run-time metadata binary.
+    #[uuid("7DAC8207-D3AE-4c75-9B67-92801A497D44")]
+    pub unsafe interface IMetaDataImport: IUnknown {
+        pub unsafe fn CloseEnum(&self, hEnum: HCORENUM);
+        pub unsafe fn CountEnum(&self, hEnum: HCORENUM, pulCount: *mut ULONG) -> HRESULT;
+        // Corrected from upstream: the native enumeration position is a value, not a pointer.
+        pub unsafe fn ResetEnum(&self, hEnum: HCORENUM, ulPos: ULONG) -> HRESULT;
+        pub unsafe fn EnumTypeDefs(&self,
+            phEnum: *mut HCORENUM,
+            rTypeDefs: *const mdTypeDef,
+            cMax: ULONG,
+            pcTypeDefs: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumInterfaceImpls(&self,
+            phEnum: *mut HCORENUM,
+            td: mdTypeDef,
+            rImpls: *mut mdInterfaceImpl,
+            cMax: ULONG,
+            pcImpls: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumTypeRefs(&self,
+            phEnum: *mut HCORENUM,
+            rTypeRefs: *mut mdTypeRef,
+            cMax: ULONG,
+            pcTypeRefs: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn FindTypeDefByName(&self,
+            szTypeDef: LPCWSTR,
+            tkEnclosingClass: mdToken,
+            ptd: *mut mdTypeDef,
+        ) -> HRESULT;
+        pub unsafe fn GetScopeProps(&self,
+            szName: *mut WCHAR,
+            cchName: ULONG,
+            pchName: *mut ULONG,
+            pmvid: *mut GUID,
+        ) -> HRESULT;
+        pub unsafe fn GetModuleFromScope(&self, pmd: *mut mdModule) -> HRESULT;
+        pub unsafe fn GetTypeDefProps(&self,
+            td: mdTypeDef,
+            szTypeDef: *mut WCHAR,
+            cchTypeDef: ULONG,
+            pchTypeDef: *mut ULONG,
+            pdwTypeDefFlags: *mut DWORD,
+            ptkExtends: *mut mdToken,
+        ) -> HRESULT;
+        pub unsafe fn GetInterfaceImplProps(&self,
+            iiImpl: mdInterfaceImpl,
+            pClass: *mut mdTypeDef,
+            ptkIface: *mut mdToken,
+        ) -> HRESULT;
+        pub unsafe fn GetTypeRefProps(&self,
+            tr: mdTypeRef,
+            ptkResolutionScope: *mut mdToken,
+            szName: *mut WCHAR,
+            cchName: ULONG,
+            pchName: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn ResolveTypeRef(&self,
+            tr: mdTypeRef,
+            riid: REFIID,
+            ppIScope: *mut *mut IUnknown,
+            ptd: *mut mdTypeDef,
+        ) -> HRESULT;
+        pub unsafe fn EnumMembers(&self,
+            phEnum: *mut HCORENUM,
+            cl: mdTypeDef,
+            rMembers: *mut mdToken,
+            cMax: ULONG,
+            pcTokens: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumMembersWithName(&self,
+            phEnum: *mut HCORENUM,
+            cl: mdTypeDef,
+            szName: LPCWSTR,
+            rMembers: *mut mdToken,
+            cMax: ULONG,
+            pcTokens: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumMethods(&self,
+            phEnum: *mut HCORENUM,
+            cl: mdTypeDef,
+            rMethods: *mut mdMethodDef,
+            cMax: ULONG,
+            pcTokens: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumMethodsWithName(&self,
+            phEnum: *mut HCORENUM,
+            cl: mdTypeDef,
+            szName: LPCWSTR,
+            rMethods: *mut mdMethodDef,
+            cMax: ULONG,
+            pcTokens: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumFields(&self,
+            phEnum: *mut HCORENUM,
+            cl: mdTypeDef,
+            rFields: *mut mdFieldDef,
+            cMax: ULONG,
+            pcTokens: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumFieldsWithName(&self,
+            phEnum: *mut HCORENUM,
+            cl: mdTypeDef,
+            szName: LPCWSTR,
+            rFields: *mut mdFieldDef,
+            cMax: ULONG,
+            pcTokens: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumParams(&self,
+            phEnum: *mut HCORENUM,
+            mb: mdMethodDef,
+            rParams: *mut mdParamDef,
+            cMax: ULONG,
+            pcTokens: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumMemberRefs(&self,
+            phEnum: *mut HCORENUM,
+            tkParent: mdToken,
+            rMemberRefs: *mut mdMemberRef,
+            cMax: ULONG,
+            pcTokens: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumMethodImpls(&self,
+            phEnum: *mut HCORENUM,
+            td: mdTypeDef,
+            rMethodBody: *mut mdToken,
+            rMethodDecl: *mut mdToken,
+            cMax: ULONG,
+            pcTokens: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumPermissionSets(&self,
+            phEnum: *mut HCORENUM,
+            tk: mdToken,
+            dwActions: DWORD,
+            rPermission: *mut mdPermission,
+            cMax: ULONG,
+            pcTokens: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn FindMember(&self,
+            td: mdTypeDef,
+            szName: LPCWSTR,
+            pvSigBlob: PCCOR_SIGNATURE,
+            cbSigBlob: ULONG,
+            pmb: *mut mdToken,
+        ) -> HRESULT;
+        pub unsafe fn FindMethod(&self,
+            td: mdTypeDef,
+            szName: LPCWSTR,
+            pvSigBlob: PCCOR_SIGNATURE,
+            cbSigBlob: ULONG,
+            pmb: *mut mdMethodDef,
+        ) -> HRESULT;
+        pub unsafe fn FindField(&self,
+            td: mdTypeDef,
+            szName: LPCWSTR,
+            pvSigBlob: PCCOR_SIGNATURE,
+            cbSigBlob: ULONG,
+            pmb: *mut mdFieldDef,
+        ) -> HRESULT;
+        pub unsafe fn FindMemberRef(&self,
+            td: mdTypeRef,
+            szName: LPCWSTR,
+            pvSigBlob: PCCOR_SIGNATURE,
+            cbSigBlob: ULONG,
+            pmr: *mut mdMemberRef,
+        ) -> HRESULT;
+        pub unsafe fn GetMethodProps(&self,
+            mb: mdMethodDef,
+            pClass: *mut mdTypeDef,
+            szMethod: *mut WCHAR,
+            cchMethod: ULONG,
+            pchMethod: *mut ULONG,
+            pdwAttr: *mut DWORD,
+            ppvSigBlob: *mut PCCOR_SIGNATURE,
+            pcbSigBlob: *mut ULONG,
+            pulCodeRVA: *mut ULONG,
+            pdwImplFlags: *mut DWORD,
+        ) -> HRESULT;
+        pub unsafe fn GetMemberRefProps(&self,
+            mr: mdMemberRef,
+            ptk: *mut mdToken,
+            szMember: *mut WCHAR,
+            cchMember: ULONG,
+            pchMember: *mut ULONG,
+            ppvSigBlob: *mut PCCOR_SIGNATURE,
+            pbSig: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumProperties(&self,
+            phEnum: *mut HCORENUM,
+            td: mdTypeDef,
+            rProperties: *mut mdProperty,
+            cMax: ULONG,
+            pcProperties: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumEvents(&self,
+            phEnum: *mut HCORENUM,
+            td: mdTypeDef,
+            rEvents: *mut mdEvent,
+            cMax: ULONG,
+            pcEvents: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetEventProps(&self,
+            ev: mdEvent,
+            pClass: *mut mdTypeDef,
+            szEvent: *mut WCHAR,
+            cchEvent: ULONG,
+            pchEvent: *mut ULONG,
+            pdwEventFlags: *mut DWORD,
+            ptkEventType: *mut mdToken,
+            pmdAddOn: *mut mdMethodDef,
+            pmdRemoveOn: *mut mdMethodDef,
+            pmdFire: *mut mdMethodDef,
+            rmdOtherMethod: *mut mdMethodDef,
+            cMax: ULONG,
+            pcOtherMethod: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumMethodSemantics(&self,
+            phEnum: *mut HCORENUM,
+            mb: mdMethodDef,
+            rEventProp: *mut mdToken,
+            cMax: ULONG,
+            pcEventProp: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetMethodSemantics(&self,
+            mb: mdMethodDef,
+            tkEventProp: mdToken,
+            pdwSemanticsFlags: *mut DWORD,
+        ) -> HRESULT;
+        pub unsafe fn GetClassLayout(&self,
+            td: mdTypeDef,
+            pdwPackSize: *mut DWORD,
+            rFieldOffset: *mut COR_FIELD_OFFSET,
+            cMax: ULONG,
+            pcFieldOffset: *mut ULONG,
+            pulClassSize: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetFieldMarshal(&self,
+            tk: mdToken,
+            ppvNativeType: *mut PCCOR_SIGNATURE,
+            pcbNativeType: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetRVA(&self,
+            tk: mdToken,
+            pulCodeRVA: *mut ULONG,
+            pdwImplFlags: *mut DWORD,
+        ) -> HRESULT;
+        pub unsafe fn GetPermissionSetProps(&self,
+            pm: mdPermission,
+            pdwAction: *mut DWORD,
+            ppvPermission: *mut *mut c_void,
+            pcbPermission: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetSigFromToken(&self,
+            mdSig: mdSignature,
+            ppvSig: *mut PCCOR_SIGNATURE,
+            pcbSig: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetModuleRefProps(&self,
+            mur: mdModuleRef,
+            szName: *mut WCHAR,
+            cchName: ULONG,
+            pchName: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumModuleRefs(&self,
+            phEnum: *mut HCORENUM,
+            rModuleRefs: *mut mdModuleRef,
+            cmax: ULONG,
+            pcModuleRefs: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetTypeSpecFromToken(&self,
+            typespec: mdTypeSpec,
+            ppvSig: *mut PCCOR_SIGNATURE,
+            pcbSig: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetNameFromToken(&self,
+            tk: mdToken,
+            pszUtf8NamePtr: *mut MDUTF8CSTR,
+        ) -> HRESULT;
+        pub unsafe fn EnumUnresolvedMethods(&self,
+            phEnum: *mut HCORENUM,
+            rMethods: *mut mdToken,
+            cMax: ULONG,
+            pcTokens: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetUserString(&self,
+            stk: mdString,
+            szString: *mut WCHAR,
+            cchString: ULONG,
+            pchString: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetPinvokeMap(&self,
+            tk: mdToken,
+            pdwMappingFlags: *mut DWORD,
+            szImportName: *mut WCHAR,
+            cchImportName: ULONG,
+            pchImportName: *mut ULONG,
+            pmrImportDLL: *mut mdModuleRef,
+        ) -> HRESULT;
+        pub unsafe fn EnumSignatures(&self,
+            phEnum: *mut HCORENUM,
+            rSignatures: *mut mdSignature,
+            cMax: ULONG,
+            pcSignatures: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumTypeSpecs(&self,
+            phEnum: *mut HCORENUM,
+            rTypeSpecs: *mut mdTypeSpec,
+            cMax: ULONG,
+            pcTypeSpecs: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumUserStrings(&self,
+            phEnum: *mut HCORENUM,
+            rStrings: *mut mdString,
+            cMax: ULONG,
+            pcStrings: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetParamForMethodIndex(&self,
+            md: mdMethodDef,
+            ulParamSeq: ULONG,
+            ppd: *mut mdParamDef,
+        ) -> HRESULT;
+        pub unsafe fn EnumCustomAttributes(&self,
+            phEnum: *mut HCORENUM,
+            tk: mdToken,
+            tkType: mdToken,
+            rCustomAttributes: *mut mdCustomAttribute,
+            cMax: ULONG,
+            pcCustomAttributes: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetCustomAttributeProps(&self,
+            cv: mdCustomAttribute,
+            ptkObj: *mut mdToken,
+            ptkType: *mut mdToken,
+            ppBlob: *mut *mut c_void,
+            pcbSize: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn FindTypeRef(&self,
+            tkResolutionScope: mdToken,
+            szName: LPCWSTR,
+            ptr: *mut mdTypeRef,
+        ) -> HRESULT;
+        pub unsafe fn GetMemberProps(&self,
+            mb: mdToken,
+            pClass: *mut mdTypeDef,
+            szMember: *mut WCHAR,
+            cchMember: ULONG,
+            pchMember: *mut ULONG,
+            pdwAttr: *mut DWORD,
+            ppvSigBlob: *mut PCCOR_SIGNATURE,
+            pcbSigBlob: *mut ULONG,
+            pulCodeRVA: *mut ULONG,
+            pdwImplFlags: *mut DWORD,
+            pdwCPlusTypeFlag: *mut DWORD,
+            ppValue: *mut UVCP_CONSTANT,
+            pcchValue: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetFieldProps(&self,
+            mb: mdToken,
+            pClass: *mut mdTypeDef,
+            szField: *mut WCHAR,
+            cchField: ULONG,
+            pchField: *mut ULONG,
+            pdwAttr: *mut DWORD,
+            ppvSigBlob: *mut PCCOR_SIGNATURE,
+            pcbSigBlob: *mut ULONG,
+            pdwCPlusTypeFlag: *mut DWORD,
+            ppValue: *mut UVCP_CONSTANT,
+            pcchValue: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetPropertyProps(&self,
+            prop: mdProperty,
+            pClass: *mut mdTypeDef,
+            szProperty: *mut WCHAR,
+            cchProperty: ULONG,
+            pchProperty: *mut ULONG,
+            pdwPropFlags: *mut DWORD,
+            ppvSig: *mut PCCOR_SIGNATURE,
+            pbSig: *mut ULONG,
+            pdwCPlusTypeFlag: *mut DWORD,
+            ppDefaultValue: *mut UVCP_CONSTANT,
+            pcchDefaultValue: *mut ULONG,
+            pmdSetter: *mut mdMethodDef,
+            pmdGetter: *mut mdMethodDef,
+            rmdOtherMethod: *mut mdMethodDef,
+            cMax: ULONG,
+            pcOtherMethod: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetParamProps(&self,
+            tk: mdParamDef,
+            pmd: *mut mdMethodDef,
+            pulSequence: *mut ULONG,
+            szName: *mut WCHAR,
+            cchName: ULONG,
+            pchName: *mut ULONG,
+            pdwAttr: *mut DWORD,
+            pdwCPlusTypeFlag: *mut DWORD,
+            ppValue: *mut UVCP_CONSTANT,
+            pcchValue: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetCustomAttributeByName(&self,
+            tkObj: mdToken,
+            szName: LPCWSTR,
+            ppData: *mut *mut c_void,
+            pcbData: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn IsValidToken(&self, tk: mdToken) -> BOOL;
+        pub unsafe fn GetNestedClassProps(&self,
+            tdNestedClass: mdTypeDef,
+            ptdEnclosingClass: *mut mdTypeDef,
+        ) -> HRESULT;
+        pub unsafe fn GetNativeCallConvFromSig(&self,
+            pvSig: *const c_void,
+            cbSig: ULONG,
+            pCallConv: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn IsGlobal(&self, pd: mdToken, pbGlobal: *mut int) -> HRESULT;
+    }
+
+    /// Extends the IMetaDataImport interface to provide the capability of working
+    /// with generic types.
+    #[uuid("FCE5EFA0-8BBA-4F8E-A036-8F2022B08466")]
+    pub unsafe interface IMetaDataImport2: IMetaDataImport {
+        pub unsafe fn EnumGenericParams(&self,
+            phEnum: *mut HCORENUM,
+            tk: mdToken,
+            rGenericParams: *mut mdGenericParam,
+            cMax: ULONG,
+            pcGenericParams: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetGenericParamProps(&self,
+            gp: mdGenericParam,
+            pulParamSeq: *mut ULONG,
+            pdwParamFlags: *mut DWORD,
+            ptOwner: *mut mdToken,
+            reserved: *mut DWORD,
+            wzname: *mut WCHAR,
+            cchName: ULONG,
+            pchName: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetMethodSpecProps(&self,
+            mi: mdMethodSpec,
+            tkParent: *mut mdToken,
+            ppvSigBlob: *mut PCCOR_SIGNATURE,
+            pcbSigBlob: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn EnumGenericParamConstraints(&self,
+            phEnum: *mut HCORENUM,
+            tk: mdGenericParam,
+            rGenericParamConstraints: *mut mdGenericParamConstraint,
+            cMax: ULONG,
+            pcGenericParamConstraints: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn GetGenericParamConstraintProps(&self,
+            gpc: mdGenericParamConstraint,
+            ptGenericParam: *mut mdGenericParam,
+            ptkConstraintType: *mut mdToken,
+        ) -> HRESULT;
+        pub unsafe fn GetPEKind(&self,
+            pdwPEKind: *mut DWORD,
+            pdwMAchine: *mut DWORD,
+        ) -> HRESULT;
+        pub unsafe fn GetVersionString(&self,
+            pwzBuf: *mut WCHAR,
+            ccBufSize: DWORD,
+            pccBufSize: *mut DWORD,
+        ) -> HRESULT;
+        pub unsafe fn EnumMethodSpecs(&self,
+            phEnum: *mut HCORENUM,
+            tk: mdToken,
+            rMethodSpecs: *mut mdMethodSpec,
+            cMax: ULONG,
+            pcMethodSpecs: *mut ULONG,
+        ) -> HRESULT;
+    }
+}

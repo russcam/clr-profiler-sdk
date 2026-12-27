@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+// Copyright Russ Cam and contributors.
+//
+// Portions derived from the Elastic APM .NET agent (https://github.com/elastic/apm-agent-dotnet).
+// Original notice:
+//
+//   Licensed to Elasticsearch B.V under
+//   one or more agreements.
+//   Elasticsearch B.V licenses this file to you under the Apache 2.0 License.
+//   See the LICENSE file in the project root for more information
+//
+// Portions ported from the .NET runtime (https://github.com/dotnet/runtime).
+// Original notice:
+//
+//   Licensed to the .NET Foundation under one or more agreements.
+//   The .NET Foundation licenses this file to you under the MIT license.
+
+use crate::{ffi::*, interfaces::*};
+use crate::{GUID, HRESULT, IUnknown};
+use std::ffi::c_void;
+
+interfaces! {
+    #[uuid("211EF15B-5317-4438-B196-DEC87B887693")]
+    pub unsafe interface IMetaDataAssemblyEmit: IUnknown {
+        pub unsafe fn DefineAssembly(&self,
+            pbPublicKey: *const c_void,
+            cbPublicKey: ULONG,
+            ulHashAlgId: ULONG,
+            szName: LPCWSTR,
+            pMetaData: *const ASSEMBLYMETADATA,
+            dwAssemblyFlags: DWORD,
+            pmda: *mut mdAssembly,
+        ) -> HRESULT;
+        pub unsafe fn DefineAssemblyRef(&self,
+            pbPublicKeyOrToken: *const c_void,
+            cbPublicKeyOrToken: ULONG,
+            szName: LPCWSTR,
+            pMetaData: *const ASSEMBLYMETADATA,
+            pbHashValue: *const c_void,
+            cbHashValue: ULONG,
+            dwAssemblyRefFlags: DWORD,
+            pmdar: *mut mdAssemblyRef,
+        ) -> HRESULT;
+        // Corrected from upstream: DefineFile is an ABI slot before DefineExportedType.
+        pub unsafe fn DefineFile(&self, szName: LPCWSTR, pbHashValue: *const c_void,
+            cbHashValue: ULONG, dwFileFlags: DWORD, pmdf: *mut mdFile) -> HRESULT;
+        pub unsafe fn DefineExportedType(&self,
+            szName: LPCWSTR,
+            tkImplementation: mdToken,
+            tkTypeDef: mdTypeDef,
+            dwExportedTypeFlags: DWORD,
+            pmdct: *mut mdExportedType,
+        ) -> HRESULT;
+        pub unsafe fn DefineManifestResource(&self,
+            szName: LPCWSTR,
+            tkImplementation: mdToken,
+            dwOffset: DWORD,
+            dwResourceFlags: DWORD,
+            pmdmr: *mut mdManifestResource,
+        ) -> HRESULT;
+        pub unsafe fn SetAssemblyProps(&self,
+            pma: mdAssembly,
+            pbPublicKey: *const c_void,
+            cbPublicKey: ULONG,
+            ulHashAlgId: ULONG,
+            szName: LPCWSTR,
+            pMetaData: *const ASSEMBLYMETADATA,
+            dwAssemblyFlags: DWORD,
+        ) -> HRESULT;
+        pub unsafe fn SetAssemblyRefProps(&self,
+            ar: mdAssemblyRef,
+            pbPublicKeyOrToken: *const c_void,
+            cbPublicKeyOrToken: ULONG,
+            szName: LPCWSTR,
+            pMetaData: *const ASSEMBLYMETADATA,
+            pbHashValue: *const c_void,
+            cbHashValue: ULONG,
+            dwAssemblyRefFlags: DWORD,
+        ) -> HRESULT;
+        pub unsafe fn SetFileProps(&self,
+            file: mdFile,
+            pbHashValue: *const c_void,
+            cbHashValue: ULONG,
+            dwFileFlags: DWORD,
+        ) -> HRESULT;
+        pub unsafe fn SetExportedTypeProps(&self,
+            ct: mdExportedType,
+            tkImplementation: mdToken,
+            tkTypeDef: mdTypeDef,
+            dwExportedTypeFlags: DWORD,
+        ) -> HRESULT;
+        pub unsafe fn SetManifestResourceProps(&self,
+            mr: mdManifestResource,
+            tkImplementation: mdToken,
+            dwOffset: DWORD,
+            dwResourceFlags: DWORD,
+        ) -> HRESULT;
+    }
+}

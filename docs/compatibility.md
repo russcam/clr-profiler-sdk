@@ -1,0 +1,39 @@
+# Compatibility
+
+The SDK only claims support for platforms and runtimes on which its integration tests actually run.
+Compiling for a target is not evidence that a profiler works there.
+
+## Platforms and runtimes
+
+| Platform | Runtime | Status |
+| --- | --- | --- |
+| Windows x64 | CoreCLR .NET 10, .NET 11 | Tested in CI |
+| Linux x64 (glibc) | CoreCLR .NET 10, .NET 11 | Tested in CI |
+| Windows/Linux ARM64, Windows x86 | | Not yet tested |
+| macOS (x64, ARM64), Linux musl | | Not yet tested |
+| Older CoreCLR releases | | Not tested; initialization requires `ICorProfilerInfo3` or later |
+| .NET Framework | | Not tested |
+| Native AOT, Mono | | Unsupported: these runtimes do not implement the CoreCLR profiling API |
+
+The CI integration tests run every example profiler, the failure-containment and shutdown suites, and stress runs with tiered compilation, ReadyToRun and 64 collectible load contexts, on each tested platform and runtime.
+Native ABI probes against the official headers run on Windows x64.
+
+## Capabilities
+
+| Capability | Raw binding | Safe API |
+| --- | --- | --- |
+| Callbacks (`ICorProfilerCallback` 1-11) | All 95 callback slots | Typed contexts for initialization, JIT, module load, allocation, exception, GC and ReJIT callbacks; `unsafe` `raw_*` methods for the rest |
+| `ICorProfilerInfo` 1-15 | All interfaces | Negotiated with `QueryInterface`; scoped operations exposed through contexts |
+| Metadata import and emit | `IMetaDataImport(2)`, `IMetaDataEmit(2)`, assembly import/emit, dispenser | Type and method lookup and enumeration, module, scope, type and assembly snapshots, user strings, type, member and assembly references, local signatures |
+| IL replacement | Available | At JIT time and through ReJIT |
+| Managed assembly loading | Available | Loader definition and injection behind the `il` feature |
+| Stack snapshots | Available | Synchronous snapshots of the current thread during allocation and exception callbacks |
+| EventPipe, object handles, allocation sampling | Available | None yet |
+| Attach and detach | Raw interfaces | `InitializeForAttach` is rejected |
+| Enter/leave/tail-call hooks | Function-pointer declarations | None; register-preserving stubs are not provided |
+
+Default integration runs disable tiered compilation and ReadyToRun for deterministic coverage, and separate runs enable both.
+The stress runs exercise scoped metadata lookup in collectible contexts; they do not establish support for arbitrary IL rewriting or ReJIT of collectible code.
+Single-file applications and ReJIT of generic instantiations have not been validated.
+
+See the [roadmap](roadmap.md) for planned work.

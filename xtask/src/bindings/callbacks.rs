@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Russ Cam and contributors.
+
+//! Generate the raw callback trait and static callback dispatch from the binding declarations.
+//!
+//! Checked-in output is compiled normally; consumers need no code generation.
+use super::docs::{Contracts, method_docs, parameter_docs};
+use super::text::{generated_header, read_text, split_license_header, strip, write_text};
+use crate::Result;
+use std::path::Path;
+
+/// Callback methods with typed dispatch instead of a raw default.
+const SPECIAL: &[(&str, &str)] = &[
+    ("Initialize", "object.initialize(pICorProfilerInfoUnk)"),
+    ("Shutdown", "object.shutdown()"),
+    (
+        "InitializeForAttach",
+        "Err(crate::Error::Unsupported(\"dynamic attachment\"))",
+    ),
+    (
+        "JITCompilationStarted",
+        "object.jit_started(functionId, fIsSafeToBlock != 0)",
+    ),
+    (
+        "JITCompilationFinished",
+        "object.user.jit_compilation_finished(crate::JitCompilationFinished { function_id: functionId, status: hrStatus })",
+    ),
+    (
+        "ModuleLoadFinished",
+        "object.module_loaded(moduleId, hrStatus)",
+    ),
+    ("ObjectAllocated", "object.allocated(objectId, classId)"),
+    ("ExceptionThrown", "object.exception(thrownObjectId)"),
+    (
+        "GarbageCollectionStarted",
+        "object.gc_started(cGenerations, generationCollected, reason)",
+    ),
+    (
+        "GarbageCollectionFinished",
+        "object.user.garbage_collection_finished()",
+    ),
+    (
+        "GetReJITParameters",
+        "object.rejit_parameters(moduleId, methodId, pFunctionControl)",
+    ),
+    (
+        "ReJITCompilationFinished",
+        "object.user.rejit_compilation_finished(crate::RejitCompilationFinished { function_id: functionId, rejit_id: rejitId, status: hrStatus })",
+    ),
+];
+
+/// Callback outputs the CLR expects initialized when the profiler does not decide.
+const DEFAULTS: &[(&str, &str)] = &[
+    (
+        "JITCachedFunctionSearchStarted",
+        "if !pbUseCachedFunction.is_null() {\n        // SAFETY: CLR supplies writable callback output storage when non-null.\n        unsafe { *pbUseCachedFunction = 1; } }",
+    ),
+    (
+        "JITInlining",
+        "if !pfShouldInline.is_null() {\n        // SAFETY: CLR supplies writable callback output storage when non-null.\n        unsafe { *pfShouldInline = 1; } }",
+    ),
+    (
+        "LoadAsNotificationOnly",
+        "if !pbNotificationOnly.is_null() {\n        // SAFETY: CLR supplies writable callback output storage when non-null.\n        unsafe { *pbNotificationOnly = 0; } }",
+    ),
+];
+
+const TRAIT: &[&str] = &[
+    "use crate::{sys::*, Result};\nuse std::ffi::c_void;\nuse crate::sys::AbiTransferable;\n",
+    "/// Implement the synchronous CLR notifications your profiler needs; defaults do nothing.\n///\n/// Callbacks can be concurrent and reentrant. Keep blocking, allocation and locks\n/// within each callback's CLR restrictions; borrowed contexts cannot escape.\n/// Returned errors become HRESULTs and do not automatically disable later callbacks.\n/// An unwinding panic is contained and disables subsequent user callbacks, including\n/// user shutdown. Abort-mode panics and native faults cannot be contained.\n/// Raw callbacks retain the full native pointer, GC and thread contracts.\n#[allow(unused_variables, non_snake_case, clippy::too_many_arguments)]\n",
+    "pub trait Profiler: Send + Sync + Default + 'static {\n",
+    "    /// Configure event masks and requirements before normal callbacks are dispatched. Failure prevents activation.\n    fn initialize(&self, context: &crate::ProfilerContext<'_>) -> Result { Ok(()) }\n",
+    "    /// Release profiler-owned resources after SDK native operations have drained. Other user callbacks may still overlap; do not call CLR APIs here.\n    fn shutdown(&self) -> Result { Ok(()) }\n",
+    "    /// Observe initial JIT compilation and optionally replace its IL. Metadata access requires `event.safe_to_block`.\n    fn jit_compilation_started(&self, context: &crate::JitContext<'_>, event: crate::JitCompilationStarted) -> Result { Ok(()) }\n",
+    "    /// Observe a completed JIT attempt. Inspect the HRESULT; repeated compilation of a function is possible.\n    fn jit_compilation_finished(&self, event: crate::JitCompilationFinished) -> Result { Ok(()) }\n",
+    "    /// Observe a module load result. The context only permits metadata access after successful loading.\n    fn module_load_finished(&self, context: &crate::ModuleContext<'_>, event: crate::ModuleLoadFinished) -> Result { Ok(()) }\n",
+    "    /// Observe an allocation while the object context is valid. Enable both allocation event-mask flags at startup.\n    fn object_allocated(&self, context: &crate::ObjectContext<'_>, event: crate::ObjectAllocated) -> Result { Ok(()) }\n",
+    "    /// Observe a thrown managed exception while its object context is valid, even if the exception is later caught.\n    fn exception_thrown(&self, context: &crate::ObjectContext<'_>, event: crate::ExceptionThrown) -> Result { Ok(()) }\n",
+    "    /// Observe collection start. Generation flags borrow CLR storage only for this callback.\n    fn garbage_collection_started(&self, event: crate::GarbageCollectionStarted<'_>) -> Result { Ok(()) }\n",
+    "    /// Observe collection completion. Keep work short while the runtime completes GC notifications.\n    fn garbage_collection_finished(&self) -> Result { Ok(()) }\n",
+    "    /// Supply replacement IL for a requested method recompilation. The context is valid only during this callback.\n    fn get_rejit_parameters(&self, context: &crate::RejitContext<'_>) -> Result { Ok(()) }\n",
+    "    /// Observe a completed ReJIT attempt; inspect the HRESULT to determine success.\n    fn rejit_compilation_finished(&self, event: crate::RejitCompilationFinished) -> Result { Ok(()) }\n",
+];
+
+const DISPATCH: &str = "#![allow(non_snake_case, unused_variables, clippy::too_many_arguments)]\nuse crate::{sys::*, Profiler};\nuse crate::sys::AbiTransferable;\nuse std::{ffi::c_void, ptr::NonNull};\nuse super::Object;\n";
+
+const INPUT: &str = "crates/clr-profiler-sys/bindings/icor_profiler_callback.rs.in";
+
+const IUNKNOWN: &str = "crate::sys::IUnknownVTable { QueryInterface: super::object_query::<P>, AddRef: super::object_add_ref::<P>, Release: super::object_release::<P> }";
+
+struct Method {
+    name: String,
+    parameters: Vec<(String, String)>,
+}
+
+struct Interface {
+    name: String,
+    parent: String,
+    methods: Vec<Method>,
+}
+
+/// Snake-case a callback name, keeping JIT/ReJIT/GC acronyms as one word.
+pub(super) fn snake(name: &str) -> String {
+    let name = name
+        .replace("ReJIT", "Rejit")
+        .replace("JIT", "Jit")
+        .replace("GC", "Gc");
+    // Emulates `(?<!^)(?=[A-Z][a-z])`: an underscore before every interior
+    // uppercase letter that starts a capitalized word.
+    let characters: Vec<char> = name.chars().collect();
+    let mut output = String::with_capacity(name.len() + 8);
+    for (index, &character) in characters.iter().enumerate() {
+        if index > 0
+            && character.is_ascii_uppercase()
+            && characters
+                .get(index + 1)
+                .is_some_and(char::is_ascii_lowercase)
+        {
+            output.push('_');
+        }
+        output.push(character);
+    }
+    output.to_lowercase()
+}
+
+fn interfaces(root: &Path) -> Result<Vec<Interface>> {
+    let source = read_text(&root.join(INPUT))?;
+    let source = regex!(r"//[^\n]*").replace_all(&source, "");
+    let mut interfaces = Vec::new();
+    for found in
+        regex!(r"(?s)pub unsafe interface (\w+): (\w+)\s*\{(.*?)\n    \}").captures_iter(&source)
+    {
+        if !found[1].starts_with("ICorProfilerCallback") {
+            continue;
+        }
+        let mut methods = Vec::new();
+        for method in
+            regex!(r"(?s)pub (?:unsafe )?fn (\w+)\((.*?)\)\s*->\s*(\w+);").captures_iter(&found[3])
+        {
+            let parameters = method[2]
+                .replace("&self", "")
+                .split(',')
+                .filter(|argument| !strip(argument).is_empty())
+                .map(|argument| {
+                    let (name, ty) = strip(argument).split_once(':').ok_or_else(|| {
+                        format!(
+                            "Unrecognized callback parameter in {}: {argument}",
+                            &method[1]
+                        )
+                    })?;
+                    Ok((strip(name).to_string(), strip(ty).to_string()))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            methods.push(Method {
+                name: method[1].to_string(),
+                parameters,
+            });
+        }
+        interfaces.push(Interface {
+            name: found[1].to_string(),
+            parent: found[2].to_string(),
+            methods,
+        });
+    }
+    Ok(interfaces)
+}
+
+fn lookup(table: &[(&str, &'static str)], method: &str) -> Option<&'static str> {
+    table
+        .iter()
+        .find(|(name, _)| *name == method)
+        .map(|(_, value)| *value)
+}
+
+/// Write the `Profiler` trait with raw callback defaults and the static vtables.
+pub(super) fn generate(root: &Path, contracts: &Contracts) -> Result<()> {
+    let input = root.join(INPUT);
+    let source = read_text(&input)?;
+    let (header, _) = split_license_header(&source, &input)?;
+    let header = generated_header(header, INPUT) + "\n";
+    let mut trait_source = header.clone() + &TRAIT.concat();
+    let mut dispatch = header + DISPATCH;
+    for Interface {
+        name,
+        parent,
+        methods,
+    } in interfaces(root)?
+    {
+        for Method {
+            name: method,
+            parameters,
+        } in &methods
+        {
+            let function = snake(method);
+            let abi_parameters = parameters
+                .iter()
+                .map(|(name, ty)| format!("{name}: <{ty} as AbiTransferable>::Abi"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let separator = if abi_parameters.is_empty() { "" } else { ", " };
+            let signature =
+                format!("this: NonNull<NonNull<{name}VTable>>{separator}{abi_parameters}");
+            let arguments = parameters
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let special = lookup(SPECIAL, method);
+            if special.is_none() {
+                let names: Vec<String> = parameters.iter().map(|(name, _)| name.clone()).collect();
+                let documentation = parameter_docs(contracts, &name, method, &names)?;
+                let mut native = method_docs(contracts, &name, method);
+                if native.is_empty() {
+                    native = format!("/// Native {name}::{method}.\n");
+                }
+                let separator = if parameters.is_empty() { "" } else { ", " };
+                trait_source.push_str(&format!(
+                    "{native}{documentation}    ///\n    /// # Safety\n    /// Arguments are valid only for this callback. Obey the official thread/GC rules.\n    #[allow(unused_variables)]\n    unsafe fn raw_{function}(&self{separator}{abi_parameters}) -> Result {{ Ok(()) }}\n"
+                ));
+            }
+            let defaults = lookup(DEFAULTS, method).unwrap_or_default();
+            let call = special.map_or_else(
+                || format!("object.user.raw_{function}({arguments})"),
+                str::to_string,
+            );
+            let unsafe_call = special.is_none()
+                || matches!(
+                    method.as_str(),
+                    "Initialize" | "GarbageCollectionStarted" | "GetReJITParameters"
+                );
+            let (safety, expression) = if unsafe_call {
+                (
+                    "// SAFETY: dispatch is synchronous within the native callback; CLR-supplied\n    // arguments and borrowed interfaces remain valid until this call returns.\n    ",
+                    format!("unsafe {{ {call} }}"),
+                )
+            } else {
+                ("", call)
+            };
+            let lifecycle = matches!(
+                method.as_str(),
+                "Initialize" | "InitializeForAttach" | "Shutdown"
+            );
+            dispatch.push_str(&format!(
+                "unsafe extern \"system\" fn {function}<P: Profiler>({signature}) -> HRESULT {{\n    // SAFETY: CLR calls the vtable with this live COM object's first field.\n    let object = unsafe {{ &*this.as_ptr().cast::<Object<P>>() }};\n    {defaults}\n    {safety}object.invoke({lifecycle}, || {expression})\n}}\n"
+            ));
+        }
+        let fields = methods
+            .iter()
+            .map(|method| format!("            {}: {}::<P>", method.name, snake(&method.name)))
+            .collect::<Vec<_>>()
+            .join(",\n");
+        let parent_value = if parent == "IUnknown" {
+            IUNKNOWN.to_string()
+        } else {
+            format!("Object::<P>::{}", parent.to_uppercase())
+        };
+        dispatch.push_str(&format!(
+            "impl<P: Profiler> Object<P> {{\n    pub(super) const {}: {name}VTable = {name}VTable {{\n        parent: {parent_value},\n{fields}\n    }};\n}}\n",
+            name.to_uppercase()
+        ));
+    }
+    trait_source.push_str("}\n");
+    let crate_source = root.join("crates/clr-profiler/src");
+    write_text(&crate_source.join("raw_callbacks.rs"), &trait_source)?;
+    write_text(&crate_source.join("dispatch/generated.rs"), &dispatch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snake_case_matches_the_lookahead_rules() {
+        assert_eq!(snake("Initialize"), "initialize");
+        assert_eq!(snake("JITCompilationStarted"), "jit_compilation_started");
+        assert_eq!(snake("GetReJITParameters"), "get_rejit_parameters");
+        assert_eq!(
+            snake("GarbageCollectionStarted"),
+            "garbage_collection_started"
+        );
+        assert_eq!(snake("RootReferences2"), "root_references2");
+        assert_eq!(
+            snake("COMClassicVTableCreated"),
+            "com_classicv_table_created"
+        );
+        assert_eq!(snake("GetReJITParametersAB"), "get_rejit_parametersab");
+        assert_eq!(snake("MovedReferences"), "moved_references");
+        assert_eq!(snake("Ab"), "ab");
+    }
+}

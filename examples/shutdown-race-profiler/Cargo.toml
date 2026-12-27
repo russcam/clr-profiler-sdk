@@ -1,0 +1,20 @@
+[package]
+build = "../build.rs"
+name = "shutdown-race-profiler"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+clr-profiler.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "shutdown-race-profiler"
+path = "../run.rs"

@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Russ Cam and contributors.
+
+#![doc = include_str!("../README.md")]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
+#[cfg(feature = "il")]
+pub use clr_profiler_il as il;
+pub use clr_profiler_sys as sys;
+
+#[doc(hidden)]
+pub mod dispatch;
+mod error;
+mod events;
+mod raw_callbacks;
+mod runtime;
+pub use error::{Error, Result};
+pub use events::*;
+pub use raw_callbacks::Profiler;
+#[cfg(feature = "il")]
+pub use runtime::{AssemblyLoader, AssemblyLoaderOptions};
+pub use runtime::{
+    AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, AssemblyVersion, Capabilities,
+    ClassInfo, EventMask, JitContext, MetadataScopeInfo, MethodInfo, ModuleContext, ModuleInfo,
+    ModuleMetadata, ObjectContext, ProfilerContext, RejitContext, RejitRequester, RuntimeInfo,
+    StackFrame, StackSnapshotSummary, TypeInfo,
+};
+
+/// Export the CLR class-factory and unload entry points for one [`Profiler`] type.
+///
+/// Invoke once at crate scope in a `cdylib`. `clsid` must be a canonical GUID string
+/// without braces; invalid strings fail at compile time. Configure the CLR with
+/// the same CLSID and the absolute path to the built native library.
+/// On Windows/MSVC, use the consumer build script from the crate-level guide to
+/// mark these exports `PRIVATE` in the import library and avoid LNK4104.
+///
+/// ```
+/// use clr_profiler::prelude::*;
+/// #[derive(Default)]
+/// struct MyProfiler;
+/// impl Profiler for MyProfiler {
+///     fn initialize(&self, context: &ProfilerContext<'_>) -> Result {
+///         context.set_event_mask(EventMask::JIT_COMPILATION)
+///     }
+/// }
+/// export_profiler!(MyProfiler, clsid = "B74E3B42-182D-4E43-89C0-37E954B81820");
+/// ```
+#[macro_export]
+macro_rules! export_profiler {
+    ($profiler:ty, clsid = $clsid:literal) => {
+        /// CLR entry point returning the requested interface on this profiler's class factory.
+        ///
+        /// # Safety
+        /// Non-null `class` and `iid` must point to readable GUIDs. `output` must
+        /// point to writable pointer storage. The caller owns and must release
+        /// the COM reference returned on success.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "system" fn DllGetClassObject(
+            class: *const $crate::sys::GUID,
+            iid: *const $crate::sys::GUID,
+            output: *mut *mut ::core::ffi::c_void,
+        ) -> i32 {
+            const CLSID: $crate::sys::GUID = $crate::dispatch::parse_guid($clsid);
+            // SAFETY: forwarded native entry contract; null pointers are checked internally.
+            unsafe { $crate::dispatch::get_class_object::<$profiler>(&CLSID, class, iid, output) }
+        }
+        /// Report whether native COM objects or server locks prevent unloading.
+        /// Returns `S_OK` (zero) when none remain and `S_FALSE` (one) otherwise.
+        #[unsafe(no_mangle)]
+        pub extern "system" fn DllCanUnloadNow() -> i32 {
+            $crate::dispatch::can_unload()
+        }
+    };
+}
+
+/// Common types and registration macro for a minimal profiler.
+pub mod prelude {
+    pub use crate::{
+        Error, EventMask, JitCompilationStarted, JitContext, Profiler, ProfilerContext, Result,
+        export_profiler,
+    };
+}

@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+// Copyright Russ Cam and contributors.
+//
+// Portions derived from the Elastic APM .NET agent (https://github.com/elastic/apm-agent-dotnet).
+// Original notice:
+//
+//   Licensed to Elasticsearch B.V under
+//   one or more agreements.
+//   Elasticsearch B.V licenses this file to you under the Apache 2.0 License.
+//   See the LICENSE file in the project root for more information
+//
+// Portions derived from clr-profiler (https://github.com/camdenreslink/clr-profiler).
+// Original notice:
+//
+//   Copyright 2019 Camden Reslink
+//   MIT License
+//   https://github.com/camdenreslink/clr-profiler
+//
+//   Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+//   and associated documentation files (the "Software"), to deal in the Software without restriction,
+//   including without limitation the rights to use, copy, modify, merge, publish, distribute,
+//   sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+//   furnished to do so, subject to the following conditions:
+//
+//   The above copyright notice and this permission notice shall be included in all copies or
+//   substantial portions of the Software.
+//
+//   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+//   BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+//   NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+//   DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+//   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+#![allow(non_upper_case_globals)]
+
+use crate::{
+    cil::{
+        FatSectionClause, FatSectionHeader, Instruction, Section, check_flag, il_u32,
+        nearest_multiple,
+    },
+    error::Error,
+    ffi::{mdToken, mdTokenNil},
+};
+use std::fmt::{Display, Formatter};
+
+use bitflags::bitflags;
+
+bitflags! {
+    /// Method header flags
+    #[repr(transparent)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct CorILMethodFlags: u8 {
+        /// Native CIL header/exception encoding constant `CorILMethod_FatFormat`.
+        const CorILMethod_FatFormat = 0x3;
+        /// Native CIL header/exception encoding constant `CorILMethod_TinyFormat`.
+        const CorILMethod_TinyFormat = 0x2;
+        /// Native CIL header/exception encoding constant `CorILMethod_MoreSects`.
+        const CorILMethod_MoreSects = 0x8;
+        /// Native CIL header/exception encoding constant `CorILMethod_InitLocals`.
+        const CorILMethod_InitLocals = 0x10;
+        /// Native CIL header/exception encoding constant `CorILMethod_FormatShift`.
+        const CorILMethod_FormatShift = 3;
+        /// Native CIL header/exception encoding constant `CorILMethod_FormatMask`.
+        const CorILMethod_FormatMask = ((1 << CorILMethodFlags::CorILMethod_FormatShift.bits()) - 1);
+        /// Native CIL header/exception encoding constant `CorILMethod_SmallFormat`.
+        const CorILMethod_SmallFormat = 0x0000;
+        /// Native CIL header/exception encoding constant `CorILMethod_TinyFormat1`.
+        const CorILMethod_TinyFormat1 = 0x0006;
+    }
+}
+
+#[derive(Debug)]
+/// A fat method header with explicit code size, stack bound, locals and section flags.
+pub struct FatMethodHeader {
+    more_sects: bool,
+    init_locals: bool,
+    max_stack: u16,
+    code_size: u32,
+    local_var_sig_tok: u32,
+}
+
+impl FatMethodHeader {
+    /// Encoded size of the supported three-DWORD fat header, in bytes.
+    pub const SIZE: u8 = 12;
+}
+
+#[derive(Debug)]
+/// A one-byte header for a method with at most 63 code bytes and no locals or extra sections.
+pub struct TinyMethodHeader {
+    code_size: u8,
+}
+
+impl TinyMethodHeader {
+    /// Implicit maximum stack depth of a tiny method body.
+    pub const MAX_STACK: u8 = 8;
+}
+
+#[derive(Debug)]
+/// A decoded tiny or fat method header. Constructors do not verify the corresponding IL.
+pub enum MethodHeader {
+    /// Fat header carrying explicit stack and local-signature information.
+    Fat(FatMethodHeader),
+    /// Compact header with an implicit stack bound of eight.
+    Tiny(TinyMethodHeader),
+}
+
+impl MethodHeader {
+    /// creates a tiny method header
+    pub fn tiny(code_size: u8) -> MethodHeader {
+        MethodHeader::Tiny(TinyMethodHeader { code_size })
+    }
+
+    /// creates a fat method header
+    pub fn fat(
+        more_sects: bool,
+        init_locals: bool,
+        max_stack: u16,
+        code_size: u32,
+        local_var_sig_tok: u32,
+    ) -> Self {
+        MethodHeader::Fat(FatMethodHeader {
+            more_sects,
+            init_locals,
+            max_stack,
+            code_size,
+            local_var_sig_tok,
+        })
+    }
+
+    /// Decode a header from the start of a method body, rejecting unsupported or truncated headers.
+    pub fn from_bytes(method_il: &[u8]) -> Result<Self, Error> {
+        let header_flags = *method_il.first().ok_or(Error::InvalidMethodHeader)?;
+        if Self::is_tiny(header_flags) {
+            let code_size = method_il[0] >> (CorILMethodFlags::CorILMethod_FormatShift.bits() - 1);
+            Ok(MethodHeader::Tiny(TinyMethodHeader { code_size }))
+        } else if Self::is_fat(header_flags) {
+            if method_il.len() < 12 || method_il[1] >> 4 != 3 {
+                return Err(Error::InvalidMethodHeader);
+            }
+            let more_sects = Self::more_sects(header_flags);
+            let init_locals = Self::init_locals(header_flags);
+            let max_stack = u16::from_le_bytes([method_il[2], method_il[3]]);
+            let code_size = il_u32(method_il, 4)?;
+            let local_var_sig_tok = il_u32(method_il, 8)?;
+            Ok(MethodHeader::Fat(FatMethodHeader {
+                more_sects,
+                init_locals,
+                max_stack,
+                code_size,
+                local_var_sig_tok,
+            }))
+        } else {
+            Err(Error::InvalidMethodHeader)
+        }
+    }
+
+    /// Encode the stored representation. Fields, instructions and section sizes must already be consistent.
+    pub fn into_bytes(&self) -> Vec<u8> {
+        match &self {
+            MethodHeader::Fat(header) => {
+                let mut bytes = Vec::with_capacity(FatMethodHeader::SIZE as usize);
+                let mut flags = CorILMethodFlags::CorILMethod_FatFormat.bits();
+                if header.more_sects {
+                    flags |= CorILMethodFlags::CorILMethod_MoreSects.bits();
+                }
+                if header.init_locals {
+                    flags |= CorILMethodFlags::CorILMethod_InitLocals.bits();
+                }
+                bytes.push(flags);
+                bytes.push(FatMethodHeader::SIZE.reverse_bits());
+                bytes.extend_from_slice(&header.max_stack.to_le_bytes());
+                bytes.extend_from_slice(&header.code_size.to_le_bytes());
+                bytes.extend_from_slice(&header.local_var_sig_tok.to_le_bytes());
+                bytes
+            }
+            MethodHeader::Tiny(header) => {
+                let byte = header.code_size << 2 | CorILMethodFlags::CorILMethod_TinyFormat.bits();
+                vec![byte]
+            }
+        }
+    }
+
+    /// Instructions start and end
+    pub fn instructions(&self) -> (usize, usize) {
+        match self {
+            MethodHeader::Fat(header) => (
+                FatMethodHeader::SIZE as usize,
+                (FatMethodHeader::SIZE as usize + header.code_size as usize).saturating_sub(1),
+            ),
+            MethodHeader::Tiny(header) => (1, header.code_size as usize),
+        }
+    }
+
+    /// Return the module-scoped local-variable StandAloneSig token, or zero for a tiny header.
+    pub fn local_var_sig_tok(&self) -> u32 {
+        match self {
+            MethodHeader::Fat(header) => header.local_var_sig_tok,
+            MethodHeader::Tiny(_) => mdTokenNil,
+        }
+    }
+
+    /// Set the local-variable signature on a fat header; a tiny header is left unchanged.
+    /// The token must belong to the destination module when installing the emitted IL.
+    pub fn set_local_var_sig_tok(&mut self, token: mdToken) {
+        match self {
+            MethodHeader::Fat(header) => header.local_var_sig_tok = token,
+            MethodHeader::Tiny(_) => (),
+        }
+    }
+
+    /// Return the declared stack bound, or eight for a tiny header; no control-flow analysis is performed.
+    pub fn max_stack(&self) -> u16 {
+        match self {
+            MethodHeader::Fat(header) => header.max_stack,
+            MethodHeader::Tiny(_) => TinyMethodHeader::MAX_STACK as u16,
+        }
+    }
+
+    /// Return the stored instruction byte count, excluding the header and extra sections.
+    pub fn code_size(&self) -> u32 {
+        match self {
+            MethodHeader::Fat(header) => header.code_size,
+            MethodHeader::Tiny(header) => header.code_size as u32,
+        }
+    }
+
+    fn more_sects(method_header_flags: u8) -> bool {
+        check_flag(
+            method_header_flags,
+            CorILMethodFlags::CorILMethod_MoreSects.bits(),
+        )
+    }
+    fn init_locals(method_header_flags: u8) -> bool {
+        check_flag(
+            method_header_flags,
+            CorILMethodFlags::CorILMethod_InitLocals.bits(),
+        )
+    }
+
+    fn is_tiny(method_header_flags: u8) -> bool {
+        // Check only the 2 least significant bits
+        (method_header_flags & 0b00000011) == CorILMethodFlags::CorILMethod_TinyFormat.bits()
+    }
+
+    fn is_fat(method_header_flags: u8) -> bool {
+        // Check only the 2 least significant bits
+        (method_header_flags & 0b00000011) == CorILMethodFlags::CorILMethod_FatFormat.bits()
+    }
+}
+
+#[derive(Debug)]
+/// Decoded method header, instructions and extra sections.
+///
+/// `Method` is a structural view for inspection and encoding. Use [`crate::MethodEditor`]
+/// for transformations: it relocates branches, switch targets and exception regions.
+/// Public fields can be made inconsistent; encoding does not verify CLR semantics.
+pub struct Method {
+    /// Header describing the stored instruction stream.
+    pub header: MethodHeader,
+    /// Instructions in bytecode order; branch operands are relative byte offsets.
+    pub instructions: Vec<Instruction>,
+    /// Extra sections following the aligned instruction stream, including exception clauses.
+    pub sections: Vec<Section>,
+}
+
+impl Method {
+    /// Creates a tiny method with the given instructions. If the code size
+    /// of the instructions is greater than 63 bytes, an error result is returned.
+    pub fn tiny(instructions: Vec<Instruction>) -> Result<Self, Error> {
+        let code_size: usize = instructions.iter().map(|i| i.len()).sum();
+        if code_size > 63 {
+            Err(Error::InvalidCil)
+        } else {
+            Ok(Method {
+                header: MethodHeader::tiny(code_size as u8),
+                instructions,
+                sections: vec![],
+            })
+        }
+    }
+
+    /// Decode a method body from its header through its instructions and extra sections.
+    ///
+    /// Rejects truncation and malformed encodings. This is not stack, type or token
+    /// verification; use [`crate::MethodEditor::parse`] for label-boundary validation.
+    pub fn new(body: &[u8]) -> Result<Self, Error> {
+        let header = MethodHeader::from_bytes(body)?;
+        let (instructions_start, instructions_end) = header.instructions();
+        if header.code_size() == 0 {
+            return Err(Error::InvalidCil);
+        }
+        let instruction_bytes = body
+            .get(instructions_start..=instructions_end)
+            .ok_or(Error::InvalidCil)?;
+        let instructions = Self::instructions_from_bytes(instruction_bytes)?;
+        let sections = match &header {
+            MethodHeader::Fat(header) if header.more_sects => {
+                // Sections are DWORD aligned
+                let sections_start = nearest_multiple(4, instructions_end + 1);
+                let sections_bytes = body
+                    .get(sections_start..)
+                    .ok_or(Error::InvalidSectionHeader)?;
+                Self::sections_from_bytes(sections_bytes)?
+            }
+            _ => vec![], // only fat headers with the more sections flag set have additional sections
+        };
+        Ok(Method {
+            header,
+            instructions,
+            sections,
+        })
+    }
+
+    /// Promote small exception sections to fat sections so offsets cannot truncate.
+    pub(crate) fn expand_small_sections_to_fat(&mut self) {
+        match &mut self.header {
+            MethodHeader::Fat(header) if header.more_sects => {
+                for section in &mut self.sections {
+                    if let Section::SmallSection(section_header, clauses) = section {
+                        let fat_section_header = FatSectionHeader {
+                            is_eh_table: section_header.is_eh_table,
+                            more_sects: section_header.more_sects,
+                            data_size: (FatSectionHeader::LENGTH
+                                + (FatSectionClause::LENGTH * clauses.len()))
+                                as u32,
+                        };
+
+                        let fat_section_clauses: Vec<FatSectionClause> = clauses
+                            .iter()
+                            .map(|c| FatSectionClause {
+                                flag: c.flag,
+                                try_offset: c.try_offset as u32,
+                                try_length: c.try_length as u32,
+                                handler_offset: c.handler_offset as u32,
+                                handler_length: c.handler_length as u32,
+                                class_token_or_filter_offset: c.class_token_or_filter_offset,
+                            })
+                            .collect();
+                        *section = Section::FatSection(fat_section_header, fat_section_clauses);
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+
+    /// Encode the stored representation. Fields, instructions and section sizes must already be consistent.
+    pub fn into_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut header_bytes = self.header.into_bytes();
+        bytes.append(&mut header_bytes);
+        let mut instructions = self.instructions_to_bytes();
+        let instructions_len = instructions.len();
+        bytes.append(&mut instructions);
+        let mut section_bytes = self.sections_to_bytes(instructions_len);
+        bytes.append(&mut section_bytes);
+        bytes
+    }
+
+    fn instructions_from_bytes(il: &[u8]) -> Result<Vec<Instruction>, Error> {
+        let mut index = 0;
+        let mut instructions = Vec::new();
+        while index < il.len() {
+            let il = &il[index..];
+            let instruction = Instruction::from_bytes(il)?;
+            index += instruction.len();
+            instructions.push(instruction);
+        }
+        Ok(instructions)
+    }
+
+    fn sections_from_bytes(il: &[u8]) -> Result<Vec<Section>, Error> {
+        if il.is_empty() {
+            return Err(Error::InvalidSectionHeader);
+        }
+        let mut index = 0;
+        let mut sections = Vec::new();
+        while index < il.len() {
+            let section = Section::from_bytes(&il[index..])?;
+            let more = match &section {
+                Section::FatSection(h, _) => h.more_sects,
+                Section::SmallSection(h, _) => h.more_sects,
+            };
+            index += section.data_size();
+            sections.push(section);
+            if !more {
+                break;
+            }
+            index = nearest_multiple(4, index);
+            if index >= il.len() {
+                return Err(Error::InvalidSectionHeader);
+            }
+        }
+        Ok(sections)
+    }
+
+    fn instructions_to_bytes(&self) -> Vec<u8> {
+        self.instructions
+            .iter()
+            .flat_map(|i| i.into_bytes())
+            .collect()
+    }
+
+    fn sections_to_bytes(&self, instruction_len: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        match &self.header {
+            MethodHeader::Fat(header) if header.more_sects => {
+                // Sections must be DWORD aligned. Add zero padding at the end of instructions to achieve alignment.
+                let padding_byte_size = nearest_multiple(4, instruction_len) - instruction_len;
+                bytes.resize(padding_byte_size, 0);
+                let mut section_bytes = self.sections.iter().flat_map(|s| s.into_bytes()).collect();
+                bytes.append(&mut section_bytes);
+            }
+            _ => (),
+        }
+        bytes
+    }
+}
+
+impl Display for Method {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("Method");
+        let instructions = self.instructions_to_bytes();
+        d.field("header", &self.header.into_bytes())
+            .field("instructions", &instructions);
+
+        match &self.header {
+            MethodHeader::Fat(header) if header.more_sects => {
+                let padding_byte_size =
+                    nearest_multiple(4, instructions.len()) - instructions.len();
+                if padding_byte_size > 0 {
+                    d.field("alignment", &vec![0; padding_byte_size]);
+                }
+            }
+            _ => (),
+        };
+
+        if !self.sections.is_empty() {
+            d.field(
+                "sections",
+                &self
+                    .sections
+                    .iter()
+                    .map(|s| s.into_bytes())
+                    .collect::<Vec<_>>(),
+            );
+        }
+
+        d.finish()
+    }
+}

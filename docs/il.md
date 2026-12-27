@@ -1,0 +1,64 @@
+# IL and metadata
+
+## Editing method bodies
+
+`clr-profiler-il` provides two views of a method body:
+
+- `Method` parses the header, instructions and exception-handling sections, and encodes them back to bytes.
+  It is a structural view for inspection.
+- `MethodEditor` is the editing API.
+  It converts relative branch targets, switch targets and exception-region boundaries to stable labels before editing, widens short branches (including `leave.s`) when they no longer fit, emits fat exception sections when needed, and rejects edits that would split a prefix from its instruction.
+
+```rust
+use clr_profiler_il::{Instruction, MethodEditor};
+
+let mut method = MethodEditor::parse(&[10, 0x17, 0x2a])?;
+let first = method.labels().next().unwrap();
+method.insert_before(first, [Instruction::nop()])?;
+let body = method.emit(method.max_stack())?;
+# Ok::<(), clr_profiler_il::Error>(())
+```
+
+Inserting before a label leaves the label attached to the original instruction, so branches to it skip the inserted code.
+An entry probe inserted before the first instruction is therefore outside any original `try` region.
+
+Emission validates structure, not semantics.
+The caller must supply a sufficient max stack and correct call signatures, tokens, locals and exception-handling semantics.
+There is no automatic stack inference for arbitrary calls.
+Invalid and reserved opcodes are rejected by the editor.
+
+Opcode constants and byte decoding tables are generated from the .NET runtime's `opcode.def`; see the [development guide](development.md#opcodes).
+
+## Signatures
+
+`Signature::parse` supports method, field, local variable and method specification blobs, including generic parameters and instantiations, arrays, custom modifiers, function pointers and vararg sentinels.
+Parsing bounds counts by the input length and nesting depth by 64.
+It does not resolve tokens, check generic constraints or verify legality.
+
+## Metadata
+
+The callback-scoped `ModuleMetadata` supports type and method lookup, method enumeration, user strings, type, member and assembly references and local signature emission.
+Native enumeration handles are closed automatically, including on errors.
+Emitted metadata belongs to the CLR; copied names and signatures belong to Rust.
+No wrapper keeps a module loaded.
+Emission APIs whose correctness depends on token validity are `unsafe`.
+
+## Installing IL
+
+`JitContext::set_il` (during `jit_compilation_started`) and `RejitContext::set_il` (during `get_rejit_parameters`) install a new method body.
+Both are `unsafe`: syntax, stack bounds, call signatures, metadata tokens, control flow and exception semantics are the caller's responsibility.
+`replace_return_i32` is a checked alternative that emits a known-valid body for methods with the supported signature.
+
+## Examples
+
+- The [instrumentation example](../examples/instrumentation-profiler/src/lib.rs) replaces a method body at JIT time.
+- The [coverage example](../examples/coverage-profiler/src/lib.rs) emits a member reference and inserts a counter call at method entry, and grows a method containing a `switch` and `try`/`finally` by 200 `nop`s to exercise relocation.
+- The [entry/exit example](../examples/entry-exit-profiler/README.md) calls managed probes on entry and on every normal return.
+- The [ReJIT example](../examples/rejit-profiler/src/lib.rs) requests recompilation and supplies the new body.
+
+## Testing
+
+Unit fixtures compare 15 compiler-produced method bodies with `System.Reflection.Metadata` results (code bytes, max stack, exception-clause counts and normalized round trips).
+Fuzzing exercises malformed bodies and signatures and editor round trips.
+These tests validate structure; they do not prove that a transformation preserves program meaning.
+Branch coverage, automatic max-stack inference and ILVerify-based differential testing are not implemented.

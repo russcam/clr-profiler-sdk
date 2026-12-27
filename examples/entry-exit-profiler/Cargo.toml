@@ -1,0 +1,20 @@
+[package]
+name = "entry-exit-profiler"
+version = "0.1.0"
+build = "../build.rs"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+clr-profiler.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "entry-exit-profiler"
+path = "../run.rs"

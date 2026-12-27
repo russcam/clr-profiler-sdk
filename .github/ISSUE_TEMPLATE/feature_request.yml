@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest a new capability or an API improvement.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe the profiling scenario and why the current API does not cover it.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: |
+        Describe the API or behavior you would like.
+        If it involves CLR callbacks or native interfaces, mention the relevant threading, lifetime and blocking restrictions.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Raw `clr_profiler::sys` calls, workarounds or other designs you have tried.

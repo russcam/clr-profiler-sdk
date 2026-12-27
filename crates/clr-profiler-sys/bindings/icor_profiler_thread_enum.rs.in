@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+// Copyright Russ Cam and contributors.
+//
+// Portions derived from the Elastic APM .NET agent (https://github.com/elastic/apm-agent-dotnet).
+// Original notice:
+//
+//   Licensed to Elasticsearch B.V under
+//   one or more agreements.
+//   Elasticsearch B.V licenses this file to you under the Apache 2.0 License.
+//   See the LICENSE file in the project root for more information
+//
+// Portions ported from the .NET runtime (https://github.com/dotnet/runtime).
+// Original notice:
+//
+//   Licensed to the .NET Foundation under one or more agreements.
+//   The .NET Foundation licenses this file to you under the MIT license.
+
+use crate::{ffi::*, interfaces::*};
+use crate::{GUID, HRESULT, IUnknown};
+use std::ffi::c_void;
+
+interfaces! {
+    #[uuid("571194F7-25ED-419F-AA8B-7016B3159701")]
+    pub unsafe interface ICorProfilerThreadEnum: IUnknown {
+    pub unsafe fn Skip(&self, celt: ULONG) -> HRESULT;
+    pub unsafe fn Reset(&self) -> HRESULT;
+    pub unsafe fn Clone(&self, ppEnum: *mut *mut ICorProfilerThreadEnum) -> HRESULT;
+    pub unsafe fn GetCount(&self, pcelt: *mut ULONG) -> HRESULT;
+    pub unsafe fn Next(&self,
+        celt: ULONG,
+        ids: *mut ThreadID,
+        pceltFetched: *mut ULONG,
+    ) -> HRESULT;
+    }
+}

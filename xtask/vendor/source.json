@@ -1,0 +1,7 @@
+{
+  "repository": "https://github.com/dotnet/runtime",
+  "revision": "6d574553e558082e62acb45eec182efb57f44762",
+  "source": "src/coreclr/inc/opcode.def",
+  "destination": "xtask/vendor/opcode.def",
+  "sha256": "53da8edf795fef2ae49f363b3681548ee7ae9e8428f2b319870127d896f6bdec"
+}

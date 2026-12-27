@@ -1,0 +1,59 @@
+name: Bug report
+description: Report incorrect behavior, a crash or a build failure.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug.
+        Please report security vulnerabilities privately instead; see the security policy.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the problem, and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: |
+        A minimal profiler and managed application that reproduce the problem are the most helpful.
+        Include the callbacks and SDK operations involved.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: SDK version
+      description: Crate version, or the commit if you build from source.
+      placeholder: clr-profiler 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and architecture
+      placeholder: Windows 11 x64, Ubuntu 24.04 x64
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: .NET runtime version
+      description: The output of `dotnet --list-runtimes` for the runtime the application uses.
+      placeholder: Microsoft.NETCore.App 10.0.16
+    validations:
+      required: true
+  - type: input
+    id: rust
+    attributes:
+      label: Rust version
+      description: The output of `rustc --version`.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and stack traces
+      description: Profiler output, managed exceptions or a native stack trace. Remove secrets and customer data.
+      render: text

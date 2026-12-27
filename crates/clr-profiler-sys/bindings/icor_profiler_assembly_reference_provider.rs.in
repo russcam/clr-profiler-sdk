@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+// Copyright Russ Cam and contributors.
+//
+// Portions derived from the Elastic APM .NET agent (https://github.com/elastic/apm-agent-dotnet).
+// Original notice:
+//
+//   Licensed to Elasticsearch B.V under
+//   one or more agreements.
+//   Elasticsearch B.V licenses this file to you under the Apache 2.0 License.
+//   See the LICENSE file in the project root for more information
+//
+// Portions ported from the .NET runtime (https://github.com/dotnet/runtime).
+// Original notice:
+//
+//   Licensed to the .NET Foundation under one or more agreements.
+//   The .NET Foundation licenses this file to you under the MIT license.
+
+use crate::{ffi::*, interfaces::*};
+use crate::{GUID, HRESULT, IUnknown};
+use std::ffi::c_void;
+
+interfaces! {
+    /// Enables the profiler to inform the common language runtime (CLR) of assembly references
+    /// that the profiler will add in the ICorProfilerCallback::ModuleLoadFinished callback.
+    ///
+    /// Supported in the .NET Framework 4.5.2 and later versions
+    #[uuid("66A78C24-2EEF-4F65-B45F-DD1D8038BF3C")]
+    pub unsafe interface ICorProfilerAssemblyReferenceProvider: IUnknown {
+        /// Informs the CLR of an assembly reference that the profiler plans to add in
+        /// the ModuleLoadFinished callback.
+        pub fn AddAssemblyReference(
+            &self,
+            pAssemblyRefInfo: *const COR_PRF_ASSEMBLY_REFERENCE_INFO,
+        ) -> HRESULT;
+    }
+}

@@ -1,0 +1,11 @@
+* text=auto
+*.rs text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+# Binary CIL fixtures must never undergo Git newline conversion.
+crates/clr-profiler-il/tests/fixtures/managed/*.bin binary
+crates/clr-profiler-il/tests/fixtures/managed/*.il binary
+*.def text eol=lf
+*.rs.in text eol=lf
+# Preserve the pinned upstream file byte-for-byte, including its final blank line.
+xtask/vendor/opcode.def whitespace=-blank-at-eof

@@ -1,0 +1,1695 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Russ Cam and contributors.
+
+//! Independent managed-oracle assertions over CLR integration logs.
+//!
+//! Managed fixtures print expectations decoded with reflection or PE metadata.
+//! These checks compare them with profiler observations and exact execution order.
+use regex::Regex;
+use serde_json::{Map, Value};
+use std::{collections::BTreeSet, fmt::Debug, fs, path::Path, sync::LazyLock};
+
+type Check<T = ()> = std::result::Result<T, String>;
+
+/// Profilers whose CLR logs have an independent managed oracle.
+pub(crate) fn covers(profiler: &str) -> bool {
+    matches!(
+        profiler,
+        "module-profiler" | "entry-exit-profiler" | "assembly-loader-profiler"
+    )
+}
+
+/// Read a child log as strict UTF-8 with universal newlines.
+pub(crate) fn read_log(log: &Path) -> crate::Result<String> {
+    let bytes = fs::read(log).map_err(|e| format!("cannot read {}: {e}", log.display()))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|e| format!("{} is not valid UTF-8: {e}", log.display()))?;
+    Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
+}
+
+/// Check one profiler log produced in `mode` (a success run or a negative control).
+pub(crate) fn verify(profiler: &str, mode: &str, output: &str) -> Check {
+    match (profiler, mode) {
+        ("module-profiler", "success") => module_metadata(output, true),
+        ("module-profiler", "summary") => module_metadata(output, false),
+        ("entry-exit-profiler", "success") => entry_exit(output, true, true),
+        ("entry-exit-profiler", "hook-only" | "no-hook") => {
+            let hook = mode == "hook-only";
+            entry_exit(output, false, hook)?;
+            absent(output, "SDK_ENTRY_EXIT_INSTRUMENTED")?;
+            if !hook {
+                present(output, "SDK_PROBES_UNAVAILABLE")?;
+            }
+            Ok(())
+        }
+        ("assembly-loader-profiler", _) => assembly_loader(output, LoaderMode::parse(mode)?),
+        _ => Err(format!("no {mode:?} oracle for {profiler}")),
+    }
+}
+
+fn ensure(condition: bool, message: impl FnOnce() -> String) -> Check {
+    if condition { Ok(()) } else { Err(message()) }
+}
+
+fn present(output: &str, marker: &str) -> Check {
+    ensure(output.contains(marker), || {
+        format!("missing marker {marker:?}")
+    })
+}
+
+fn absent(output: &str, marker: &str) -> Check {
+    ensure(!output.contains(marker), || {
+        format!("unexpected marker {marker:?}")
+    })
+}
+
+fn presence(output: &str, marker: &str, expected: bool) -> Check {
+    if expected {
+        present(output, marker)
+    } else {
+        absent(output, marker)
+    }
+}
+
+fn pattern(source: &str) -> Check<Regex> {
+    Regex::new(source).map_err(|e| format!("invalid oracle pattern {source:?}: {e}"))
+}
+
+fn group<'h>(captures: &regex::Captures<'h>, index: usize) -> &'h str {
+    captures.get(index).map_or("", |m| m.as_str())
+}
+
+/// Python `str.splitlines()` over text whose newlines were already normalized.
+fn lines(output: &str) -> Vec<&str> {
+    let breaks = |c: char| {
+        matches!(
+            c,
+            '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}'
+        )
+    };
+    let mut lines: Vec<_> = output.split(breaks).collect();
+    if output.is_empty() || output.ends_with(breaks) {
+        lines.pop();
+    }
+    lines
+}
+
+/// Python `int(text, 16)` for the signed, optionally `0x`-prefixed values in logs.
+fn hex(text: &str) -> Check<i64> {
+    let trimmed = text.trim();
+    let (negative, unsigned) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let digits = unsigned
+        .strip_prefix("0x")
+        .or_else(|| unsigned.strip_prefix("0X"))
+        .unwrap_or(unsigned);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("invalid hexadecimal value {text:?}"));
+    }
+    let value = i64::from_str_radix(digits, 16)
+        .map_err(|e| format!("hexadecimal value {text:?} is out of range: {e}"))?;
+    Ok(if negative { -value } else { value })
+}
+
+/// Python `len(bytes.fromhex(text))`: whitespace may separate, never split, bytes.
+fn hex_len(text: &str) -> Check<usize> {
+    let mut count = 0;
+    let mut chars = text.chars();
+    while let Some(high) = chars.next() {
+        if matches!(high, ' ' | '\t' | '\n' | '\r' | '\x0b' | '\x0c') {
+            continue;
+        }
+        let low = chars.next();
+        if !high.is_ascii_hexdigit() || !low.is_some_and(|l| l.is_ascii_hexdigit()) {
+            return Err(format!("invalid instruction bytes {text:?}"));
+        }
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// Python truthiness of a decoded JSON value.
+fn truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        Some(Value::Number(value)) => value.as_f64().is_some_and(|n| n != 0.0),
+        Some(Value::String(value)) => !value.is_empty(),
+        Some(Value::Array(value)) => !value.is_empty(),
+        Some(Value::Object(value)) => !value.is_empty(),
+    }
+}
+
+fn excerpt(value: &impl Debug) -> String {
+    let text = format!("{value:?}");
+    if text.chars().count() <= 240 {
+        return text;
+    }
+    let mut short: String = text.chars().take(240).collect();
+    short.push_str("...");
+    short
+}
+
+fn item<T: Debug>(value: Option<&T>) -> String {
+    value.map_or_else(|| "<none>".into(), excerpt)
+}
+
+/// Compare sequences and report the first difference with both lengths.
+fn same<T: PartialEq + Debug>(what: &str, observed: &[T], expected: &[T]) -> Check {
+    if observed == expected {
+        return Ok(());
+    }
+    let index = observed
+        .iter()
+        .zip(expected)
+        .position(|(a, b)| a != b)
+        .unwrap_or_else(|| observed.len().min(expected.len()));
+    Err(format!(
+        "{what} differs at item {index}: observed {}, expected {} ({} observed, {} expected items)",
+        item(observed.get(index)),
+        item(expected.get(index)),
+        observed.len(),
+        expected.len()
+    ))
+}
+
+fn object_difference(observed: &Map<String, Value>, expected: &Map<String, Value>) -> String {
+    let keys: BTreeSet<_> = observed.keys().chain(expected.keys()).collect();
+    keys.into_iter()
+        .filter(|key| observed.get(*key) != expected.get(*key))
+        .map(|key| {
+            format!(
+                "{key}: observed {}, expected {}",
+                item(observed.get(key)),
+                item(expected.get(key))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Parse `key=value` fields of a native assembly snapshot line like the oracle JSON.
+fn fields(line: &str) -> Check<Map<String, Value>> {
+    static FIELD: LazyLock<Check<Regex>> =
+        LazyLock::new(|| pattern(r#"(\w+)=("[^"]*"|\[[^\]]*\]|\S+)"#));
+    let regex = FIELD.as_ref().map_err(Clone::clone)?;
+    let mut values = Map::new();
+    for captures in regex.captures_iter(line) {
+        values.insert(
+            group(&captures, 1).to_owned(),
+            Value::String(group(&captures, 2).to_owned()),
+        );
+    }
+    values.remove("module");
+    let inner = |text: &str| {
+        let mut chars = text.chars();
+        chars.next();
+        chars.next_back();
+        chars.as_str().to_owned()
+    };
+    for (name, value) in &mut values {
+        let Value::String(text) = value else {
+            continue;
+        };
+        match name.as_str() {
+            "name" | "culture" => *text = inner(text),
+            "public_key" | "key" | "hash" => *text = inner(text).replace(", ", ""),
+            "token" | "flags" | "hash_algorithm" => {
+                *value = Value::from(hex(text).map_err(|e| format!("{name} in {line:?}: {e}"))?);
+            }
+            _ => {}
+        }
+    }
+    Ok(values)
+}
+
+/// Lines matching `(?m)^{prefix}.+$`: the prefix plus at least one character.
+fn records<'h>(output: &'h str, prefix: &str) -> Vec<&'h str> {
+    output
+        .split('\n')
+        .filter(|line| {
+            line.strip_prefix(prefix)
+                .is_some_and(|rest| !rest.is_empty())
+        })
+        .collect()
+}
+
+/// Compare full manifests and reference rows to independent managed PE decoding.
+fn assembly_metadata(output: &str) -> Check {
+    let expected = lines(output)
+        .into_iter()
+        .filter_map(|line| line.strip_prefix("ASSEMBLY_EXPECTED="))
+        .map(|json| {
+            serde_json::from_str::<Value>(json)
+                .map_err(|e| format!("invalid ASSEMBLY_EXPECTED JSON: {e}"))
+        })
+        .collect::<Check<Vec<_>>>()?;
+    ensure(expected.len() == 3, || {
+        format!(
+            "missing assembly metadata expectations: observed {} ASSEMBLY_EXPECTED lines, expected 3",
+            expected.len()
+        )
+    })?;
+    present(output, "ASSEMBLY_METADATA_UNLOADED=1")?;
+    let scope = pattern(r#"SDK_METADATA module=(\S+) name="[^"]+" mvid=(\S+)"#)?;
+    let scopes: Vec<_> = scope
+        .captures_iter(output)
+        .map(|c| (group(&c, 1), group(&c, 2).to_lowercase()))
+        .collect();
+    for assembly in &expected {
+        let object = assembly
+            .as_object()
+            .ok_or("ASSEMBLY_EXPECTED is not a JSON object")?;
+        let name = object
+            .get("name")
+            .map_or_else(String::new, Value::to_string);
+        let mvid = object
+            .get("mvid")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("ASSEMBLY_EXPECTED for {name} has no string mvid"))?;
+        let references = object
+            .get("references")
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("ASSEMBLY_EXPECTED for {name} has no references array"))?;
+        let manifest: Map<String, Value> = object
+            .iter()
+            .filter(|(key, _)| !matches!(key.as_str(), "mvid" | "references"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        let modules: Vec<_> = scopes
+            .iter()
+            .filter(|(_, value)| value == mvid)
+            .map(|(module, _)| *module)
+            .collect();
+        ensure(!modules.is_empty(), || {
+            format!("no callback metadata for assembly {name} (mvid {mvid})")
+        })?;
+        for module in modules {
+            let manifests = records(output, &format!("SDK_ASSEMBLY module={module} "));
+            ensure(manifests.len() == 1, || {
+                format!(
+                    "expected one SDK_ASSEMBLY line for module {module} ({name}), observed {}",
+                    manifests.len()
+                )
+            })?;
+            let observed = fields(manifests[0])?;
+            ensure(observed == manifest, || {
+                format!(
+                    "assembly manifest of {name} (module {module}) differs from managed PE decoding: {}",
+                    object_difference(&observed, &manifest)
+                )
+            })?;
+            let rows = records(output, &format!("SDK_ASSEMBLY_REF module={module} "));
+            let count = references.len();
+            let summary = format!("SDK_ASSEMBLY_REFS module={module} count={count}");
+            ensure(output.split('\n').any(|line| line == summary), || {
+                format!(
+                    "missing {summary:?} for {name}; managed PE decoding found {count} \
+                         references, the profiler printed {} rows",
+                    rows.len()
+                )
+            })?;
+            let mut keyed = rows
+                .into_iter()
+                .map(|row| {
+                    let fields = fields(row)?;
+                    let token = fields
+                        .get("token")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| format!("SDK_ASSEMBLY_REF has no token: {row:?}"))?;
+                    Ok((token, fields))
+                })
+                .collect::<Check<Vec<_>>>()?;
+            keyed.sort_by_key(|(token, _)| *token);
+            ensure(keyed.len() == count, || {
+                format!(
+                    "observed {} SDK_ASSEMBLY_REF rows for module {module} ({name}), expected {count} from managed PE decoding",
+                    keyed.len()
+                )
+            })?;
+            for (index, ((_, observed), expected)) in keyed.iter().zip(references).enumerate() {
+                let expected = expected
+                    .as_object()
+                    .ok_or("assembly reference expectation is not a JSON object")?;
+                ensure(observed == expected, || {
+                    format!(
+                        "assembly reference {index} of {name} (module {module}) differs from managed PE decoding: {}",
+                        object_difference(observed, expected)
+                    )
+                })?;
+            }
+        }
+    }
+    // Require buffers, all key kinds, and more than one enumeration batch.
+    let synthetic = &expected[2];
+    let culture = synthetic.get("culture");
+    ensure(culture.and_then(Value::as_str) == Some("en-US"), || {
+        format!(
+            "synthetic assembly culture: observed {}, expected \"en-US\"",
+            item(culture)
+        )
+    })?;
+    let name = synthetic
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or("synthetic assembly has no name")?;
+    let units = name.encode_utf16().count() * 2;
+    ensure(units > 400, || {
+        format!("synthetic assembly name is {units} UTF-16 bytes, expected more than 400")
+    })?;
+    let references = synthetic
+        .get("references")
+        .and_then(Value::as_array)
+        .ok_or("synthetic assembly has no references")?;
+    for row in references {
+        let length = row
+            .get("name")
+            .and_then(Value::as_str)
+            .map_or(0, |name| name.chars().count());
+        ensure(length > 300, || {
+            format!("synthetic reference name has {length} characters, expected more than 300")
+        })?;
+    }
+    ensure(references.len() == 70, || {
+        format!(
+            "synthetic assembly has {} references, expected 70",
+            references.len()
+        )
+    })?;
+    let kinds: BTreeSet<_> = references
+        .iter()
+        .map(|row| match row.get("key_kind") {
+            Some(Value::String(kind)) => kind.clone(),
+            other => item(other),
+        })
+        .collect();
+    let expected_kinds: BTreeSet<_> = ["none", "token", "public_key"].map(String::from).into();
+    ensure(kinds == expected_kinds, || {
+        format!("synthetic reference key kinds: observed {kinds:?}, expected {expected_kinds:?}")
+    })?;
+    ensure(references.iter().all(|row| truthy(row.get("hash"))), || {
+        "every synthetic reference needs a non-empty hash".into()
+    })?;
+    let signed = &expected[1];
+    ensure(
+        truthy(signed.get("public_key")) && !truthy(signed.get("references")),
+        || {
+            format!(
+                "second assembly needs a public key and no references: public_key {}, references {}",
+                item(signed.get("public_key")),
+                item(signed.get("references"))
+            )
+        },
+    )
+}
+
+/// Compare native snapshots to reflection from the independently executing fixture.
+fn module_metadata(output: &str, details: bool) -> Check {
+    assembly_metadata(output)?;
+    let expected = pattern(
+        r"MODULE_EXPECTED name=(\S+) mvid=(\S+) metadata_version=(\S+) token=(\S+) types=(\d+)",
+    )?;
+    let expected = expected
+        .captures(output)
+        .ok_or("missing managed module metadata expectations (MODULE_EXPECTED)")?;
+    let (name, mvid, version, token, count) = (
+        group(&expected, 1),
+        group(&expected, 2).to_lowercase(),
+        group(&expected, 3),
+        group(&expected, 4),
+        group(&expected, 5),
+    );
+    let observed = pattern(
+        r#"SDK_METADATA module=(\S+) name="([^"]+)" mvid=(\S+) metadata_version="([^"]+)" token=(\S+)"#,
+    )?;
+    let module = observed
+        .captures_iter(output)
+        .find(|c| {
+            group(c, 2) == name
+                && group(c, 3).to_lowercase() == mvid
+                && group(c, 4) == version
+                && group(c, 5) == token
+        })
+        .map(|c| group(&c, 1))
+        .ok_or_else(|| {
+            format!(
+                "no native metadata snapshot matches managed reflection: {}",
+                group(&expected, 0)
+            )
+        })?;
+    let escaped = regex::escape(module);
+    ensure(
+        pattern(&format!(
+            r#"SDK_MODULE id={escaped} name="{}" path=".+""#,
+            regex::escape(name)
+        ))?
+        .is_match(output),
+        || format!("missing SDK_MODULE id={module} name=\"{name}\" with a path"),
+    )?;
+    if !details {
+        return ensure(
+            !output.contains("SDK_TYPE ") && !output.contains("SDK_METHOD "),
+            || "summary mode must not list SDK_TYPE or SDK_METHOD details".into(),
+        );
+    }
+    let types = pattern(&format!(
+        r#"SDK_TYPE module={escaped} token=(\S+) name="([^"]+)" attributes=(\S+)"#
+    ))?;
+    let types: Vec<_> = types
+        .captures_iter(output)
+        .map(|c| (group(&c, 1), group(&c, 2), group(&c, 3)))
+        .collect();
+    let count: usize = count
+        .parse()
+        .map_err(|e| format!("invalid MODULE_EXPECTED type count {count:?}: {e}"))?;
+    ensure(types.len() == count, || {
+        format!(
+            "module {module} lists {} SDK_TYPE rows, managed reflection found {count} types",
+            types.len()
+        )
+    })?;
+    let expected_type = pattern(r"TYPE_EXPECTED name=(\S+) token=(\S+) attributes=(\S+)")?;
+    let expected_type = expected_type
+        .captures(output)
+        .ok_or("missing managed type metadata expectation (TYPE_EXPECTED)")?;
+    let (type_name, type_token, attributes) = (
+        group(&expected_type, 1),
+        group(&expected_type, 2),
+        group(&expected_type, 3),
+    );
+    ensure(types.contains(&(type_token, type_name, attributes)), || {
+        format!("no SDK_TYPE row matches {}", group(&expected_type, 0))
+    })?;
+    let expected_method = pattern(r"METHOD_EXPECTED name=(\S+) token=(\S+)")?;
+    let expected_method = expected_method
+        .captures(output)
+        .ok_or("missing managed method metadata expectation (METHOD_EXPECTED)")?;
+    let (method, method_token) = (group(&expected_method, 1), group(&expected_method, 2));
+    ensure(
+        pattern(&format!(
+            r#"SDK_METHOD module={escaped} token={} type="{}" name="{}" signature=\[00, 00, 08\]"#,
+            regex::escape(method_token),
+            regex::escape(type_name),
+            regex::escape(method)
+        ))?
+        .is_match(output),
+        || {
+            format!(
+                "no SDK_METHOD row for {type_name}::{method} ({method_token}) with signature [00, 00, 08] in module {module}"
+            )
+        },
+    )
+}
+
+type IlRow = (String, String, String);
+
+/// Assert exact managed execution order, not just the presence of probe logs.
+fn entry_exit(output: &str, profiled: bool, hook: bool) -> Check {
+    if hook {
+        present(
+            output,
+            "DYNAMIC_PROBES_READY dynamic=True methods=2 module=",
+        )?;
+    } else {
+        absent(output, "DYNAMIC_PROBES_READY")?;
+    }
+    if profiled {
+        present(
+            output,
+            "SDK_PROBE_MODULE name=Sdk.DynamicProbes version=1.0.0.0",
+        )?;
+        let rewritten: Vec<_> = pattern(r"SDK_ENTRY_EXIT_INSTRUMENTED returns=(\d+)")?
+            .captures_iter(output)
+            .map(|c| group(&c, 1).to_owned())
+            .collect();
+        ensure(
+            !rewritten.is_empty()
+                && rewritten
+                    .iter()
+                    .all(|count| count.parse::<u64>().is_ok_and(|n| n >= 2)),
+            || {
+                format!(
+                    "every SDK_ENTRY_EXIT_INSTRUMENTED needs returns>=2; observed {rewritten:?}"
+                )
+            },
+        )?;
+    }
+    let mut expected = Vec::new();
+    for (value, result) in [
+        (-1, Some(-10)),
+        (0, Some(11)),
+        (1, Some(13)),
+        (2, Some(17)),
+        (3, Some(19)),
+        (4, Some(23)),
+        (5, Some(29)),
+        (6, Some(31)),
+        (-2, None),
+    ] {
+        expected.push(format!("CALL value={value}"));
+        if profiled {
+            expected.push("PROBE_ENTER".into());
+        }
+        expected.push(format!("BODY value={value}"));
+        if value != -1 {
+            expected.push(format!("FINALLY value={value}"));
+        }
+        match result {
+            None => expected.push(format!("THROW value={value}")),
+            Some(result) => {
+                if profiled {
+                    expected.push("PROBE_EXIT".into());
+                }
+                expected.push(format!("RETURN value={value} result={result}"));
+            }
+        }
+    }
+    let observed: Vec<String> = lines(output)
+        .into_iter()
+        .filter(|line| {
+            ["CALL ", "BODY ", "FINALLY ", "RETURN ", "THROW ", "PROBE_"]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+        })
+        .map(String::from)
+        .collect();
+    same("entry/exit execution order", &observed, &expected)?;
+    present(output, "ENTRY_EXIT_RESULT sum=133 finally=8")?;
+    let expected_il: Vec<IlRow> = pattern(r"IL_EXPECTED offset=(\S+) opcode=(\S+) bytes=(\S+)")?
+        .captures_iter(output)
+        .map(|c| {
+            (
+                group(&c, 1).to_owned(),
+                group(&c, 2).to_owned(),
+                group(&c, 3).to_owned(),
+            )
+        })
+        .collect();
+    ensure(!expected_il.is_empty(), || {
+        "missing managed IL oracle (IL_EXPECTED)".into()
+    })?;
+    let decoded: Vec<(String, IlRow)> =
+        pattern(r"SDK_IL phase=(\S+) offset=(\S+) opcode=(\S+) operand=.*? bytes=\[([^\]]*)\]")?
+            .captures_iter(output)
+            .map(|c| {
+                (
+                    group(&c, 1).to_owned(),
+                    (
+                        group(&c, 2).to_owned(),
+                        group(&c, 3).to_owned(),
+                        group(&c, 4).replace(", ", ""),
+                    ),
+                )
+            })
+            .collect();
+    if !profiled {
+        return ensure(decoded.is_empty(), || {
+            format!(
+                "uninstrumented controls must not dump rewritten IL; observed {} SDK_IL rows",
+                decoded.len()
+            )
+        });
+    }
+    let rows = |phase: &str| -> Vec<IlRow> {
+        decoded
+            .iter()
+            .filter(|(p, _)| p == phase)
+            .map(|(_, row)| row.clone())
+            .collect()
+    };
+    let before = rows("before");
+    same(
+        "decoded original IL (SDK_IL phase=before) versus managed IL_EXPECTED",
+        &before,
+        &expected_il,
+    )?;
+    let after = rows("after");
+    ensure(after.len() == before.len() + 3, || {
+        format!(
+            "expected one entry and two exit calls: {} rewritten instructions for {} original instructions",
+            after.len(),
+            before.len()
+        )
+    })?;
+    let mut expected_offset = 0;
+    for (offset, opcode, data) in &after {
+        let actual = hex(offset)?;
+        ensure(actual == expected_offset, || {
+            format!(
+                "rewritten {opcode} at {offset} is not contiguous: expected offset 0x{expected_offset:04x}"
+            )
+        })?;
+        expected_offset += i64::try_from(hex_len(data)?).map_err(|e| e.to_string())?;
+    }
+    ensure(
+        after
+            .first()
+            .is_some_and(|(offset, opcode, _)| offset == "0x0000" && opcode == "call"),
+        || {
+            format!(
+                "rewritten IL must start with the entry call at 0x0000; observed {}",
+                item(after.first())
+            )
+        },
+    )?;
+    ensure(
+        before.iter().any(|(_, opcode, _)| opcode == "switch"),
+        || "original IL must contain the switch instruction".into(),
+    )?;
+    let listings: Vec<_> = pattern(
+        r"(?s)(Before|After) EntryExitFixture\.Program::Target \(0x[0-9a-f]+\)\n(.*?)\n\n",
+    )?
+    .captures_iter(output)
+    .map(|c| (group(&c, 1), group(&c, 2)))
+    .collect();
+    let phases: Vec<_> = listings.iter().map(|(phase, _)| *phase).collect();
+    same("IL listing phases", &phases, &["Before", "After"])?;
+    for ((phase, listing), rows) in listings.iter().zip([&before, &after]) {
+        il_listing(phase, listing, rows)?;
+    }
+    Ok(())
+}
+
+/// Match a readable listing with independently checked structured rows.
+///
+/// Diagnostic formatting is deliberately not a public serialization protocol.
+fn il_listing(phase: &str, listing: &str, rows: &[IlRow]) -> Check {
+    let printed = pattern(r"(?m)^ +IL_([0-9a-f]+): ([^\s/]+)")?
+        .captures_iter(listing)
+        .map(|c| Ok((hex(group(&c, 1))?, group(&c, 2).to_owned())))
+        .collect::<Check<Vec<_>>>()?;
+    let structured = rows
+        .iter()
+        .map(|(offset, opcode, _)| Ok((hex(offset)?, opcode.clone())))
+        .collect::<Check<Vec<_>>>()?;
+    same(
+        &format!("{phase} listing instructions versus structured SDK_IL rows"),
+        &printed,
+        &structured,
+    )?;
+    ensure(
+        pattern(r"(?m)^\.maxstack [1-9]\d*$")?.is_match(listing),
+        || format!("{phase} listing lacks a positive .maxstack line"),
+    )?;
+    ensure(
+        listing.contains(".locals 0x11000001") && listing.contains("; sig: "),
+        || format!("{phase} listing lacks the .locals 0x11000001 signature"),
+    )?;
+    for name in [
+        "\"BODY value=\"",
+        "\"FINALLY value=\"",
+        "\"expected\"",
+        "System.Console::WriteLine",
+        "EntryExitFixture.Program::finallyCount",
+        "DefaultInterpolatedStringHandler::AppendFormatted",
+        "<int32>",
+    ] {
+        ensure(listing.contains(name), || {
+            format!("{phase} listing does not resolve {name}")
+        })?;
+    }
+    ensure(!listing.contains("unresolved"), || {
+        format!("{phase} listing contains unresolved tokens")
+    })?;
+    let offsets = rows
+        .iter()
+        .map(|(offset, _, _)| hex(offset))
+        .collect::<Check<BTreeSet<_>>>()?;
+    let (last_offset, _, last_bytes) = rows
+        .last()
+        .ok_or_else(|| format!("{phase} has no structured IL rows"))?;
+    let code_end =
+        hex(last_offset)? + i64::try_from(hex_len(last_bytes)?).map_err(|e| e.to_string())?;
+    for region in ["try", "finally"] {
+        ensure(
+            pattern(&format!(
+                r"(?m)^  \.{region} \{{ // IL_[0-9a-f]+ to IL_[0-9a-f]+$"
+            ))?
+            .is_match(listing),
+            || format!("{phase} listing lacks a top-level .{region} region"),
+        )?;
+    }
+    let opening = pattern(r"^( +)\.(?:try|finally) \{ // IL_([0-9a-f]+) to IL_([0-9a-f]+)$")?;
+    let closing = pattern(r"^( +)\}$")?;
+    let instruction = pattern(r"^( +)IL_([0-9a-f]+): ")?;
+    let mut regions: Vec<(i64, i64)> = Vec::new();
+    let mut region_count = 0;
+    let indent = |line: &str, observed: usize, depth: usize| {
+        ensure(observed == 2 * (depth + 1), || {
+            format!(
+                "{phase} listing indents {observed} spaces at region depth {depth}, expected {}: {line:?}",
+                2 * (depth + 1)
+            )
+        })
+    };
+    for line in lines(listing) {
+        if let Some(c) = opening.captures(line) {
+            indent(line, group(&c, 1).len(), regions.len())?;
+            regions.push((hex(group(&c, 2))?, hex(group(&c, 3))?));
+            region_count += 1;
+        } else if let Some(c) = closing.captures(line) {
+            ensure(regions.pop().is_some(), || {
+                format!("{phase} listing closes a region that was never opened: {line:?}")
+            })?;
+            indent(line, group(&c, 1).len(), regions.len())?;
+        } else if let Some(c) = instruction.captures(line) {
+            indent(line, group(&c, 1).len(), regions.len())?;
+            let offset = hex(group(&c, 2))?;
+            for (start, end) in &regions {
+                ensure(*start <= offset && offset < *end, || {
+                    format!(
+                        "{phase} listing places IL_{offset:04x} inside region IL_{start:04x} to IL_{end:04x}: {line:?}"
+                    )
+                })?;
+            }
+        }
+    }
+    ensure(region_count == 2 && regions.is_empty(), || {
+        format!(
+            "{phase} listing has {region_count} regions with {} left open, expected two balanced regions",
+            regions.len()
+        )
+    })?;
+    for target in pattern(r"IL_([0-9a-f]+)")?.captures_iter(listing) {
+        let label = group(&target, 1);
+        let offset = hex(label)?;
+        ensure(offsets.contains(&offset) || offset == code_end, || {
+            format!(
+                "{phase} listing references IL_{label}, which is neither an instruction nor the code end IL_{code_end:04x}"
+            )
+        })?;
+    }
+    if phase == "Before" {
+        absent(listing, "Sdk.DynamicProbes.Hooks::")
+    } else {
+        let enter = listing
+            .matches("Sdk.DynamicProbes.Hooks::Enter () -> void")
+            .count();
+        let exit = listing
+            .matches("Sdk.DynamicProbes.Hooks::Exit () -> void")
+            .count();
+        ensure(enter == 1 && exit == 2, || {
+            format!("{phase} listing calls Enter {enter} and Exit {exit} times, expected 1 and 2")
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoaderMode {
+    Success,
+    Missing,
+    MissingType,
+    Throw,
+    Race,
+    Unprofiled,
+}
+impl LoaderMode {
+    fn parse(mode: &str) -> Check<Self> {
+        Ok(match mode {
+            "success" => Self::Success,
+            "missing" => Self::Missing,
+            "missing-type" => Self::MissingType,
+            "throw" => Self::Throw,
+            "race" => Self::Race,
+            "unprofiled" => Self::Unprofiled,
+            _ => return Err(format!("no {mode:?} oracle for assembly-loader-profiler")),
+        })
+    }
+}
+
+/// Loading comes from injected IL: the fixture has no helper reference or hook.
+fn assembly_loader(output: &str, mode: LoaderMode) -> Check {
+    use LoaderMode::{MissingType, Race, Success, Throw, Unprofiled};
+    present(output, "APPLICATION_BEGIN no_startup_hook=True")?;
+    let lines = lines(output);
+    let barriers = lines
+        .iter()
+        .filter(|line| **line == "LOAD_BARRIER_ORIGINAL")
+        .count();
+    let expected_barriers = if mode == Race { 32 } else { 18 };
+    ensure(barriers == expected_barriers, || {
+        format!("observed {barriers} LOAD_BARRIER_ORIGINAL lines, expected {expected_barriers}")
+    })?;
+    let loaded = matches!(mode, Success | Race | Throw | MissingType);
+    let active = matches!(mode, Success | Race);
+    present(
+        output,
+        &format!(
+            "ASSEMBLY_LOADER_RESULT sum=129 helper_loaded={}",
+            if loaded { "True" } else { "False" }
+        ),
+    )?;
+    let attempts = output.matches("HELPER_BOOTSTRAP_ATTEMPT=1").count();
+    let expected_attempts = usize::from(matches!(mode, Success | Race | Throw));
+    ensure(attempts == expected_attempts, || {
+        format!(
+            "observed {attempts} HELPER_BOOTSTRAP_ATTEMPT=1 markers, expected {expected_attempts}"
+        )
+    })?;
+    absent(output, "HELPER_BOOTSTRAP_ATTEMPT=2")?;
+    presence(output, "HELPER_INITIALIZED", active)?;
+    presence(output, "SDK_HELPER_MODULE name=Sdk.LoadedProbes", loaded)?;
+    if mode != Unprofiled {
+        for marker in [
+            "SDK_LOADER_DEFINED",
+            if mode == Race {
+                "SDK_LOADER_DEFERRED"
+            } else {
+                "SDK_LOADER_INJECTED method=Main"
+            },
+            "SDK_LOADER_INJECTED method=TriggerLoad",
+            "LOADER_METHODS count=2 noinline=True",
+            "SDK_SHUTDOWN",
+        ] {
+            present(output, marker)?;
+        }
+        presence(output, "SDK_LOADED_PROBES_INSTRUMENTED", loaded)?;
+        for marker in [
+            "Loader __ClrProfilerSdk.AssemblyLoader::TryLoad",
+            "Loader __ClrProfilerSdk.AssemblyLoader::Load",
+            "System.Reflection.Assembly::LoadFrom",
+            "System.Reflection.Assembly::CreateInstance",
+        ] {
+            present(output, marker)?;
+        }
+        ensure(
+            pattern(r"\.catch .*System\.Exception.*\{")?.is_match(output),
+            || "loader listing lacks a System.Exception catch region".into(),
+        )?;
+        absent(output, "unresolved")?;
+    }
+    if mode == Success {
+        let initialized = lines
+            .iter()
+            .position(|line| *line == "HELPER_INITIALIZED")
+            .ok_or("missing a HELPER_INITIALIZED line")?;
+        let begin = lines
+            .iter()
+            .position(|line| line.starts_with("APPLICATION_BEGIN "))
+            .ok_or("missing an APPLICATION_BEGIN line")?;
+        ensure(initialized < begin, || {
+            format!(
+                "HELPER_INITIALIZED (line {}) must precede APPLICATION_BEGIN (line {})",
+                initialized + 1,
+                begin + 1
+            )
+        })?;
+    }
+    let mut expected = Vec::new();
+    for value in 1..4 {
+        expected.push(format!("TARGET_CALL value={value}"));
+        if active {
+            expected.push("LOADED_PROBE_ENTER".into());
+        }
+        expected.push(format!("TARGET_BODY value={value}"));
+        if active {
+            expected.push("LOADED_PROBE_EXIT".into());
+        }
+        expected.push(format!("TARGET_RETURN value={value} result={}", value + 41));
+    }
+    let actual: Vec<String> = lines
+        .iter()
+        .filter(|line| line.starts_with("TARGET_") || line.starts_with("LOADED_PROBE_"))
+        .map(|line| (*line).to_owned())
+        .collect();
+    same("loaded probe execution order", &actual, &expected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::fmt::Write as _;
+
+    fn rejects(profiler: &str, mode: &str, output: &str, needle: &str) {
+        let error = verify(profiler, mode, output).expect_err("oracle must reject the output");
+        assert!(error.contains(needle), "{needle:?} not in {error:?}");
+    }
+
+    fn byte_list(hex: &str) -> String {
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| &hex[i..i + 2])
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    #[derive(Clone, Copy)]
+    enum Item {
+        Op(&'static str, &'static str, &'static str),
+        Label(&'static str),
+        Open(&'static str),
+        Close,
+    }
+
+    /// Lay out instructions, returning structured rows and a readable listing.
+    fn method(items: &[Item]) -> (Vec<IlRow>, String) {
+        let mut offset = 0;
+        let mut labels = Vec::new();
+        let mut regions = Vec::new();
+        let mut open = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            match item {
+                Item::Op(_, bytes, _) => offset += bytes.len() / 2,
+                Item::Label(name) => labels.push((*name, offset)),
+                Item::Open(_) => open.push((index, offset)),
+                Item::Close => {
+                    let (index, start) = open.pop().unwrap();
+                    regions.push((index, start, offset));
+                }
+            }
+        }
+        labels.push(("end", offset));
+        let resolve = |text: &str| {
+            let mut text = text.to_owned();
+            for (name, offset) in &labels {
+                text = text.replace(&format!("@{name}"), &format!("IL_{offset:04x}"));
+            }
+            text
+        };
+        let mut listing =
+            String::from(".maxstack 3\n.locals 0x11000001 /* ([0] int32); sig: 07010 8 */\n");
+        let (mut rows, mut offset, mut depth) = (Vec::new(), 0, 1);
+        for (index, item) in items.iter().enumerate() {
+            let indent = "  ".repeat(depth);
+            match item {
+                Item::Op(opcode, bytes, text) => {
+                    writeln!(
+                        listing,
+                        "{indent}IL_{offset:04x}: {opcode}{}",
+                        resolve(text)
+                    )
+                    .unwrap();
+                    rows.push((
+                        format!("0x{offset:04x}"),
+                        (*opcode).to_owned(),
+                        (*bytes).to_owned(),
+                    ));
+                    offset += bytes.len() / 2;
+                }
+                Item::Label(_) => {}
+                Item::Open(kind) => {
+                    let (_, start, end) = regions.iter().find(|r| r.0 == index).unwrap();
+                    writeln!(
+                        listing,
+                        "{indent}.{kind} {{ // IL_{start:04x} to IL_{end:04x}"
+                    )
+                    .unwrap();
+                    depth += 1;
+                }
+                Item::Close => {
+                    depth -= 1;
+                    writeln!(listing, "{}}}", "  ".repeat(depth)).unwrap();
+                }
+            }
+        }
+        write!(listing, "  IL_{offset:04x}: // end of code").unwrap();
+        (rows, listing)
+    }
+
+    fn target(rewritten: bool) -> Vec<Item> {
+        use Item::{Close, Label, Op, Open};
+        let exit = Op(
+            "call",
+            "2833000006",
+            " 0x0a000033 /* Sdk.DynamicProbes.Hooks::Exit () -> void */",
+        );
+        let mut items = Vec::new();
+        if rewritten {
+            items.push(Op(
+                "call",
+                "2832000006",
+                " 0x0a000032 /* Sdk.DynamicProbes.Hooks::Enter () -> void */",
+            ));
+        }
+        items.extend([
+            Op("ldstr", "7201000070", " 0x70000001 /* \"BODY value=\" */"),
+            Op("call", "280100002b", " 0x2b000001 /* System.Runtime.CompilerServices.DefaultInterpolatedStringHandler::AppendFormatted (!!0) -> void <int32> */"),
+            Op("call", "281100000a", " 0x0a000011 /* System.Console::WriteLine (string) -> void */"),
+            Op("ldarg.0", "02", ""),
+            Op("brtrue.s", "2d01", " @body"),
+        ]);
+        if rewritten {
+            items.push(exit);
+        }
+        items.extend([
+            Op("ret", "2a", ""),
+            Label("body"),
+            Op("ldarg.0", "02", ""),
+            Op("switch", "450100000000000000", " (@try)"),
+            Open("try"),
+            Label("try"),
+            Op("ldstr", "7219000070", " 0x70000019 /* \"expected\" */"),
+            Op("leave.s", "de0b", " @leave"),
+            Close,
+            Open("finally"),
+            Op(
+                "ldstr",
+                "722b000070",
+                " 0x7000002b /* \"FINALLY value=\" */",
+            ),
+            Op(
+                "ldsflda",
+                "7f01000004",
+                " 0x04000001 /* EntryExitFixture.Program::finallyCount int32 */",
+            ),
+            Op("endfinally", "dc", ""),
+            Close,
+            Label("leave"),
+        ]);
+        if rewritten {
+            items.push(exit);
+        }
+        items.push(Op("ret", "2a", ""));
+        items
+    }
+
+    fn entry_exit_output(profiled: bool, hook: bool) -> String {
+        let mut out = String::from("SDK_INITIALIZED runtime=10.0.0\n");
+        if profiled {
+            out += "SDK_PROBE_MODULE name=Sdk.DynamicProbes version=1.0.0.0\n";
+        }
+        if hook {
+            out += "DYNAMIC_PROBES_READY dynamic=True methods=2 module=RefEmit_InMemoryManifestModule\n";
+        } else if profiled {
+            unreachable!("the success run always has the startup hook");
+        } else {
+            out += "SDK_PROBES_UNAVAILABLE\n";
+        }
+        let (before, before_listing) = method(&target(false));
+        let (after, after_listing) = method(&target(true));
+        for (offset, opcode, bytes) in &before {
+            writeln!(
+                out,
+                "IL_EXPECTED offset={offset} opcode={opcode} bytes={bytes}"
+            )
+            .unwrap();
+        }
+        for (value, result) in [
+            (-1, Some(-10)),
+            (0, Some(11)),
+            (1, Some(13)),
+            (2, Some(17)),
+            (3, Some(19)),
+            (4, Some(23)),
+            (5, Some(29)),
+            (6, Some(31)),
+            (-2, None),
+        ] {
+            writeln!(out, "CALL value={value}").unwrap();
+            if profiled {
+                out += "PROBE_ENTER\n";
+            }
+            writeln!(out, "BODY value={value}").unwrap();
+            if profiled && value == -1 {
+                writeln!(
+                    out,
+                    "Before EntryExitFixture.Program::Target (0x06000001)\n{before_listing}\n"
+                )
+                .unwrap();
+                writeln!(
+                    out,
+                    "After EntryExitFixture.Program::Target (0x06000001)\n{after_listing}\n"
+                )
+                .unwrap();
+                for (phase, rows) in [("before", &before), ("after", &after)] {
+                    for (offset, opcode, bytes) in rows {
+                        writeln!(out, "SDK_IL phase={phase} offset={offset} opcode={opcode} operand=InlineNone bytes=[{}]", byte_list(bytes)).unwrap();
+                    }
+                }
+                out += "SDK_ENTRY_EXIT_INSTRUMENTED returns=2\n";
+            }
+            if value != -1 {
+                writeln!(out, "FINALLY value={value}").unwrap();
+            }
+            match result {
+                Some(result) => {
+                    if profiled {
+                        out += "PROBE_EXIT\n";
+                    }
+                    writeln!(out, "RETURN value={value} result={result}").unwrap();
+                }
+                None => writeln!(out, "THROW value={value}").unwrap(),
+            }
+        }
+        out + "ENTRY_EXIT_RESULT sum=133 finally=8\nSDK_SHUTDOWN\n"
+    }
+
+    #[test]
+    fn entry_exit_checks_execution_order_listings_and_controls() {
+        let success = entry_exit_output(true, true);
+        verify("entry-exit-profiler", "success", &success).unwrap();
+        verify(
+            "entry-exit-profiler",
+            "hook-only",
+            &entry_exit_output(false, true),
+        )
+        .unwrap();
+        verify(
+            "entry-exit-profiler",
+            "no-hook",
+            &entry_exit_output(false, false),
+        )
+        .unwrap();
+
+        let swapped = success.replacen(
+            "PROBE_ENTER\nBODY value=1\n",
+            "BODY value=1\nPROBE_ENTER\n",
+            1,
+        );
+        rejects(
+            "entry-exit-profiler",
+            "success",
+            &swapped,
+            "entry/exit execution order differs at item 12: observed \"BODY value=1\", expected \"PROBE_ENTER\"",
+        );
+        let missing_probe = success.replacen("PROBE_EXIT\n", "", 1);
+        rejects(
+            "entry-exit-profiler",
+            "success",
+            &missing_probe,
+            "entry/exit execution order differs",
+        );
+
+        // The first instruction inside the try region must be indented four spaces.
+        let try_line = success
+            .lines()
+            .find(|line| line.contains("ldstr 0x70000019"))
+            .unwrap();
+        let shallow = success.replacen(try_line, &try_line[2..], 1);
+        rejects(
+            "entry-exit-profiler",
+            "success",
+            &shallow,
+            "Before listing indents 2 spaces at region depth 1, expected 4",
+        );
+        let unbalanced = success.replacen("\n  }\n  .finally", "\n  .finally", 1);
+        rejects(
+            "entry-exit-profiler",
+            "success",
+            &unbalanced,
+            "Before listing",
+        );
+
+        let one_exit = success.replacen("Hooks::Exit () -> void", "Hooks::Gone () -> void", 1);
+        rejects(
+            "entry-exit-profiler",
+            "success",
+            &one_exit,
+            "After listing calls Enter 1 and Exit 1 times, expected 1 and 2",
+        );
+
+        let gap = success.replacen(
+            "SDK_IL phase=after offset=0x0005",
+            "SDK_IL phase=after offset=0x0006",
+            1,
+        );
+        rejects(
+            "entry-exit-profiler",
+            "success",
+            &gap,
+            "is not contiguous: expected offset 0x0005",
+        );
+        let dangling = success.replacen(" (IL_001d)", " (IL_001c)", 1);
+        assert_ne!(dangling, success);
+        rejects(
+            "entry-exit-profiler",
+            "success",
+            &dangling,
+            "Before listing references IL_001c",
+        );
+        let stale_oracle = success.replacen(
+            "IL_EXPECTED offset=0x0000 opcode=ldstr",
+            "IL_EXPECTED offset=0x0000 opcode=ldsfld",
+            1,
+        );
+        rejects(
+            "entry-exit-profiler",
+            "success",
+            &stale_oracle,
+            "versus managed IL_EXPECTED differs at item 0",
+        );
+        rejects(
+            "entry-exit-profiler",
+            "success",
+            &success.replace("ENTRY_EXIT_RESULT", "ENTRY_EXIT_TOTAL"),
+            "missing marker \"ENTRY_EXIT_RESULT sum=133 finally=8\"",
+        );
+
+        let control = entry_exit_output(false, true) + "SDK_ENTRY_EXIT_INSTRUMENTED returns=2\n";
+        rejects(
+            "entry-exit-profiler",
+            "hook-only",
+            &control,
+            "unexpected marker \"SDK_ENTRY_EXIT_INSTRUMENTED\"",
+        );
+        rejects(
+            "entry-exit-profiler",
+            "hook-only",
+            &success,
+            "entry/exit execution order differs",
+        );
+        rejects(
+            "entry-exit-profiler",
+            "no-hook",
+            &entry_exit_output(false, true),
+            "unexpected marker \"DYNAMIC_PROBES_READY\"",
+        );
+        rejects(
+            "entry-exit-profiler",
+            "summary",
+            &success,
+            "no \"summary\" oracle",
+        );
+    }
+
+    fn loader_output(mode: LoaderMode) -> String {
+        use LoaderMode::{MissingType, Race, Success, Throw, Unprofiled};
+        let loaded = matches!(mode, Success | Race | Throw | MissingType);
+        let active = matches!(mode, Success | Race);
+        let mut out = String::new();
+        if active {
+            out += "HELPER_INITIALIZED\n";
+        }
+        out += "APPLICATION_BEGIN no_startup_hook=True\n";
+        out += &"LOAD_BARRIER_ORIGINAL\n".repeat(if mode == Race { 32 } else { 18 });
+        if matches!(mode, Success | Race | Throw) {
+            out += "HELPER_BOOTSTRAP_ATTEMPT=1\n";
+        }
+        if loaded {
+            out += "SDK_HELPER_MODULE name=Sdk.LoadedProbes\n";
+        }
+        if mode != Unprofiled {
+            out += "SDK_LOADER_DEFINED\n";
+            out += if mode == Race {
+                "SDK_LOADER_DEFERRED\n"
+            } else {
+                "SDK_LOADER_INJECTED method=Main\n"
+            };
+            out += "SDK_LOADER_INJECTED method=TriggerLoad\nLOADER_METHODS count=2 noinline=True\n";
+            out += "Loader __ClrProfilerSdk.AssemblyLoader::TryLoad (0x06000001)\n  IL_0000: call 0x0a000001 /* System.Reflection.Assembly::LoadFrom (string) -> System.Reflection.Assembly */\n  .catch 0x01000002 /* System.Exception */ { // IL_0005 to IL_0007\n  }\n\n";
+            out += "Loader __ClrProfilerSdk.AssemblyLoader::Load (0x06000002)\n  IL_0000: callvirt 0x0a000003 /* System.Reflection.Assembly::CreateInstance (string) -> object */\n\n";
+            if loaded {
+                out += "SDK_LOADED_PROBES_INSTRUMENTED\n";
+            }
+        }
+        for value in 1..4 {
+            writeln!(out, "TARGET_CALL value={value}").unwrap();
+            if active {
+                out += "LOADED_PROBE_ENTER\n";
+            }
+            writeln!(out, "TARGET_BODY value={value}").unwrap();
+            if active {
+                out += "LOADED_PROBE_EXIT\n";
+            }
+            writeln!(out, "TARGET_RETURN value={value} result={}", value + 41).unwrap();
+        }
+        writeln!(
+            out,
+            "ASSEMBLY_LOADER_RESULT sum=129 helper_loaded={}",
+            if loaded { "True" } else { "False" }
+        )
+        .unwrap();
+        if mode != Unprofiled {
+            out += "SDK_SHUTDOWN\n";
+        }
+        out
+    }
+
+    #[test]
+    fn assembly_loader_modes_require_their_exact_outcomes() {
+        let modes = [
+            "success",
+            "missing",
+            "missing-type",
+            "throw",
+            "race",
+            "unprofiled",
+        ];
+        for mode in modes {
+            let output = loader_output(LoaderMode::parse(mode).unwrap());
+            verify("assembly-loader-profiler", mode, &output).unwrap();
+            // Like the managed oracle, the unprofiled control does not require the
+            // absence of profiler markers, so a missing-helper run also satisfies it.
+            for other in modes
+                .iter()
+                .filter(|other| **other != mode && (mode, **other) != ("missing", "unprofiled"))
+            {
+                assert!(
+                    verify("assembly-loader-profiler", other, &output).is_err(),
+                    "{mode} output must not satisfy {other}"
+                );
+            }
+        }
+        let success = loader_output(LoaderMode::Success);
+        let swapped = success.replacen(
+            "LOADED_PROBE_ENTER\nTARGET_BODY value=2\n",
+            "TARGET_BODY value=2\nLOADED_PROBE_ENTER\n",
+            1,
+        );
+        rejects(
+            "assembly-loader-profiler",
+            "success",
+            &swapped,
+            "loaded probe execution order differs at item 6: observed \"TARGET_BODY value=2\", expected \"LOADED_PROBE_ENTER\"",
+        );
+        let late = success.replacen(
+            "HELPER_INITIALIZED\nAPPLICATION_BEGIN no_startup_hook=True\n",
+            "APPLICATION_BEGIN no_startup_hook=True\nHELPER_INITIALIZED\n",
+            1,
+        );
+        rejects(
+            "assembly-loader-profiler",
+            "success",
+            &late,
+            "HELPER_INITIALIZED (line 2) must precede APPLICATION_BEGIN (line 1)",
+        );
+        rejects(
+            "assembly-loader-profiler",
+            "success",
+            &success.replace("SDK_LOADER_INJECTED method=TriggerLoad\n", ""),
+            "missing marker \"SDK_LOADER_INJECTED method=TriggerLoad\"",
+        );
+        rejects(
+            "assembly-loader-profiler",
+            "success",
+            &(success.clone() + "HELPER_BOOTSTRAP_ATTEMPT=1\n"),
+            "observed 2 HELPER_BOOTSTRAP_ATTEMPT=1 markers, expected 1",
+        );
+        rejects(
+            "assembly-loader-profiler",
+            "success",
+            &success.replacen("LOAD_BARRIER_ORIGINAL\n", "", 1),
+            "observed 17 LOAD_BARRIER_ORIGINAL lines, expected 18",
+        );
+        rejects(
+            "assembly-loader-profiler",
+            "success",
+            &success.replace("System.Exception", "System.Object"),
+            "System.Exception catch region",
+        );
+        rejects(
+            "assembly-loader-profiler",
+            "success",
+            &(success.clone() + "token unresolved\n"),
+            "unexpected marker \"unresolved\"",
+        );
+        rejects(
+            "assembly-loader-profiler",
+            "missing",
+            &loader_output(LoaderMode::Throw),
+            "helper_loaded=False",
+        );
+        rejects(
+            "assembly-loader-profiler",
+            "sometimes",
+            &success,
+            "no \"sometimes\" oracle",
+        );
+    }
+
+    fn assembly(
+        name: &str,
+        mvid: &str,
+        public_key: &str,
+        culture: &str,
+        references: Vec<Value>,
+    ) -> Value {
+        json!({"mvid": mvid, "token": 0x2000_0001, "name": name, "version": "1.2.3.4", "culture": culture,
+               "public_key": public_key, "hash_algorithm": 0x8004, "flags": if public_key.is_empty() { 0 } else { 1 },
+               "references": references})
+    }
+
+    fn reference(token: u32, name: &str, kind: &str, key: &str, culture: &str) -> Value {
+        json!({"token": token, "name": name, "version": "1.2.3.0", "culture": culture, "key_kind": kind,
+               "key": key, "hash": format!("80{:02x}ff", token & 0xff), "flags": u32::from(kind == "public_key")})
+    }
+
+    fn module_output(details: bool) -> String {
+        let synthetic_name = format!(
+            "AssemblyMetadata_{}.resources",
+            "\u{e9}\u{1f980}".repeat(60)
+        );
+        let synthetic_references = (0..70)
+            .map(|i| {
+                let (kind, key) = match i % 3 {
+                    0 => ("none", String::new()),
+                    1 => ("public_key", "0024000004800000".into()),
+                    _ => ("token", format!("01020304050607{i:02x}")),
+                };
+                reference(
+                    0x2300_0001 + i,
+                    &format!("{synthetic_name}{}{i}", "R".repeat(300)),
+                    kind,
+                    &key,
+                    if i % 2 == 0 { "" } else { "fr-FR" },
+                )
+            })
+            .collect();
+        let assemblies = [
+            (
+                "0x100",
+                "RuntimeFixture.dll",
+                assembly(
+                    "RuntimeFixture",
+                    "aaaaaaaa-0000-4000-8000-000000000001",
+                    "",
+                    "",
+                    vec![
+                        reference(
+                            0x2300_0001,
+                            "System.Runtime",
+                            "token",
+                            "b03f5f7f11d50a3a",
+                            "",
+                        ),
+                        reference(
+                            0x2300_0002,
+                            "System.Console",
+                            "token",
+                            "b03f5f7f11d50a3a",
+                            "",
+                        ),
+                    ],
+                ),
+            ),
+            (
+                "0x200",
+                "System.Private.CoreLib.dll",
+                assembly(
+                    "System.Private.CoreLib",
+                    "bbbbbbbb-0000-4000-8000-000000000002",
+                    "00240000048000009400",
+                    "",
+                    vec![],
+                ),
+            ),
+            (
+                "0x300",
+                "AssemblyMetadataFixture.dll",
+                assembly(
+                    &synthetic_name,
+                    "13036265-225d-49b3-a71a-9d76eab39a44",
+                    "",
+                    "en-US",
+                    synthetic_references,
+                ),
+            ),
+        ];
+        let mut out = String::from("SDK_INITIALIZED runtime=10.0.0\n");
+        for (module, scope, expected) in &assemblies {
+            let text = |key: &str| expected[key].as_str().unwrap().to_owned();
+            let number = |key: &str| expected[key].as_u64().unwrap();
+            writeln!(out, "SDK_MODULE id={module} name=\"{scope}\" path=\"C:\\\\runtime\\\\{scope}\" base=0x7ff0 assembly=1").unwrap();
+            writeln!(out, "SDK_METADATA module={module} name=\"{scope}\" mvid={} metadata_version=\"v4.0.30319\" token=0x00000001", text("mvid").to_uppercase()).unwrap();
+            writeln!(out, "SDK_ASSEMBLY module={module} token=0x{:08x} name=\"{}\" version={} culture=\"{}\" public_key=[{}] hash_algorithm=0x{:08x} flags=0x{:08x}",
+                number("token"), text("name"), text("version"), text("culture"), byte_list(&text("public_key")), number("hash_algorithm"), number("flags")).unwrap();
+            let references = expected["references"].as_array().unwrap();
+            writeln!(
+                out,
+                "SDK_ASSEMBLY_REFS module={module} count={}",
+                references.len()
+            )
+            .unwrap();
+            // Native enumeration order need not follow tokens; the oracle sorts rows.
+            for row in references.iter().rev() {
+                let text = |key: &str| row[key].as_str().unwrap().to_owned();
+                writeln!(out, "SDK_ASSEMBLY_REF module={module} token=0x{:08x} name=\"{}\" version={} culture=\"{}\" key_kind={} key=[{}] hash=[{}] flags=0x{:08x}",
+                    row["token"].as_u64().unwrap(), text("name"), text("version"), text("culture"), text("key_kind"), byte_list(&text("key")), byte_list(&text("hash")), row["flags"].as_u64().unwrap()).unwrap();
+            }
+        }
+        if details {
+            out += "SDK_TYPE module=0x100 token=0x02000001 name=\"<Module>\" attributes=0x00000000 extends=0x00000000\n";
+            out += "SDK_TYPE module=0x100 token=0x02000002 name=\"RuntimeFixture.Program\" attributes=0x00100180 extends=0x01000001\n";
+            out += "SDK_METHOD module=0x100 token=0x06000001 type=\"RuntimeFixture.Program\" name=\"Target\" signature=[00, 00, 08]\n";
+        }
+        for (_, _, expected) in &assemblies {
+            writeln!(out, "ASSEMBLY_EXPECTED={expected}").unwrap();
+        }
+        out += "ASSEMBLY_METADATA_UNLOADED=1\n";
+        out += "MODULE_EXPECTED name=RuntimeFixture.dll mvid=aaaaaaaa-0000-4000-8000-000000000001 metadata_version=v4.0.30319 token=0x00000001 types=2\n";
+        out += "TYPE_EXPECTED name=RuntimeFixture.Program token=0x02000002 attributes=0x00100180\n";
+        out += "METHOD_EXPECTED name=Target token=0x06000001\nSDK_SHUTDOWN modules=3\n";
+        out
+    }
+
+    #[test]
+    fn module_metadata_compares_manifests_references_and_details() {
+        let details = module_output(true);
+        let summary = module_output(false);
+        verify("module-profiler", "success", &details).unwrap();
+        verify("module-profiler", "summary", &summary).unwrap();
+        rejects(
+            "module-profiler",
+            "summary",
+            &details,
+            "summary mode must not list SDK_TYPE or SDK_METHOD details",
+        );
+        rejects(
+            "module-profiler",
+            "success",
+            &summary,
+            "module 0x100 lists 0 SDK_TYPE rows, managed reflection found 2 types",
+        );
+
+        let dropped = details
+            .lines()
+            .filter(|line| !line.starts_with("SDK_ASSEMBLY_REF module=0x300 token=0x23000005 "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        rejects(
+            "module-profiler",
+            "summary",
+            &dropped,
+            "observed 69 SDK_ASSEMBLY_REF rows for module 0x300",
+        );
+        let miscounted = details.replace(
+            "SDK_ASSEMBLY_REFS module=0x100 count=2",
+            "SDK_ASSEMBLY_REFS module=0x100 count=3",
+        );
+        rejects(
+            "module-profiler",
+            "summary",
+            &miscounted,
+            "missing \"SDK_ASSEMBLY_REFS module=0x100 count=2\" for \"RuntimeFixture\"",
+        );
+        let flags = details.replace(
+            "hash_algorithm=0x00008004 flags=0x00000001",
+            "hash_algorithm=0x00008004 flags=0x00000003",
+        );
+        rejects(
+            "module-profiler",
+            "summary",
+            &flags,
+            "assembly manifest of \"System.Private.CoreLib\" (module 0x200) differs from managed PE decoding: flags: observed Number(3), expected Number(1)",
+        );
+        let hash = details.replace("hash=[80, 02, ff]", "hash=[80, 02, fe]");
+        rejects(
+            "module-profiler",
+            "summary",
+            &hash,
+            "assembly reference 1 of \"RuntimeFixture\" (module 0x100) differs from managed PE decoding: hash: observed String(\"8002fe\"), expected String(\"8002ff\")",
+        );
+        let culture = details
+            .replace("culture=\"en-US\"", "culture=\"en-GB\"")
+            .replace("\"culture\":\"en-US\"", "\"culture\":\"en-GB\"");
+        rejects(
+            "module-profiler",
+            "summary",
+            &culture,
+            "synthetic assembly culture: observed String(\"en-GB\"), expected \"en-US\"",
+        );
+        let unloaded = details.replace(
+            "ASSEMBLY_METADATA_UNLOADED=1",
+            "ASSEMBLY_METADATA_UNLOADED=0",
+        );
+        rejects(
+            "module-profiler",
+            "success",
+            &unloaded,
+            "missing marker \"ASSEMBLY_METADATA_UNLOADED=1\"",
+        );
+        let mvid = details.replace(
+            "mvid=AAAAAAAA-0000-4000-8000-000000000001",
+            "mvid=AAAAAAAA-0000-4000-8000-000000000009",
+        );
+        rejects(
+            "module-profiler",
+            "success",
+            &mvid,
+            "no callback metadata for assembly \"RuntimeFixture\"",
+        );
+        let method = details.replace("signature=[00, 00, 08]", "signature=[00, 01, 08, 08]");
+        rejects(
+            "module-profiler",
+            "success",
+            &method,
+            "no SDK_METHOD row for RuntimeFixture.Program::Target",
+        );
+        let attributes = details.replace(
+            "TYPE_EXPECTED name=RuntimeFixture.Program token=0x02000002 attributes=0x00100180",
+            "TYPE_EXPECTED name=RuntimeFixture.Program token=0x02000002 attributes=0x00100181",
+        );
+        rejects(
+            "module-profiler",
+            "success",
+            &attributes,
+            "no SDK_TYPE row matches TYPE_EXPECTED",
+        );
+        rejects(
+            "module-profiler",
+            "success",
+            &details.replace("MODULE_EXPECTED", "MODULE_SKIPPED"),
+            "missing managed module metadata expectations",
+        );
+    }
+
+    #[test]
+    fn parsing_helpers_follow_the_python_oracle() {
+        assert_eq!(lines("a\nb\n"), ["a", "b"]);
+        assert_eq!(lines("a\n\nb"), ["a", "", "b"]);
+        assert_eq!(lines("a\x0cb\u{2028}"), ["a", "b"]);
+        assert!(lines("").is_empty());
+        assert_eq!(hex("0x0000"), Ok(0));
+        assert_eq!(hex("00bd"), Ok(0xbd));
+        assert_eq!(hex("-0X10"), Ok(-16));
+        assert!(hex("0x").is_err() && hex("0xg1").is_err() && hex("").is_err());
+        assert_eq!(hex_len("2800000a"), Ok(4));
+        assert_eq!(hex_len(" 28 00\t0a "), Ok(3));
+        assert!(hex_len("280").is_err() && hex_len("2 8").is_err() && hex_len("zz").is_err());
+        let parsed = fields(r#"SDK_ASSEMBLY_REF module=0x1 token=0x23000002 name="a b=c" culture="" key=[01, ab] hash=[] flags=0x00000001 version=1.0.0.0"#).unwrap();
+        assert_eq!(
+            Value::Object(parsed),
+            json!({"token": 0x2300_0002, "name": "a b=c", "culture": "", "key": "01ab", "hash": "", "flags": 1, "version": "1.0.0.0"})
+        );
+        assert!(
+            fields("SDK_ASSEMBLY token=0xzz")
+                .unwrap_err()
+                .contains("token")
+        );
+        assert!(
+            truthy(Some(&json!("x")))
+                && !truthy(Some(&json!("")))
+                && !truthy(Some(&json!([])))
+                && !truthy(None)
+        );
+    }
+
+    #[test]
+    fn logs_are_strict_utf8_with_universal_newlines() {
+        let scratch = crate::process::Scratch::new(&std::env::temp_dir()).unwrap();
+        let log = scratch.path().join("child.log");
+        fs::write(&log, b"one\r\ntwo\rthree\n").unwrap();
+        assert_eq!(read_log(&log).unwrap(), "one\ntwo\nthree\n");
+        fs::write(&log, b"bad \xff byte\n").unwrap();
+        assert!(
+            read_log(&log)
+                .unwrap_err()
+                .to_string()
+                .contains("not valid UTF-8")
+        );
+        assert!(covers("entry-exit-profiler") && !covers("minimal-profiler"));
+    }
+}

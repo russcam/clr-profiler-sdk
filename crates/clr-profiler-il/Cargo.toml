@@ -1,0 +1,25 @@
+[package]
+name = "clr-profiler-il"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+# Portions derive from the MIT-licensed clr-profiler crate and .NET runtime opcode definitions.
+license = "Apache-2.0 AND MIT"
+description = "CIL method body decoding, label-based editing, encoding and ECMA-335 signature parsing"
+documentation = "https://docs.rs/clr-profiler-il"
+readme = "README.md"
+keywords = ["clr", "dotnet", "cil", "msil", "bytecode"]
+categories = ["development-tools::profiling", "parser-implementations", "encoding"]
+include = ["src/**", "tests/**", "Cargo.toml", "README.md", "LICENSE*", "NOTICE"]
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+
+[dependencies]
+clr-profiler-sys.workspace = true
+bitflags.workspace = true
+
+[lints]
+workspace = true

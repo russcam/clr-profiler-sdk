@@ -1,0 +1,605 @@
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+// Copyright Russ Cam and contributors.
+//
+// Portions derived from the Elastic APM .NET agent (https://github.com/elastic/apm-agent-dotnet).
+// Original notice:
+//
+//   Licensed to Elasticsearch B.V under
+//   one or more agreements.
+//   Elasticsearch B.V licenses this file to you under the Apache 2.0 License.
+//   See the LICENSE file in the project root for more information
+//
+// Portions ported from the .NET runtime (https://github.com/dotnet/runtime).
+// Original notice:
+//
+//   Licensed to the .NET Foundation under one or more agreements.
+//   The .NET Foundation licenses this file to you under the MIT license.
+
+use crate::{ffi::*, interfaces::*};
+use crate::{GUID, HRESULT, IUnknown};
+use std::ffi::c_void;
+
+interfaces! {
+    #[uuid("28B5557D-3F3F-48b4-90B2-5F9EEA2F6C48")]
+    pub unsafe interface ICorProfilerInfo: IUnknown {
+        pub fn GetClassFromObject(&self, objectId: ObjectID, pClassId: *mut ClassID) -> HRESULT;
+        pub fn GetClassFromToken(&self,
+            moduleId: ModuleID,
+            typeDef: mdTypeDef,
+            pClassId: *mut ClassID,
+        ) -> HRESULT;
+        pub fn GetCodeInfo(&self,
+            functionId: FunctionID,
+            pStart: *mut LPCBYTE,
+            pcSize: *mut ULONG,
+        ) -> HRESULT;
+        pub fn GetEventMask(&self, pdwEvents: *mut DWORD) -> HRESULT;
+        pub fn GetFunctionFromIP(&self, ip: LPCBYTE, pFunctionId: *mut FunctionID) -> HRESULT;
+        pub fn GetFunctionFromToken(&self,
+            moduleId: ModuleID,
+            token: mdToken,
+            pFunctionId: *mut FunctionID,
+        ) -> HRESULT;
+        pub fn GetHandleFromThread(&self, threadId: ThreadID, phThread: *mut HANDLE) -> HRESULT;
+        pub fn GetObjectSize(&self, objectId: ObjectID, pcSize: *mut ULONG) -> HRESULT;
+        pub fn IsArrayClass(&self,
+            classId: ClassID,
+            pBaseElemType: *mut CorElementType,
+            pBaseClassId: *mut ClassID,
+            pcRank: *mut ULONG,
+        ) -> HRESULT;
+        pub fn GetThreadInfo(&self,
+            threadId: ThreadID,
+            pdwWin32ThreadId: *mut DWORD,
+        ) -> HRESULT;
+        pub fn GetCurrentThreadID(&self, pThreadId: *mut ThreadID) -> HRESULT;
+        pub fn GetClassIDInfo(&self,
+            classId: ClassID,
+            pModuleId: *mut ModuleID,
+            pTypeDefToken: *mut mdTypeDef,
+        ) -> HRESULT;
+        pub fn GetFunctionInfo(&self,
+            functionId: FunctionID,
+            pClassId: *mut ClassID,
+            pModuleId: *mut ModuleID,
+            pToken: *mut mdToken,
+        ) -> HRESULT;
+        pub fn SetEventMask(&self, dwEvents: DWORD) -> HRESULT;
+        pub fn SetEnterLeaveFunctionHooks(&self,
+            pFuncEnter: Option<FunctionEnter>,
+            pFuncLeave: Option<FunctionLeave>,
+            pFuncTailcall: Option<FunctionTailcall>,
+        ) -> HRESULT;
+        pub fn SetFunctionIDMapper(&self, pFunc: Option<FunctionIDMapper>) -> HRESULT;
+        pub fn GetTokenAndMetaDataFromFunction(&self,
+            functionId: FunctionID,
+            riid: REFIID,
+            ppImport: *mut *mut IUnknown,
+            pToken: *mut mdToken,
+        ) -> HRESULT;
+        pub fn GetModuleInfo(&self,
+            moduleId: ModuleID,
+            ppBaseLoadAddress: *mut LPCBYTE,
+            cchName: ULONG,
+            pcchName: *mut ULONG,
+            szName: *mut WCHAR,
+            pAssemblyId: *mut AssemblyID,
+        ) -> HRESULT;
+        pub fn GetModuleMetaData(&self,
+            moduleId: ModuleID,
+            dwOpenFlags: DWORD,
+            riid: REFIID,
+            ppOut: *mut *mut IUnknown,
+        ) -> HRESULT;
+        /// Gets a pointer to the body of a method in Microsoft intermediate language (MSIL) code,
+        /// starting at its header.
+        pub fn GetILFunctionBody(&self,
+            moduleId: ModuleID,
+            methodId: mdMethodDef,
+            ppMethodHeader: *mut LPCBYTE,
+            pcbMethodSize: *mut ULONG,
+        ) -> HRESULT;
+        pub fn GetILFunctionBodyAllocator(&self,
+            moduleId: ModuleID,
+            ppMalloc: *mut *mut IMethodMalloc,
+        ) -> HRESULT;
+        pub fn SetILFunctionBody(&self,
+            moduleId: ModuleID,
+            methodid: mdMethodDef,
+            pbNewILMethodHeader: LPCBYTE,
+        ) -> HRESULT;
+        pub fn GetAppDomainInfo(&self,
+            appDomainId: AppDomainID,
+            cchName: ULONG,
+            pcchName: *mut ULONG,
+            szName: *mut WCHAR,
+            pProcessId: *mut ProcessID,
+        ) -> HRESULT;
+        pub fn GetAssemblyInfo(&self,
+            assemblyId: AssemblyID,
+            cchName: ULONG,
+            pcchName: *mut ULONG,
+            szName: *mut WCHAR,
+            pAppDomainId: *mut AppDomainID,
+            pModuleId: *mut ModuleID,
+        ) -> HRESULT;
+        pub fn SetFunctionReJIT(&self, functionId: FunctionID) -> HRESULT;
+        pub fn ForceGC(&self) -> HRESULT;
+        pub fn SetILInstrumentedCodeMap(&self,
+            functionId: FunctionID,
+            fStartJit: BOOL,
+            cILMapEntries: ULONG,
+            rgILMapEntries: *const COR_IL_MAP,
+        ) -> HRESULT;
+        pub fn GetInprocInspectionInterface(&self,
+            ppicd: *mut *mut IUnknown,
+        ) -> HRESULT;
+        pub fn GetInprocInspectionIThisThread(&self,
+            ppicd: *mut *mut IUnknown,
+        ) -> HRESULT;
+        pub fn GetThreadContext(&self,
+            threadId: ThreadID,
+            pContextId: *mut ContextID,
+        ) -> HRESULT;
+        pub fn BeginInprocDebugging(&self,
+            fThisThreadOnly: BOOL,
+            pdwProfilerContext: *mut DWORD,
+        ) -> HRESULT;
+        pub fn EndInprocDebugging(&self, dwProfilerContext: DWORD) -> HRESULT;
+        pub fn GetILToNativeMapping(&self,
+            functionId: FunctionID,
+            cMap: ULONG32,
+            pcMap: *mut ULONG32,
+            map: *mut COR_DEBUG_IL_TO_NATIVE_MAP,
+        ) -> HRESULT;
+    }
+
+    #[uuid("CC0935CD-A518-487d-B0BB-A93214E65478")]
+    pub unsafe interface ICorProfilerInfo2: ICorProfilerInfo {
+        pub fn DoStackSnapshot(&self,
+        thread: ThreadID,
+        callback: Option<StackSnapshotCallback>,
+        infoFlags: ULONG32,
+        clientData: *const c_void,
+        context: *const BYTE,
+        contextSize: ULONG32,
+        ) -> HRESULT;
+        pub fn SetEnterLeaveFunctionHooks2(&self,
+            pFuncEnter: Option<FunctionEnter2>,
+            pFuncLeave: Option<FunctionLeave2>,
+            pFuncTailcall: Option<FunctionTailcall2>,
+        ) -> HRESULT;
+        pub fn GetFunctionInfo2(&self,
+            funcId: FunctionID,
+            frameInfo: COR_PRF_FRAME_INFO,
+            pClassId: *mut ClassID,
+            pModuleId: *mut ModuleID,
+            pToken: *mut mdToken,
+            cTypeArgs: ULONG32,
+            pcTypeArgs: *mut ULONG32,
+            typeArgs: *mut ClassID,
+        ) -> HRESULT;
+        pub fn GetStringLayout(&self,
+            pBufferLengthOffset: *mut ULONG,
+            pStringLengthOffset: *mut ULONG,
+            pBufferOffset: *mut ULONG,
+        ) -> HRESULT;
+        pub fn GetClassLayout(&self,
+            classID: ClassID,
+            rFieldOffset: *mut COR_FIELD_OFFSET,
+            cFieldOffset: ULONG,
+            pcFieldOffset: *mut ULONG,
+            pulClassSize: *mut ULONG,
+        ) -> HRESULT;
+        pub fn GetClassIDInfo2(&self,
+            classId: ClassID,
+            pModuleId: *mut ModuleID,
+            pTypeDefToken: *mut mdTypeDef,
+            pParentClassId: *mut ClassID,
+            cNumTypeArgs: ULONG32,
+            pcNumTypeArgs: *mut ULONG32,
+            typeArgs: *mut ClassID,
+        ) -> HRESULT;
+        pub fn GetCodeInfo2(&self,
+            functionID: FunctionID,
+            cCodeInfos: ULONG32,
+            pcCodeInfos: *mut ULONG32,
+            codeInfos: *mut COR_PRF_CODE_INFO,
+        ) -> HRESULT;
+        pub fn GetClassFromTokenAndTypeArgs(&self,
+            moduleID: ModuleID,
+            typeDef: mdTypeDef,
+            cTypeArgs: ULONG32,
+            typeArgs: *const ClassID,
+            pClassID: *mut ClassID,
+        ) -> HRESULT;
+        pub fn GetFunctionFromTokenAndTypeArgs(&self,
+            moduleID: ModuleID,
+            funcDef: mdMethodDef,
+            classId: ClassID,
+            cTypeArgs: ULONG32,
+            typeArgs: *const ClassID,
+            pFunctionID: *mut FunctionID,
+        ) -> HRESULT;
+        pub fn EnumModuleFrozenObjects(&self,
+            moduleID: ModuleID,
+            ppEnum: *mut *mut ICorProfilerObjectEnum,
+        ) -> HRESULT;
+        pub fn GetArrayObjectInfo(&self,
+            objectId: ObjectID,
+            cDimensions: ULONG32,
+            pDimensionSizes: *mut ULONG32,
+            pDimensionLowerBounds: *mut int,
+            ppData: *mut *mut BYTE,
+        ) -> HRESULT;
+        pub fn GetBoxClassLayout(&self,
+            classId: ClassID,
+            pBufferOffset: *mut ULONG32,
+        ) -> HRESULT;
+        pub fn GetThreadAppDomain(&self,
+            threadId: ThreadID,
+            pAppDomainId: *mut AppDomainID,
+        ) -> HRESULT;
+        pub fn GetRVAStaticAddress(&self,
+            classId: ClassID,
+            fieldToken: mdFieldDef,
+            ppAddress: *mut *mut c_void,
+        ) -> HRESULT;
+        pub fn GetAppDomainStaticAddress(&self,
+            classId: ClassID,
+            fieldToken: mdFieldDef,
+            appDomainId: AppDomainID,
+            ppAddress: *mut *mut c_void,
+        ) -> HRESULT;
+        pub fn GetThreadStaticAddress(&self,
+            classId: ClassID,
+            fieldToken: mdFieldDef,
+            threadId: ThreadID,
+            ppAddress: *mut *mut c_void,
+        ) -> HRESULT;
+        pub fn GetContextStaticAddress(&self,
+            classId: ClassID,
+            fieldToken: mdFieldDef,
+            contextId: ContextID,
+            ppAddress: *mut *mut c_void,
+        ) -> HRESULT;
+        pub fn GetStaticFieldInfo(&self,
+            classId: ClassID,
+            fieldToken: mdFieldDef,
+            pFieldInfo: *mut COR_PRF_STATIC_TYPE,
+        ) -> HRESULT;
+        pub fn GetGenerationBounds(&self,
+            cObjectRanges: ULONG,
+            pcObjectRanges: *mut ULONG,
+            ranges: *mut COR_PRF_GC_GENERATION_RANGE,
+        ) -> HRESULT;
+        pub fn GetObjectGeneration(&self,
+            objectId: ObjectID,
+            range: *mut COR_PRF_GC_GENERATION_RANGE,
+        ) -> HRESULT;
+        pub fn GetNotifiedExceptionClauseInfo(&self, pinfo: *mut COR_PRF_EX_CLAUSE_INFO) -> HRESULT;
+    }
+
+    #[uuid("B555ED4F-452A-4E54-8B39-B5360BAD32A0")]
+    pub unsafe interface ICorProfilerInfo3: ICorProfilerInfo2 {
+        pub fn EnumJITedFunctions(&self, ppEnum: *mut *mut ICorProfilerFunctionEnum) -> HRESULT;
+        pub fn RequestProfilerDetach(&self, dwExpectedCompletionMilliseconds: DWORD) -> HRESULT;
+        pub fn SetFunctionIDMapper2(&self,
+            pFunc: Option<FunctionIDMapper2>,
+            clientData: *const c_void,
+        ) -> HRESULT;
+        pub fn GetStringLayout2(&self,
+            pStringLengthOffset: *mut ULONG,
+            pBufferOffset: *mut ULONG,
+        ) -> HRESULT;
+        pub fn SetEnterLeaveFunctionHooks3(&self,
+            pFuncEnter3: Option<FunctionEnter3>,
+            pFuncLeave3: Option<FunctionLeave3>,
+            pFuncTailcall3: Option<FunctionTailcall3>,
+        ) -> HRESULT;
+        pub fn SetEnterLeaveFunctionHooks3WithInfo(&self,
+            pFuncEnter3WithInfo: Option<FunctionEnter3WithInfo>,
+            pFuncLeave3WithInfo: Option<FunctionLeave3WithInfo>,
+            pFuncTailcall3WithInfo: Option<FunctionTailcall3WithInfo>,
+        ) -> HRESULT;
+        pub fn GetFunctionEnter3Info(&self,
+            functionId: FunctionID,
+            eltInfo: COR_PRF_ELT_INFO,
+            pFrameInfo: *mut COR_PRF_FRAME_INFO,
+            pcbArgumentInfo: *mut ULONG,
+            pArgumentInfo: *mut COR_PRF_FUNCTION_ARGUMENT_INFO,
+        ) -> HRESULT;
+        pub fn GetFunctionLeave3Info(&self,
+            functionId: FunctionID,
+            eltInfo: COR_PRF_ELT_INFO,
+            pFrameInfo: *mut COR_PRF_FRAME_INFO,
+            pRetvalRange: *mut COR_PRF_FUNCTION_ARGUMENT_RANGE,
+        ) -> HRESULT;
+        pub fn GetFunctionTailcall3Info(&self,
+            functionId: FunctionID,
+            eltInfo: COR_PRF_ELT_INFO,
+            pFrameInfo: *mut COR_PRF_FRAME_INFO,
+        ) -> HRESULT;
+        pub fn EnumModules(&self, ppEnum: *mut *mut ICorProfilerModuleEnum) -> HRESULT;
+        pub fn GetRuntimeInformation(&self,
+            pClrInstanceId: *mut USHORT,
+            pRuntimeType: *mut COR_PRF_RUNTIME_TYPE,
+            pMajorVersion: *mut USHORT,
+            pMinorVersion: *mut USHORT,
+            pBuildNumber: *mut USHORT,
+            pQFEVersion: *mut USHORT,
+            cchVersionString: ULONG,
+            pcchVersionString: *mut ULONG,
+            szVersionString: *mut WCHAR,
+        ) -> HRESULT;
+        pub fn GetThreadStaticAddress2(&self,
+            classId: ClassID,
+            fieldToken: mdFieldDef,
+            appDomainId: AppDomainID,
+            threadId: ThreadID,
+            ppAddress: *mut *mut c_void,
+        ) -> HRESULT;
+        pub fn GetAppDomainsContainingModule(&self,
+            moduleId: ModuleID,
+            cAppDomainIds: ULONG32,
+            pcAppDomainIds: *mut ULONG32,
+            appDomainIds: *mut AppDomainID,
+        ) -> HRESULT;
+        pub fn GetModuleInfo2(&self,
+            moduleId: ModuleID,
+            ppBaseLoadAddress: *mut LPCBYTE,
+            cchName: ULONG,
+            pcchName: *mut ULONG,
+            szName: *mut WCHAR,
+            pAssemblyId: *mut AssemblyID,
+            pdwModuleFlags: *mut DWORD,
+        ) -> HRESULT;
+    }
+
+    #[uuid("0D8FDCAA-6257-47BF-B1BF-94DAC88466EE")]
+    pub unsafe interface ICorProfilerInfo4: ICorProfilerInfo3 {
+        pub fn EnumThreads(&self, ppEnum: *mut *mut ICorProfilerThreadEnum) -> HRESULT;
+
+        pub fn InitializeCurrentThread(&self) -> HRESULT;
+
+        pub fn RequestReJIT(&self,
+            cFunctions: ULONG,
+            moduleIds: *const ModuleID,
+            methodIds: *const mdMethodDef,
+        ) -> HRESULT;
+
+        pub fn RequestRevert(&self,
+            cFunctions: ULONG,
+            moduleIds: *const ModuleID,
+            methodIds: *const mdMethodDef,
+            status: *mut HRESULT,
+        ) -> HRESULT;
+
+        pub fn GetCodeInfo3(&self,
+            functionID: FunctionID,
+            reJitId: ReJITID,
+            cCodeInfos: ULONG32,
+            pcCodeInfos: *mut ULONG32,
+            codeInfos: *mut COR_PRF_CODE_INFO,
+        ) -> HRESULT;
+
+        pub fn GetFunctionFromIP2(&self,
+            ip: LPCBYTE,
+            pFunctionId: *mut FunctionID,
+            pReJitId: *mut ReJITID,
+        ) -> HRESULT;
+
+        pub fn GetReJITIDs(&self,
+            functionId: FunctionID,
+            cReJitIds: ULONG,
+            pcReJitIds: *mut ULONG,
+            reJitIds: *mut ReJITID,
+        ) -> HRESULT;
+
+        pub fn GetILToNativeMapping2(&self,
+            functionId: FunctionID,
+            reJitId: ReJITID,
+            cMap: ULONG32,
+            pcMap: *mut ULONG32,
+            map: *mut COR_DEBUG_IL_TO_NATIVE_MAP,
+        ) -> HRESULT;
+
+        pub fn EnumJITedFunctions2(&self, ppEnum: *mut *mut ICorProfilerFunctionEnum) -> HRESULT;
+
+        pub fn GetObjectSize2(&self, objectId: ObjectID, pcSize: *mut SIZE_T) -> HRESULT;
+    }
+
+    #[uuid("07602928-CE38-4B83-81E7-74ADAF781214")]
+    pub unsafe interface ICorProfilerInfo5: ICorProfilerInfo4 {
+        pub fn GetEventMask2(&self, pdwEventsLow: *mut DWORD, pdwEventsHigh: *mut DWORD) -> HRESULT;
+        pub fn SetEventMask2(&self, dwEventsLow: DWORD, dwEventsHigh: DWORD) -> HRESULT;
+    }
+
+    #[uuid("F30A070D-BFFB-46A7-B1D8-8781EF7B698A")]
+    pub unsafe interface ICorProfilerInfo6: ICorProfilerInfo5 {
+        pub fn EnumNgenModuleMethodsInliningThisMethod(&self,
+            inlinersModuleId: ModuleID,
+            inlineeModuleId: ModuleID,
+            inlineeMethodId: mdMethodDef,
+            incompleteData: *mut BOOL,
+            ppEnum: *mut *mut ICorProfilerMethodEnum) -> HRESULT;
+    }
+
+    #[uuid("9AEECC0D-63E0-4187-8C00-E312F503F663")]
+    pub unsafe interface ICorProfilerInfo7: ICorProfilerInfo6 {
+        pub fn ApplyMetaData(&self, moduleId: ModuleID) -> HRESULT;
+        pub fn GetInMemorySymbolsLength(&self,
+            moduleId: ModuleID,
+            pCountSymbolBytes: *mut DWORD) -> HRESULT;
+        pub fn ReadInMemorySymbols(&self,
+            moduleId: ModuleID,
+            symbolsReadOffset: DWORD,
+            pSymbolBytes: *mut BYTE,
+            countSymbolBytes: DWORD,
+            pCountSymbolBytesRead: *mut DWORD) -> HRESULT;
+    }
+
+    #[uuid("C5AC80A6-782E-4716-8044-39598C60CFBF")]
+    pub unsafe interface ICorProfilerInfo8: ICorProfilerInfo7 {
+        /// Determines if a function has associated metadata.
+        ///
+        /// Certain methods like IL Stubs or LCG Methods do not have
+        /// associated metadata that can be retrieved using the IMetaDataImport APIs.
+        ///
+        /// Such methods can be encountered by profilers through instruction pointers
+        /// or by listening to ICorProfilerCallback::DynamicMethodJITCompilationStarted.
+        ///
+        /// This API can be used to determine whether a FunctionID is dynamic.
+        pub fn IsFunctionDynamic(&self,
+            functionId: FunctionID,
+            isDynamic: *mut BOOL) -> HRESULT;
+
+        /// Maps a managed code instruction pointer to a FunctionID.
+        ///
+        /// GetFunctionFromIP2 fails for dynamic methods, this method works for
+        /// both dynamic and non-dynamic methods. It is a superset of GetFunctionFromIP2
+        pub fn GetFunctionFromIP3(&self,
+            ip: LPCBYTE,
+            functionId: *mut FunctionID,
+            pReJitId: *mut ReJITID) -> HRESULT;
+
+        /// Retrieves information about dynamic methods
+        ///
+        /// Certain methods like IL Stubs or LCG do not have
+        /// associated metadata that can be retrieved using the IMetaDataImport APIs.
+        ///
+        /// Such methods can be encountered by profilers through instruction pointers
+        /// or by listening to ICorProfilerCallback::DynamicMethodJITCompilationStarted
+        ///
+        /// This API can be used to retrieve information about dynamic methods
+        /// including a friendly name if available.
+        ///
+         pub fn GetDynamicFunctionInfo(&self,
+            functionId: FunctionID,
+            moduleId: *mut ModuleID,
+            ppvSig: *mut PCCOR_SIGNATURE,
+            pbSig: *mut ULONG,
+            cchName: ULONG,
+            pcchName: *mut ULONG,
+            wszName: *mut WCHAR) -> HRESULT;
+    }
+
+    #[uuid("008170DB-F8CC-4796-9A51-DC8AA0B47012")]
+    pub unsafe interface ICorProfilerInfo9: ICorProfilerInfo8 {
+        /// Given functionId + rejitId, enumerate the native code start address of all
+        /// jitted versions of this code that currently exist
+        pub fn GetNativeCodeStartAddresses(&self,
+                functionID: FunctionID,
+                reJitId: ReJITID,
+                cCodeStartAddresses: ULONG32,
+                pcCodeStartAddresses: *mut ULONG32,
+                codeStartAddresses: *mut UINT_PTR) -> HRESULT;
+
+        /// Given the native code start address,
+        /// return the native->IL mapping information for this jitted version of the code
+        pub fn GetILToNativeMapping3(&self,
+            pNativeCodeStartAddress: UINT_PTR,
+            cMap: ULONG32,
+            pcMap: *mut ULONG32,
+            map: *mut COR_DEBUG_IL_TO_NATIVE_MAP) -> HRESULT;
+
+        /// Given the native code start address, return the the blocks of virtual memory
+        /// that store this code (method code is not necessarily stored in a single contiguous memory region)
+        pub fn GetCodeInfo4(&self,
+            pNativeCodeStartAddress: UINT_PTR,
+            cCodeInfos: ULONG32,
+            pcCodeInfos: *mut ULONG32,
+            codeInfos: *mut COR_PRF_CODE_INFO) -> HRESULT;
+    }
+
+    #[uuid("2F1B5152-C869-40C9-AA5F-3ABE026BD720")]
+    pub unsafe interface ICorProfilerInfo10: ICorProfilerInfo9 {
+        /// Given an ObjectID, callback and clientData, enumerates each object reference (if any).
+        pub fn EnumerateObjectReferences(&self,
+            objectId: ObjectID,
+            callback: Option<ObjectReferenceCallback>,
+            clientData: *const c_void) -> HRESULT;
+
+        /// Given an ObjectID, determines whether it is in a read only segment.
+        pub fn IsFrozenObject(&self, objectId: ObjectID, pbFrozen: *mut BOOL) -> HRESULT;
+
+        /// Gets the value of the configured LOH Threshold.
+        pub fn GetLOHObjectSizeThreshold(&self, pThreshold: *mut DWORD) -> HRESULT;
+
+        /// This method will ReJIT the methods requested, as well as any inliners
+        /// of the methods requested.
+        ///
+        /// RequestReJIT does not do any tracking of inlined methods. The profiler
+        /// was expected to track inlining and call RequestReJIT for all inliners
+        /// to make sure every instance of an inlined method was ReJITted.
+        /// This poses a problem with ReJIT on attach, since the profiler was
+        /// not present to monitor inlining. This method can be called to guarantee
+        /// that the full set of inliners will be ReJITted as well.
+        ///
+        pub fn RequestReJITWithInliners(&self,
+            dwRejitFlags: DWORD,
+            cFunctions: ULONG,
+            moduleIds: *const ModuleID,
+            methodIds: *const mdMethodDef) -> HRESULT;
+
+        /// Suspend the runtime without performing a GC.
+        pub fn SuspendRuntime(&self) -> HRESULT;
+
+        /// Restart the runtime from a previous suspension.
+        pub fn ResumeRuntime(&self) -> HRESULT;
+    }
+
+    #[uuid("06398876-8987-4154-B621-40A00D6E4D04")]
+    pub unsafe interface ICorProfilerInfo11: ICorProfilerInfo10 {
+        /// Get environment variable for the running managed code.
+        pub fn GetEnvironmentVariable(&self,
+            szName: *const WCHAR,
+            cchValue: ULONG,
+            pcchValue: *mut ULONG,
+            szValue: *mut WCHAR) -> HRESULT;
+
+        /// Set environment variable for the running managed code.
+        ///
+        /// The code profiler calls this function to modify environment variables of the
+        /// current managed process. For example, it can be used in the profiler's Initialize()
+        /// or InitializeForAttach() callbacks.
+        ///
+        /// szName is the name of the environment variable, should not be NULL.
+        ///
+        /// szValue is the contents of the environment variable, or NULL if the variable should be deleted.
+        pub fn SetEnvironmentVariable(&self,
+            szName: *const WCHAR,
+            szValue: *const WCHAR) -> HRESULT;
+    }
+
+    // BEGIN GENERATED PROFILING INTERFACES
+    // @generated by `cargo xtask generate-bindings` from tests/abi/vendor/corprof.idl
+    // (dotnet/runtime db819c2bdb5aa4c2efc4de8d935de245dd100e36). Do not edit this section.
+    #[uuid("27b24ccd-1cb1-47c5-96ee-98190dc30959")]
+    pub unsafe interface ICorProfilerInfo12: ICorProfilerInfo11 {
+        pub fn EventPipeStartSession(&self, cProviderConfigs: UINT32, pProviderConfigs: *mut COR_PRF_EVENTPIPE_PROVIDER_CONFIG, requestRundown: BOOL, pSession: *mut EVENTPIPE_SESSION) -> HRESULT;
+        pub fn EventPipeAddProviderToSession(&self, session: EVENTPIPE_SESSION, providerConfig: COR_PRF_EVENTPIPE_PROVIDER_CONFIG) -> HRESULT;
+        pub fn EventPipeStopSession(&self, session: EVENTPIPE_SESSION) -> HRESULT;
+        pub fn EventPipeCreateProvider(&self, providerName: *const WCHAR, pProvider: *mut EVENTPIPE_PROVIDER) -> HRESULT;
+        pub fn EventPipeGetProviderInfo(&self, provider: EVENTPIPE_PROVIDER, cchName: ULONG, pcchName: *mut ULONG, providerName: *mut WCHAR) -> HRESULT;
+        pub fn EventPipeDefineEvent(&self, provider: EVENTPIPE_PROVIDER, eventName: *const WCHAR, eventID: UINT32, keywords: UINT64, eventVersion: UINT32, level: UINT32, opcode: UINT8, needStack: BOOL, cParamDescs: UINT32, pParamDescs: *mut COR_PRF_EVENTPIPE_PARAM_DESC, pEvent: *mut EVENTPIPE_EVENT) -> HRESULT;
+        pub fn EventPipeWriteEvent(&self, event: EVENTPIPE_EVENT, cData: UINT32, data: *mut COR_PRF_EVENT_DATA, pActivityId: LPCGUID, pRelatedActivityId: LPCGUID) -> HRESULT;
+    }
+    #[uuid("6E6C7EE2-0701-4EC2-9D29-2E8733B66934")]
+    pub unsafe interface ICorProfilerInfo13: ICorProfilerInfo12 {
+        pub fn CreateHandle(&self, object: ObjectID, r#type: COR_PRF_HANDLE_TYPE, pHandle: *mut ObjectHandleID) -> HRESULT;
+        pub fn DestroyHandle(&self, handle: ObjectHandleID) -> HRESULT;
+        pub fn GetObjectIDFromHandle(&self, handle: ObjectHandleID, pObject: *mut ObjectID) -> HRESULT;
+    }
+    #[uuid("F460E352-D76D-4FE9-835F-F6AF9D6E862D")]
+    pub unsafe interface ICorProfilerInfo14: ICorProfilerInfo13 {
+        pub fn EnumerateNonGCObjects(&self, ppEnum: *mut *mut ICorProfilerObjectEnum) -> HRESULT;
+        pub fn GetNonGCHeapBounds(&self, cObjectRanges: ULONG, pcObjectRanges: *mut ULONG, ranges: *mut COR_PRF_NONGC_HEAP_RANGE) -> HRESULT;
+        pub fn EventPipeCreateProvider2(&self, providerName: *const WCHAR, pCallback: Option<EventPipeProviderCallback>, pProvider: *mut EVENTPIPE_PROVIDER) -> HRESULT;
+    }
+    #[uuid("B446462D-BD22-41DD-872D-DC714C49EB56")]
+    pub unsafe interface ICorProfilerInfo15: ICorProfilerInfo14 {
+        pub fn EnumerateGCHeapObjects(&self, callback: ObjectCallback, callbackState: *mut c_void) -> HRESULT;
+    }
+    // END GENERATED PROFILING INTERFACES
+}

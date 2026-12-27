@@ -1,0 +1,189 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  RUST_BACKTRACE: 1
+  # Keep in sync with rust-toolchain.toml and the workspace rust-version.
+  MSRV: 1.100.1
+
+jobs:
+  lint:
+    name: Lint and generated code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.MSRV }}
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy -p clr-profiler --no-default-features --all-targets --locked -- -D warnings
+      - name: Fuzz crate formatting and lints
+        run: |
+          cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+          cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Documentation
+        run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - run: cargo xtask check-headers
+      - run: cargo xtask generate-opcodes xtask/vendor/opcode.def --check
+      - run: cargo xtask generate-bindings --check
+      - run: cargo xtask audit-constants
+      - name: Publish dry run
+        run: cargo publish --dry-run --locked -p clr-profiler-sys -p clr-profiler-il -p clr-profiler
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: lint-reports
+          path: |
+            artifacts/xtask
+            artifacts/abi
+
+  test:
+    name: Test (${{ matrix.os }}, Rust ${{ matrix.rust }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        rust: ['1.100.1', stable]
+    runs-on: ${{ matrix.os }}
+    env:
+      # Override the pinned toolchain so the stable lane really tests the latest release.
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+          # The xtask generator tests format their output with rustfmt.
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.rust }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --workspace --locked
+      - run: cargo test -p clr-profiler --no-default-features --locked
+
+  clr:
+    name: CLR integration (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.MSRV }}
+          # test-abi checks the generated bindings, which are formatted with rustfmt.
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - name: Native ABI probes
+        if: runner.os == 'Windows'
+        run: cargo xtask test-abi
+      - name: CLR suites (.NET 10)
+        run: cargo xtask test-clr --runtime 10
+      - name: CLR suites (.NET 11)
+        run: cargo xtask test-clr --runtime 11 --skip-build
+      - name: Tiered compilation, ReadyToRun and collectible stress (.NET 10)
+        run: cargo xtask test-clr --suite sdk --runtime 10 --skip-build --runtime-defaults --stress
+      - name: Tiered compilation, ReadyToRun and collectible stress (.NET 11)
+        run: cargo xtask test-clr --suite sdk --runtime 11 --skip-build --runtime-defaults --stress
+      - name: COM export tables
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --workspace --release --locked
+          cargo xtask test-exports
+      - name: Example launchers (.NET 10)
+        run: cargo xtask test-examples --runtime 10
+      - name: Example launchers (.NET 11)
+        run: cargo xtask test-examples --runtime 11 --skip-build
+      - name: Packaged crates in an independent consumer
+        run: cargo xtask verify-packages --skip-build
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: clr-reports-${{ matrix.os }}
+          path: |
+            artifacts/sdk
+            artifacts/cargo-examples
+            artifacts/packages/*.json
+            artifacts/packages/*.log
+            artifacts/xtask/*.log
+            artifacts/abi
+            artifacts/linker-exports
+          if-no-files-found: ignore
+
+  docs-rs:
+    name: docs.rs build
+    runs-on: ubuntu-latest
+    env:
+      # docs.rs builds with nightly; fail here rather than after publishing.
+      RUSTUP_TOOLCHAIN: nightly
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Build the SDK documentation as docs.rs does
+        run: cargo doc -p clr-profiler-sys -p clr-profiler-il -p clr-profiler --all-features --no-deps --locked
+        env:
+          RUSTDOCFLAGS: --cfg docsrs
+
+  fuzz:
+    name: Fuzz smoke test
+    runs-on: ubuntu-latest
+    env:
+      RUSTUP_TOOLCHAIN: nightly
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - run: cargo xtask fuzz --seconds 60
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: fuzz-failures
+          path: |
+            artifacts/safety/*.log
+            fuzz/artifacts
+          if-no-files-found: ignore
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+      - run: cargo audit --file fuzz/Cargo.lock

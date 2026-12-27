@@ -1,0 +1,456 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Russ Cam and contributors.
+
+//! Implementation detail of export_profiler!, exposed only for macro expansion.
+use crate::sys::{AbiTransferable, Interface};
+use crate::{Error, Profiler, Result, runtime::*, sys};
+use std::{
+    ffi::c_void,
+    marker::PhantomData,
+    mem::ManuallyDrop,
+    panic::{AssertUnwindSafe, catch_unwind},
+    ptr::{self, NonNull},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering, fence},
+    },
+};
+mod generated;
+#[cfg(test)]
+mod tests;
+
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static LOCKS: AtomicUsize = AtomicUsize::new(0);
+const E_FAIL: i32 = 0x80004005u32 as i32;
+const E_POINTER: i32 = 0x80004003u32 as i32;
+const E_NOINTERFACE: i32 = 0x80004002u32 as i32;
+const CLASS_E_CLASSNOTAVAILABLE: i32 = 0x80040111u32 as i32;
+const CLASS_E_NOAGGREGATION: i32 = 0x80040110u32 as i32;
+const IUNKNOWN: sys::GUID = parse_guid("00000000-0000-0000-C000-000000000046");
+const ICLASSFACTORY: sys::GUID = parse_guid("00000001-0000-0000-C000-000000000046");
+
+pub const fn parse_guid(text: &str) -> sys::GUID {
+    let bytes = text.as_bytes();
+    assert!(bytes.len() == 36, "CLSID must contain 36 characters");
+    let mut result = [0u8; 16];
+    let (mut i, mut n) = (0, 0);
+    while i < 36 {
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            assert!(bytes[i] == b'-', "invalid CLSID separators");
+            i += 1;
+        } else {
+            result[n] = (hex(bytes[i]) << 4) | hex(bytes[i + 1]);
+            n += 1;
+            i += 2;
+        }
+    }
+    sys::GUID {
+        data1: u32::from_be_bytes([result[0], result[1], result[2], result[3]]),
+        data2: u16::from_be_bytes([result[4], result[5]]),
+        data3: u16::from_be_bytes([result[6], result[7]]),
+        data4: [
+            result[8], result[9], result[10], result[11], result[12], result[13], result[14],
+            result[15],
+        ],
+    }
+}
+const fn hex(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        b'A'..=b'F' => b - b'A' + 10,
+        _ => panic!("invalid CLSID digit"),
+    }
+}
+fn guarded(f: impl FnOnce() -> i32) -> i32 {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(hr) => hr,
+        Err(payload) => {
+            std::mem::forget(payload);
+            E_FAIL
+        }
+    }
+}
+
+#[repr(C)]
+pub(super) struct Object<P: Profiler> {
+    vtable: *const sys::ICorProfilerCallback11VTable,
+    refs: AtomicU32,
+    user: P,
+    runtime: OnceLock<Runtime>,
+    active: AtomicBool,
+    disabled: AtomicBool,
+}
+impl<P: Profiler> Object<P> {
+    fn new() -> Box<Self> {
+        let value = Box::new(Self {
+            vtable: &Self::ICORPROFILERCALLBACK11,
+            refs: AtomicU32::new(1),
+            user: P::default(),
+            runtime: OnceLock::new(),
+            active: AtomicBool::new(false),
+            disabled: AtomicBool::new(false),
+        });
+        LIVE.fetch_add(1, Ordering::Relaxed);
+        value
+    }
+    fn invoke(&self, lifecycle: bool, f: impl FnOnce() -> Result) -> i32 {
+        if !lifecycle
+            && (!self.active.load(Ordering::Acquire) || self.disabled.load(Ordering::Acquire))
+        {
+            return 0;
+        }
+        match catch_unwind(AssertUnwindSafe(f)) {
+            Ok(Ok(())) => 0,
+            Ok(Err(error)) => error.hresult(),
+            Err(payload) => {
+                self.disabled.store(true, Ordering::Release);
+                std::mem::forget(payload);
+                E_FAIL
+            }
+        }
+    }
+    unsafe fn initialize(&self, raw: <sys::IUnknown as AbiTransferable>::Abi) -> Result {
+        // SAFETY: Initialize supplies a live borrowed IUnknown for this synchronous callback.
+        let runtime = unsafe { Runtime::initialize(raw) }?;
+        self.runtime.set(runtime).map_err(|_| Error::InvalidState)?;
+        let context = ProfilerContext {
+            runtime: self.runtime.get().ok_or(Error::InvalidState)?,
+            _scope: PhantomData,
+        };
+        self.user.initialize(&context)?;
+        self.active.store(true, Ordering::Release);
+        Ok(())
+    }
+    fn shutdown(&self) -> Result {
+        let was_active = self.active.swap(false, Ordering::AcqRel);
+        if let Some(runtime) = self.runtime.get() {
+            runtime.shutdown();
+        }
+        if was_active && !self.disabled.load(Ordering::Acquire) {
+            self.user.shutdown()
+        } else {
+            Ok(())
+        }
+    }
+    fn allocated(&self, object: usize, class: usize) -> Result {
+        let context = ObjectContext {
+            runtime: self.runtime.get().ok_or(Error::InvalidState)?,
+            object,
+            _scope: PhantomData,
+        };
+        self.user.object_allocated(
+            &context,
+            crate::ObjectAllocated {
+                object_id: object,
+                class_id: class,
+            },
+        )
+    }
+    fn exception(&self, object: usize) -> Result {
+        let context = ObjectContext {
+            runtime: self.runtime.get().ok_or(Error::InvalidState)?,
+            object,
+            _scope: PhantomData,
+        };
+        self.user
+            .exception_thrown(&context, crate::ExceptionThrown { object_id: object })
+    }
+    fn jit_started(&self, function: usize, safe_to_block: bool) -> Result {
+        let context = JitContext {
+            runtime: self.runtime.get().ok_or(Error::InvalidState)?,
+            function,
+            safe_to_block,
+            _scope: PhantomData,
+        };
+        self.user.jit_compilation_started(
+            &context,
+            crate::JitCompilationStarted {
+                function_id: function,
+                safe_to_block,
+            },
+        )
+    }
+    fn module_loaded(&self, module: usize, status: i32) -> Result {
+        let context = ModuleContext {
+            runtime: self.runtime.get().ok_or(Error::InvalidState)?,
+            module,
+            loaded: status >= 0,
+            _scope: PhantomData,
+        };
+        self.user.module_load_finished(
+            &context,
+            crate::ModuleLoadFinished {
+                module_id: module,
+                status,
+            },
+        )
+    }
+    unsafe fn gc_started(
+        &self,
+        count: i32,
+        pointer: *const i32,
+        reason: sys::COR_PRF_GC_REASON,
+    ) -> Result {
+        if count < 0 || (count > 0 && pointer.is_null()) {
+            return Err(Error::InvalidInput("GC generation array"));
+        }
+        let generations = if count == 0 {
+            &[]
+        } else {
+            // SAFETY: CLR supplies count initialized generation flags for the duration of this callback.
+            unsafe { std::slice::from_raw_parts(pointer, count as usize) }
+        };
+        self.user
+            .garbage_collection_started(crate::GarbageCollectionStarted {
+                generations,
+                reason: reason.0,
+            })
+    }
+    unsafe fn rejit_parameters(
+        &self,
+        module: usize,
+        token: u32,
+        control: <sys::ICorProfilerFunctionControl as AbiTransferable>::Abi,
+    ) -> Result {
+        // SAFETY: CLR lends a live function control; ManuallyDrop prevents releasing the borrowed reference.
+        let control =
+            ManuallyDrop::new(unsafe { sys::ICorProfilerFunctionControl::from_abi(control) });
+        let context = RejitContext {
+            runtime: self.runtime.get().ok_or(Error::InvalidState)?,
+            module,
+            token,
+            control: &control,
+            _scope: PhantomData,
+        };
+        self.user.get_rejit_parameters(&context)
+    }
+}
+
+unsafe extern "system" fn object_query<P: Profiler>(
+    this: NonNull<NonNull<sys::IUnknownVTable>>,
+    iid: *const sys::GUID,
+    output: *mut *mut c_void,
+) -> i32 {
+    if output.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: COM callers supply writable output storage; null was rejected above.
+    unsafe { *output = ptr::null_mut() };
+    if iid.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: COM callers supply a readable GUID; null was rejected above.
+    let requested = unsafe { &*iid };
+    if !sys::ICorProfilerCallback11::is_iid_in_inheritance_chain(requested) {
+        return E_NOINTERFACE;
+    }
+    // SAFETY: this is a live Object<P>; the checked output receives one new COM reference.
+    unsafe {
+        object_add_ref::<P>(this);
+        *output = this.as_ptr().cast();
+    }
+    0
+}
+fn add_ref(refs: &AtomicU32) -> u32 {
+    let previous = refs.fetch_add(1, Ordering::Relaxed);
+    if previous >= i32::MAX as u32 {
+        std::process::abort();
+    }
+    previous + 1
+}
+unsafe extern "system" fn object_add_ref<P: Profiler>(
+    this: NonNull<NonNull<sys::IUnknownVTable>>,
+) -> u32 {
+    // SAFETY: COM passes the first field of a live repr(C) Object<P> with its matching vtable.
+    let object = unsafe { &*this.as_ptr().cast::<Object<P>>() };
+    add_ref(&object.refs)
+}
+unsafe extern "system" fn object_release<P: Profiler>(
+    this: NonNull<NonNull<sys::IUnknownVTable>>,
+) -> u32 {
+    let pointer = this.as_ptr().cast::<Object<P>>();
+    // SAFETY: the caller owns a reference to this live Object<P>; the counter is atomic.
+    let previous = unsafe { (*pointer).refs.fetch_sub(1, Ordering::Release) };
+    if previous == 1 {
+        fence(Ordering::Acquire);
+        guarded(|| {
+            // SAFETY: the final Release uniquely reclaims the allocation created by Box::into_raw.
+            unsafe {
+                drop(Box::from_raw(pointer));
+            }
+            0
+        });
+        LIVE.fetch_sub(1, Ordering::Release);
+    }
+    previous - 1
+}
+
+#[repr(C)]
+struct FactoryVtable {
+    query: unsafe extern "system" fn(*mut c_void, *const sys::GUID, *mut *mut c_void) -> i32,
+    add: unsafe extern "system" fn(*mut c_void) -> u32,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    create: unsafe extern "system" fn(
+        *mut c_void,
+        *mut c_void,
+        *const sys::GUID,
+        *mut *mut c_void,
+    ) -> i32,
+    lock: unsafe extern "system" fn(*mut c_void, i32) -> i32,
+}
+#[repr(C)]
+struct Factory<P: Profiler> {
+    vtable: *const FactoryVtable,
+    refs: AtomicU32,
+    _type: PhantomData<P>,
+}
+impl<P: Profiler> Factory<P> {
+    const VTABLE: FactoryVtable = FactoryVtable {
+        query: factory_query::<P>,
+        add: factory_add::<P>,
+        release: factory_release::<P>,
+        create: factory_create::<P>,
+        lock: factory_lock,
+    };
+}
+unsafe extern "system" fn factory_query<P: Profiler>(
+    this: *mut c_void,
+    iid: *const sys::GUID,
+    output: *mut *mut c_void,
+) -> i32 {
+    if output.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: COM callers supply writable output storage; null was rejected above.
+    unsafe {
+        *output = ptr::null_mut();
+    }
+    if iid.is_null() || this.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: COM callers supply a readable GUID; null was rejected above.
+    if unsafe { *iid != IUNKNOWN && *iid != ICLASSFACTORY } {
+        return E_NOINTERFACE;
+    }
+    // SAFETY: this is a live Factory<P>; the checked output receives one new COM reference.
+    unsafe {
+        factory_add::<P>(this);
+        *output = this;
+    }
+    0
+}
+unsafe extern "system" fn factory_add<P: Profiler>(this: *mut c_void) -> u32 {
+    // SAFETY: the factory vtable is called with its live repr(C) Factory<P> allocation.
+    add_ref(unsafe { &(*this.cast::<Factory<P>>()).refs })
+}
+unsafe extern "system" fn factory_release<P: Profiler>(this: *mut c_void) -> u32 {
+    // SAFETY: the caller owns a factory reference and the reference counter is atomic.
+    let previous = unsafe {
+        (*this.cast::<Factory<P>>())
+            .refs
+            .fetch_sub(1, Ordering::Release)
+    };
+    if previous == 1 {
+        fence(Ordering::Acquire);
+        // SAFETY: the final Release uniquely reclaims the factory created by Box::into_raw.
+        unsafe {
+            drop(Box::from_raw(this.cast::<Factory<P>>()));
+        }
+        LIVE.fetch_sub(1, Ordering::Release);
+    }
+    previous - 1
+}
+unsafe extern "system" fn factory_create<P: Profiler>(
+    _this: *mut c_void,
+    outer: *mut c_void,
+    iid: *const sys::GUID,
+    output: *mut *mut c_void,
+) -> i32 {
+    if output.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: COM callers supply writable output storage; null was rejected above.
+    unsafe {
+        *output = ptr::null_mut();
+    }
+    if iid.is_null() {
+        return E_POINTER;
+    }
+    if !outer.is_null() {
+        return CLASS_E_NOAGGREGATION;
+    }
+    guarded(|| {
+        let object = Box::into_raw(Object::<P>::new());
+        // SAFETY: newly allocated object has one initial reference and a complete vtable.
+        let this = unsafe { NonNull::new_unchecked(object.cast()) };
+        // SAFETY: the new object is live; iid and output retain the caller-provided COM validity.
+        let hr = unsafe { object_query::<P>(this, iid, output) };
+        // SAFETY: release the creation reference; successful QueryInterface has its own reference.
+        unsafe {
+            object_release::<P>(this);
+        }
+        hr
+    })
+}
+unsafe extern "system" fn factory_lock(_this: *mut c_void, lock: i32) -> i32 {
+    if lock != 0 {
+        LOCKS.fetch_add(1, Ordering::Relaxed);
+        0
+    } else if LOCKS
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
+            value.checked_sub(1)
+        })
+        .is_ok()
+    {
+        0
+    } else {
+        E_FAIL
+    }
+}
+/// # Safety
+/// Non-null arguments must point to valid native GUIDs and writable output storage.
+pub unsafe fn get_class_object<P: Profiler>(
+    expected: &sys::GUID,
+    class: *const sys::GUID,
+    iid: *const sys::GUID,
+    output: *mut *mut c_void,
+) -> i32 {
+    if output.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: DllGetClassObject requires writable output storage; null was rejected above.
+    unsafe {
+        *output = ptr::null_mut();
+    }
+    if class.is_null() || iid.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: class was checked non-null and the caller supplies a readable CLSID.
+    if unsafe { *class != *expected } {
+        return CLASS_E_CLASSNOTAVAILABLE;
+    }
+    guarded(|| {
+        let factory = Box::new(Factory::<P> {
+            vtable: &Factory::<P>::VTABLE,
+            refs: AtomicU32::new(1),
+            _type: PhantomData,
+        });
+        LIVE.fetch_add(1, Ordering::Relaxed);
+        let pointer = Box::into_raw(factory).cast();
+        // SAFETY: the new factory is live; iid and output retain the caller-provided COM validity.
+        let result = unsafe { factory_query::<P>(pointer, iid, output) };
+        // SAFETY: release the creation reference; successful QueryInterface has its own reference.
+        unsafe {
+            factory_release::<P>(pointer);
+        }
+        result
+    })
+}
+pub fn can_unload() -> i32 {
+    if LIVE.load(Ordering::Acquire) == 0 && LOCKS.load(Ordering::Acquire) == 0 {
+        0
+    } else {
+        1
+    }
+}

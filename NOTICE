@@ -1,0 +1,63 @@
+clr-profiler-sdk
+Copyright Russ Cam and contributors.
+
+Licensed under the Apache License, Version 2.0 (see LICENSE). Portions are
+licensed under the MIT License, as identified below and in source file headers.
+
+---
+This product includes software derived from the Elastic APM .NET agent
+profiler (https://github.com/elastic/apm-agent-dotnet), licensed under the
+Apache License, Version 2.0. The attribution notices from its NOTICE file that
+pertain to this product are reproduced below.
+
+  elastic_apm_profiler
+  CLR profiler for the .NET runtime
+  Copyright 2021 Elasticsearch B.V.
+
+  ---
+  This product includes a Rust port of functions and COM interfaces defined
+  in the .NET runtime (https://github.com/dotnet/runtime).
+
+  Copyright (c) .NET Foundation and Contributors.
+
+  All rights reserved.
+  Licensed under the MIT License.
+
+  Available at
+  https://github.com/dotnet/runtime/blob/main/LICENSE.TXT
+
+  ---
+  This product includes software derived from software developed by Datadog
+  (https://github.com/DataDog/dd-trace-dotnet).
+
+  Copyright 2017-2021 Datadog, Inc.
+  Licensed under the Apache License, Version 2.0.
+
+  Available at
+  https://github.com/DataDog/dd-trace-dotnet/blob/eff230c477d8729f166b2e4f8fa5849d8ff7f78e/LICENSE
+
+  ---
+  This product includes software derived from clr-profiler.
+
+  Copyright 2019 Camden Reslink
+  Licensed under the MIT license
+
+  Available at
+  https://github.com/camdenreslink/clr-profiler/blob/master/LICENSE
+
+  ---
+  This product includes software derived from winapi-rs.
+
+  Copyright (c) 2015-2018 The winapi-rs Developers
+  Licensed under the Apache 2.0 license
+
+  Available at
+  https://github.com/retep998/winapi-rs/blob/0.3/LICENSE-APACHE
+
+---
+This product includes declarations, documentation and opcode definitions
+generated from, and test copies of, .NET runtime headers (corprof.idl, cor.h,
+corhdr.h, corerror.h, corprof.h and opcode.def).
+
+Copyright (c) .NET Foundation and Contributors.
+Licensed under the MIT License; see LICENSE-DOTNET-MIT.

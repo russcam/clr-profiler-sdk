@@ -1,0 +1,24 @@
+[package]
+name = "clr-profiler-sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+# Declarations and documentation are partly derived from MIT-licensed .NET runtime headers.
+license = "Apache-2.0 AND MIT"
+description = "Raw .NET CLR profiling and metadata COM interfaces, native types and owning COM references"
+documentation = "https://docs.rs/clr-profiler-sys"
+readme = "README.md"
+keywords = ["clr", "dotnet", "profiler", "coreclr", "ffi"]
+categories = ["development-tools::profiling", "external-ffi-bindings"]
+include = ["src/**", "tests/**", "Cargo.toml", "README.md", "LICENSE*", "NOTICE"]
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+
+[dependencies]
+bitflags.workspace = true
+
+[lints]
+workspace = true

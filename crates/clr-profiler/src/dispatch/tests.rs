@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Russ Cam and contributors.
+
+use super::*;
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[derive(Default)]
+struct Empty;
+impl Profiler for Empty {}
+struct Panicking;
+impl Default for Panicking {
+    fn default() -> Self {
+        panic!("constructor failure")
+    }
+}
+impl Profiler for Panicking {}
+
+#[test]
+fn factory_contract_and_panic_containment() {
+    let _serial = TEST_LOCK.lock().unwrap();
+    // SAFETY: test supplies valid native-style storage and balances every owned reference.
+    unsafe {
+        let clsid = parse_guid("B74E3B42-182D-4E43-89C0-37E954B81820");
+        let unknown = parse_guid("11111111-2222-3333-4444-555555555555");
+        let mut output = ptr::dangling_mut::<c_void>();
+        assert_eq!(
+            get_class_object::<Empty>(&clsid, ptr::null(), &ICLASSFACTORY, &mut output),
+            E_POINTER
+        );
+        assert!(output.is_null());
+        assert_eq!(
+            get_class_object::<Empty>(&clsid, &unknown, &ICLASSFACTORY, &mut output),
+            CLASS_E_CLASSNOTAVAILABLE
+        );
+        assert!(output.is_null());
+        assert_eq!(
+            get_class_object::<Empty>(&clsid, &clsid, &ICLASSFACTORY, &mut output),
+            0
+        );
+        let factory = output;
+        let table = &**factory.cast::<*const FactoryVtable>();
+        assert_eq!(
+            (table.create)(factory, ptr::dangling_mut(), &IUNKNOWN, &mut output),
+            CLASS_E_NOAGGREGATION
+        );
+        assert!(output.is_null());
+        assert_eq!(
+            (table.create)(factory, ptr::null_mut(), &unknown, &mut output),
+            E_NOINTERFACE
+        );
+        assert!(output.is_null());
+        assert_eq!(
+            (table.create)(
+                factory,
+                ptr::null_mut(),
+                &sys::ICorProfilerCallback9::IID,
+                &mut output
+            ),
+            0
+        );
+        let object = NonNull::new(output.cast()).unwrap();
+        let mut identity = ptr::null_mut();
+        assert_eq!(object_query::<Empty>(object, &IUNKNOWN, &mut identity), 0);
+        assert_eq!(identity, output);
+        assert_eq!(object_release::<Empty>(object), 1);
+        assert_eq!(object_release::<Empty>(object), 0);
+        assert_eq!((table.release)(factory), 0);
+
+        assert_eq!(
+            get_class_object::<Panicking>(&clsid, &clsid, &ICLASSFACTORY, &mut output),
+            0
+        );
+        let factory = output;
+        let table = &**factory.cast::<*const FactoryVtable>();
+        assert_eq!(
+            (table.create)(factory, ptr::null_mut(), &IUNKNOWN, &mut output),
+            E_FAIL
+        );
+        assert!(output.is_null());
+        assert_eq!((table.release)(factory), 0);
+        assert_eq!(can_unload(), 0);
+    }
+    let object = Object::<Empty>::new();
+    assert_eq!(object.invoke(true, || panic!("callback failure")), E_FAIL);
+    assert!(object.disabled.load(Ordering::Acquire));
+    assert_eq!(
+        object.invoke(false, || panic!("must not dispatch again")),
+        0
+    );
+    // Balance manually because Object is normally destroyed by Release.
+    drop(object);
+    LIVE.fetch_sub(1, Ordering::Release);
+}
+
+#[derive(Default)]
+struct Counting {
+    calls: AtomicUsize,
+    address: std::sync::atomic::AtomicPtr<Object<Counting>>,
+}
+impl Profiler for Counting {
+    unsafe fn raw_thread_created(&self, thread_id: usize) -> Result {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        if thread_id == 1 {
+            let this = NonNull::new(self.address.load(Ordering::Relaxed).cast()).unwrap();
+            // SAFETY: the test retains its COM reference throughout nested dispatch.
+            unsafe {
+                (Object::<Self>::ICORPROFILERCALLBACK.ThreadCreated)(this, 2);
+            }
+        }
+        Ok(())
+    }
+}
+#[test]
+fn concurrent_reentrant_dispatch_and_reference_release() {
+    let _serial = TEST_LOCK.lock().unwrap();
+    let object = Box::into_raw(Object::<Counting>::new());
+    // SAFETY: initial COM reference keeps the object valid through all worker joins.
+    unsafe {
+        (*object).active.store(true, Ordering::Release);
+        (*object).user.address.store(object, Ordering::Relaxed);
+        (Object::<Counting>::ICORPROFILERCALLBACK.ThreadCreated)(
+            NonNull::new(object.cast()).unwrap(),
+            1,
+        );
+    }
+    let mut workers = Vec::new();
+    let shared = std::sync::Arc::new(std::sync::atomic::AtomicPtr::new(object));
+    for _ in 0..8 {
+        let shared = std::sync::Arc::clone(&shared);
+        // SAFETY: this extra reference belongs to the worker and is released by it.
+        unsafe {
+            object_add_ref::<Counting>(NonNull::new(object.cast()).unwrap());
+        }
+        workers.push(std::thread::spawn(move || {
+            let pointer = shared.load(Ordering::Relaxed);
+            for _ in 0..5000 {
+                assert_eq!(
+                    // SAFETY: this worker owns a native reference and Counting is Send + Sync.
+                    unsafe {
+                        (Object::<Counting>::ICORPROFILERCALLBACK.ThreadCreated)(
+                            NonNull::new(pointer.cast()).unwrap(),
+                            3,
+                        )
+                    },
+                    0
+                );
+            }
+            // SAFETY: this worker releases exactly the extra reference acquired before it was spawned.
+            unsafe {
+                object_release::<Counting>(NonNull::new(pointer.cast()).unwrap());
+            }
+        }));
+    }
+    for worker in workers {
+        worker.join().unwrap();
+    }
+    // SAFETY: workers have joined and the test still owns the original reference.
+    unsafe {
+        assert_eq!((*object).user.calls.load(Ordering::Relaxed), 40_002);
+        assert_eq!(
+            object_release::<Counting>(NonNull::new(object.cast()).unwrap()),
+            0
+        );
+    }
+    assert_eq!(can_unload(), 0);
+}
+
+#[derive(Default)]
+struct PanickingDrop;
+impl Profiler for PanickingDrop {}
+impl Drop for PanickingDrop {
+    fn drop(&mut self) {
+        panic!("destructor failure");
+    }
+}
+#[test]
+fn destructor_panic_does_not_escape_release() {
+    let _serial = TEST_LOCK.lock().unwrap();
+    let object = Box::into_raw(Object::<PanickingDrop>::new());
+    assert_eq!(
+        // SAFETY: release consumes the sole reference created for this test object.
+        unsafe { object_release::<PanickingDrop>(NonNull::new(object.cast()).unwrap()) },
+        0
+    );
+    assert_eq!(can_unload(), 0);
+}

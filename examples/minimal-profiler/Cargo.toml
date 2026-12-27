@@ -1,0 +1,19 @@
+[package]
+build = "../build.rs"
+name = "minimal-profiler"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+clr-profiler.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "minimal-profiler"
+path = "../run.rs"
+test = true

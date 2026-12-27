@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = ["crates/clr-profiler-sys", "crates/clr-profiler-il", "crates/clr-profiler", "examples/*", "xtask"]
+exclude = ["artifacts"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+authors = ["Russ Cam and contributors"]
+repository = "https://github.com/russcam/clr-profiler-sdk"
+
+[workspace.dependencies]
+clr-profiler-sys = { version = "0.1.0", path = "crates/clr-profiler-sys" }
+clr-profiler-il = { version = "0.1.0", path = "crates/clr-profiler-il" }
+clr-profiler = { version = "0.1.0", path = "crates/clr-profiler" }
+bitflags = "2.13.2"
+
+[workspace.lints.rust]
+# Unsafe functions do not make their bodies implicitly safe to audit.
+unsafe_op_in_unsafe_fn = "deny"
+unused_unsafe = "warn"
+missing_docs = "warn"
+# Native export/link diagnostics must fail builds as well as Clippy checks.
+linker_messages = "deny"
+
+[workspace.lints.clippy]
+# Keep standard lint groups enabled; opt into individual restrictions below.
+all = { level = "warn", priority = -1 }
+missing_safety_doc = "deny"
+undocumented_unsafe_blocks = "deny"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+redundant_clone = "warn"
+clone_on_ref_ptr = "warn"
+
+[profile.release]
+lto = true
+codegen-units = 1
+debug = true
+panic = "unwind"

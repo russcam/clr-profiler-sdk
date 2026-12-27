@@ -1,0 +1,69 @@
+{
+  "minimal-profiler": [
+    "SDK_INITIALIZED",
+    "SDK_SHUTDOWN",
+    "BASIC_RESULT=41"
+  ],
+  "instrumentation-profiler": [
+    "SDK_INSTRUMENTED",
+    "BASIC_RESULT=42"
+  ],
+  "module-profiler": [
+    "SDK_MODULE",
+    "SDK_METADATA",
+    "RUNTIME_RESULT=41"
+  ],
+  "jit-profiler": [
+    "SDK_METHOD RuntimeFixture.Program.Target",
+    "jit=[1-9]\\d*"
+  ],
+  "allocation-profiler": [
+    "allocations=[1-9]\\d*",
+    "bytes=[1-9]\\d*"
+  ],
+  "gc-profiler": [
+    "SDK_GC generations=",
+    "collections=[1-9]\\d*"
+  ],
+  "exception-profiler": [
+    "exceptions=[1-9]\\d*",
+    "matched=160"
+  ],
+  "coverage-profiler": [
+    "SDK_COVERAGE_INSTRUMENTED",
+    "COVERAGE_HITS=8 FINALLY_COUNT=8 SUM=180"
+  ],
+  "rejit-profiler": [
+    "SDK_REJIT_REQUESTED",
+    "SDK_REJIT_FINISHED status=0",
+    "RUNTIME_RESULT=42"
+  ],
+  "stack-profiler": [
+    "samples=[1-9]\\d*",
+    "frames=[1-9]\\d*",
+    "unavailable=0"
+  ],
+  "entry-exit-profiler": [
+    "SDK_ENTRY_EXIT_INSTRUMENTED",
+    "ENTRY_EXIT_RESULT sum=133 finally=8"
+  ],
+  "assembly-loader-profiler": [
+    "HELPER_INITIALIZED",
+    "ASSEMBLY_LOADER_RESULT sum=129"
+  ],
+  "benchmark-profiler": [
+    "BENCH_INITIALIZED",
+    "BENCH_SHUTDOWN",
+    "METRICS="
+  ],
+  "failure-profiler": [
+    "FAULT_INITIALIZED",
+    "FAULT_TRIGGERED",
+    "BASIC_RESULT=41"
+  ],
+  "shutdown-race-profiler": [
+    "SHUTDOWN_FIXTURE_READY",
+    "SHUTDOWN_QUERY_REJECTED",
+    "SHUTDOWN_RACE_PASSED"
+  ]
+}

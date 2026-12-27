@@ -1,0 +1,12 @@
+**/target/
+**/bin/
+**/obj/
+artifacts/
+.cache/
+*.user
+*.suo
+*.log
+.idea/
+.vs/
+.DS_Store
+Thumbs.db

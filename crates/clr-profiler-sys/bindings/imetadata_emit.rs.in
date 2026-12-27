@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: Apache-2.0 AND MIT
+// Copyright Russ Cam and contributors.
+//
+// Portions derived from the Elastic APM .NET agent (https://github.com/elastic/apm-agent-dotnet).
+// Original notice:
+//
+//   Licensed to Elasticsearch B.V under
+//   one or more agreements.
+//   Elasticsearch B.V licenses this file to you under the Apache 2.0 License.
+//   See the LICENSE file in the project root for more information
+//
+// Portions ported from the .NET runtime (https://github.com/dotnet/runtime).
+// Original notice:
+//
+//   Licensed to the .NET Foundation under one or more agreements.
+//   The .NET Foundation licenses this file to you under the MIT license.
+
+use crate::{ffi::*, interfaces::*};
+use crate::{GUID, HRESULT, IUnknown};
+use std::ffi::c_void;
+
+interfaces! {
+    #[uuid("BA3FEE4C-ECB9-4E41-83B7-183FA41CD859")]
+    pub unsafe interface IMetaDataEmit: IUnknown {
+        pub unsafe fn SetModuleProps(&self, szName: LPCWSTR) -> HRESULT;
+        pub unsafe fn Save(&self, szName: LPCWSTR, dwSaveFlags: DWORD) -> HRESULT;
+        pub unsafe fn SaveToStream(&self,
+            pIStream: *const IStream,
+            dwSaveFlags: DWORD,
+        ) -> HRESULT;
+        pub unsafe fn GetSaveSize(&self, fSave: CorSaveSize, pdwSaveSize: *mut DWORD) -> HRESULT;
+        pub unsafe fn DefineTypeDef(&self,
+            szTypeDef: LPCWSTR,
+            dwTypeDefFlags: DWORD,
+            tkExtends: mdToken,
+            rtkImplements: *const mdToken,
+            ptd: *mut mdTypeDef,
+        ) -> HRESULT;
+        pub unsafe fn DefineNestedType(&self,
+            szTypeDef: LPCWSTR,
+            dwTypeDefFlags: DWORD,
+            tkExtends: mdToken,
+            rtkImplements: *const mdToken,
+            tdEncloser: mdTypeDef,
+            ptd: *mut mdTypeDef,
+        ) -> HRESULT;
+        pub unsafe fn SetHandler(&self, pUnk: *const IUnknown) -> HRESULT;
+        pub unsafe fn DefineMethod(&self,
+            td: mdTypeDef,
+            szName: LPCWSTR,
+            dwMethodFlags: DWORD,
+            pvSigBlob: PCCOR_SIGNATURE,
+            cbSigBlob: ULONG,
+            ulCodeRVA: ULONG,
+            dwImplFlags: DWORD,
+            pmd: *mut mdMethodDef,
+        ) -> HRESULT;
+        pub unsafe fn DefineMethodImpl(&self,
+            td: mdTypeDef,
+            tkBody: mdToken,
+            tkDecl: mdToken,
+        ) -> HRESULT;
+        pub unsafe fn DefineTypeRefByName(&self,
+            tkResolutionScope: mdToken,
+            szName: LPCWSTR,
+            ptr: *mut mdTypeRef,
+        ) -> HRESULT;
+        pub unsafe fn DefineImportType(&self,
+            pAssemImport: *const IMetaDataAssemblyImport,
+            pbHashValue: *const c_void,
+            cbHashValue: ULONG,
+            pImport: *const IMetaDataImport,
+            tdImport: mdTypeDef,
+            pAssemEmit: *const IMetaDataAssemblyEmit,
+            ptr: *mut mdTypeRef,
+        ) -> HRESULT;
+        pub unsafe fn DefineMemberRef(&self,
+            tkImport: mdToken,
+            szName: LPCWSTR,
+            pvSigBlob: PCCOR_SIGNATURE,
+            cbSigBlob: ULONG,
+            pmr: *mut mdMemberRef,
+        ) -> HRESULT;
+        pub unsafe fn DefineImportMember(&self,
+            pAssemImport: *const IMetaDataAssemblyImport,
+            pbHashValue: *const c_void,
+            cbHashValue: ULONG,
+            pImport: *const IMetaDataImport,
+            mbMember: mdToken,
+            pAssemEmit: *const IMetaDataAssemblyEmit,
+            tkParent: mdToken,
+            pmr: *mut mdMemberRef,
+        ) -> HRESULT;
+        pub unsafe fn DefineEvent(&self,
+            td: mdTypeDef,
+            szEvent: LPCWSTR,
+            dwEventFlags: DWORD,
+            tkEventType: mdToken,
+            mdAddOn: mdMethodDef,
+            mdRemoveOn: mdMethodDef,
+            mdFire: mdMethodDef,
+            rmdOtherMethods: *const mdMethodDef,
+            pmdEvent: *mut mdEvent,
+        ) -> HRESULT;
+        pub unsafe fn SetClassLayout(&self,
+            td: mdTypeDef,
+            dwPackSize: DWORD,
+            rFieldOffsets: *const COR_FIELD_OFFSET,
+            ulClassSize: ULONG,
+        ) -> HRESULT;
+        pub unsafe fn DeleteClassLayout(&self, td: mdTypeDef) -> HRESULT;
+        pub unsafe fn SetFieldMarshal(&self,
+            tk: mdToken,
+            pvNativeType: PCCOR_SIGNATURE,
+            cbNativeType: ULONG) -> HRESULT;
+        pub unsafe fn DeleteFieldMarshal(&self, tk: mdToken) -> HRESULT;
+        pub unsafe fn DefinePermissionSet(&self,
+            tk: mdToken,
+            dwAction: DWORD,
+            pvPermission: *const c_void,
+            cbPermission: ULONG,
+            ppm: *mut mdPermission,
+        ) -> HRESULT;
+        pub unsafe fn SetRVA(&self, md: mdMethodDef, ulRVA: ULONG) -> HRESULT;
+        pub unsafe fn GetTokenFromSig(&self,
+            pvSig: PCCOR_SIGNATURE,
+            cbSig: ULONG,
+            pmsig: *mut mdSignature,
+        ) -> HRESULT;
+        pub unsafe fn DefineModuleRef(&self, szName: LPCWSTR, pmur: *mut mdModuleRef) -> HRESULT;
+        pub unsafe fn SetParent(&self, mr: mdMemberRef, tk: mdToken) -> HRESULT;
+        pub unsafe fn GetTokenFromTypeSpec(&self,
+            pvSig: PCCOR_SIGNATURE,
+            cbSig: ULONG,
+            ptypespec: *mut mdTypeSpec,
+        ) -> HRESULT;
+        pub unsafe fn SaveToMemory(&self, pbData: *mut c_void, cbData: ULONG) -> HRESULT;
+        /// Gets a metadata token for the specified literal string.
+        pub unsafe fn DefineUserString(&self,
+            szString: LPCWSTR,
+            cchString: ULONG,
+            pstk: *mut mdString,
+        ) -> HRESULT;
+        pub unsafe fn DeleteToken(&self, tkObj: mdToken) -> HRESULT;
+        pub unsafe fn SetMethodProps(&self,
+            md: mdMethodDef,
+            dwMethodFlags: DWORD,
+            ulCodeRVA: ULONG,
+            dwImplFlags: DWORD) -> HRESULT;
+        pub unsafe fn SetTypeDefProps(&self,
+            td: mdTypeDef,
+            dwTypeDefFlags: DWORD,
+            tkExtends: mdToken,
+            rtkImplements: *const mdToken,
+        ) -> HRESULT;
+        pub unsafe fn SetEventProps(&self,
+            ev: mdEvent,
+            dwEventFlags: DWORD,
+            tkEventType: mdToken,
+            mdAddOn: mdMethodDef,
+            mdRemoveOn: mdMethodDef,
+            mdFire: mdMethodDef,
+            rmdOtherMethods: *const mdMethodDef,
+        ) -> HRESULT;
+        pub unsafe fn SetPermissionSetProps(&self,
+            tk: mdToken,
+            dwAction: DWORD,
+            pvPermission: *const c_void,
+            cbPermission: ULONG,
+            ppm: *mut mdPermission,
+        ) -> HRESULT;
+        pub unsafe fn DefinePinvokeMap(&self,
+            tk: mdToken,
+            dwMappingFlags: DWORD,
+            szImportName: LPCWSTR,
+            mrImportDLL: mdModuleRef,
+        ) -> HRESULT;
+        pub unsafe fn SetPinvokeMap(&self,
+            tk: mdToken,
+            dwMappingFlags: DWORD,
+            szImportName: LPCWSTR,
+            mrImportDLL: mdModuleRef,
+        ) -> HRESULT;
+        pub unsafe fn DeletePinvokeMap(&self, tk: mdToken) -> HRESULT;
+        pub unsafe fn DefineCustomAttribute(&self,
+            tkOwner: mdToken,
+            tkCtor: mdToken,
+            pCustomAttribute: *const c_void,
+            cbCustomAttribute: ULONG,
+            pcv: *mut mdCustomAttribute,
+        ) -> HRESULT;
+        pub unsafe fn SetCustomAttributeValue(&self,
+            pcv: mdCustomAttribute,
+            pCustomAttribute: *const c_void,
+            cbCustomAttribute: ULONG,
+        ) -> HRESULT;
+        pub unsafe fn DefineField(&self,
+            td: mdTypeDef,
+            szName: LPCWSTR,
+            dwFieldFlags: DWORD,
+            pvSigBlob: PCCOR_SIGNATURE,
+            cbSigBlob: ULONG,
+            dwCPlusTypeFlag: DWORD,
+            pValue: *const c_void,
+            cchValue: ULONG,
+            pmd: *mut mdFieldDef,
+        ) -> HRESULT;
+        pub unsafe fn DefineProperty(&self,
+            td: mdTypeDef,
+            szProperty: LPCWSTR,
+            dwPropFlags: DWORD,
+            pvSig: PCCOR_SIGNATURE,
+            cbSig: ULONG,
+            dwCPlusTypeFlag: DWORD,
+            pValue: *const c_void,
+            cchValue: ULONG,
+            mdSetter: mdMethodDef,
+            mdGetter: mdMethodDef,
+            rmdOtherMethods: *const mdMethodDef,
+            pmdProp: *mut mdProperty,
+        ) -> HRESULT;
+        pub unsafe fn DefineParam(&self,
+            md: mdMethodDef,
+            ulParamSeq: ULONG,
+            szName: LPCWSTR,
+            dwParamFlags: DWORD,
+            dwCPlusTypeFlag: DWORD,
+            pValue: *const c_void,
+            cchValue: ULONG,
+            ppd: *mut mdParamDef,
+        ) -> HRESULT;
+        pub unsafe fn SetFieldProps(&self,
+            fd: mdFieldDef,
+            dwFieldFlags: DWORD,
+            dwCPlusTypeFlag: DWORD,
+            pValue: *const c_void,
+            cchValue: ULONG,
+        ) -> HRESULT;
+        pub unsafe fn SetPropertyProps(&self,
+            pr: mdProperty,
+            dwPropFlags: DWORD,
+            dwCPlusTypeFlag: DWORD,
+            pValue: *const c_void,
+            cchValue: ULONG,
+            mdSetter: mdMethodDef,
+            mdGetter: mdMethodDef,
+            rmdOtherMethods: *const mdMethodDef,
+        ) -> HRESULT;
+        pub unsafe fn SetParamProps(&self,
+            pd: mdParamDef,
+            szName: LPCWSTR,
+            dwParamFlags: DWORD,
+            dwCPlusTypeFlag: DWORD,
+            pValue: *mut c_void,
+            cchValue: ULONG,
+        ) -> HRESULT;
+        pub unsafe fn DefineSecurityAttributeSet(&self,
+            tkObj: mdToken,
+            rSecAttrs: *const COR_SECATTR,
+            cSecAttrs: ULONG,
+            pulErrorAttr: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn ApplyEditAndContinue(&self,
+            pImport: *const IUnknown,
+        ) -> HRESULT;
+        pub unsafe fn TranslateSigWithScope(&self,
+            pAssemImport: *const IMetaDataAssemblyImport,
+            pbHashValue: *const c_void,
+            cbHashValue: ULONG,
+            import: *const IMetaDataImport,
+            pbSigBlob: PCCOR_SIGNATURE,
+            cbSigBlob: ULONG,
+            pAssemEmit: *const IMetaDataAssemblyEmit,
+            emit: *const IMetaDataEmit,
+            pvTranslatedSig: PCOR_SIGNATURE,
+            cbTranslatedSigMax: ULONG,
+            pcbTranslatedSig: *mut ULONG,
+        ) -> HRESULT;
+        pub unsafe fn SetMethodImplFlags(&self, md: mdMethodDef, dwImplFlags: DWORD) -> HRESULT;
+        pub unsafe fn SetFieldRVA(&self, fd: mdFieldDef, ulRVA: ULONG) -> HRESULT;
+        pub unsafe fn Merge(&self,
+            pImport: *const IMetaDataImport,
+            pHostMapToken: *const IMapToken,
+            pHandler: *const IUnknown,
+        ) -> HRESULT;
+        pub unsafe fn MergeEnd(&self) -> HRESULT;
+    }
+
+    #[uuid("F5DD9950-F693-42e6-830E-7B833E8146A9")]
+    pub unsafe interface IMetaDataEmit2: IMetaDataEmit {
+        pub unsafe fn DefineMethodSpec(&self,
+            tkParent: mdToken,
+            pvSigBlob: PCCOR_SIGNATURE,
+            cbSigBlob: ULONG,
+            pmi: *mut mdMethodSpec,
+        ) -> HRESULT;
+        pub unsafe fn GetDeltaSaveSize(&self, fSave: CorSaveSize, pdwSaveSize: *mut DWORD) -> HRESULT;
+        pub unsafe fn SaveDelta(&self, szFile: LPCWSTR, dwSaveFlags: DWORD) -> HRESULT;
+        pub unsafe fn SaveDeltaToStream(&self,
+            pIStream: *const IStream,
+            dwSaveFlags: DWORD,
+        ) -> HRESULT;
+        pub unsafe fn SaveDeltaToMemory(&self, pbData: *mut c_void, cbData: ULONG) -> HRESULT;
+        pub unsafe fn DefineGenericParam(&self,
+            tk: mdToken,
+            ulParamSeq: ULONG,
+            dwParamFlags: DWORD,
+            szname: LPCWSTR,
+            reserved: DWORD,
+            rtkConstraints: *const mdToken,
+            pgp: *mut mdGenericParam,
+        ) -> HRESULT;
+        pub unsafe fn SetGenericParamProps(&self,
+            gp: mdGenericParam,
+            dwParamFlags: DWORD,
+            szName: LPCWSTR,
+            reserved: DWORD,
+            rtkConstraints: *const mdToken,
+        ) -> HRESULT;
+        pub unsafe fn ResetENCLog(&self) -> HRESULT;
+    }
+}
