@@ -104,6 +104,7 @@ Less common callbacks are exposed as `unsafe` `raw_*` trait methods with the nat
 
 Callbacks return `Result`, and errors are reported to the runtime as failing `HRESULT`s.
 With the `il` feature, `il::Error` converts into `Error::InvalidIl`, so `?` propagates parser and editor errors from a callback.
+`Error`, the callback event types and the snapshot types are `#[non_exhaustive]`, so later versions can add variants and fields: match `Error` with a wildcard arm.
 A panic in a callback is caught at the native boundary and disables further user callbacks, so the host process keeps running.
 When the runtime shuts down, the SDK stops admitting new runtime operations and waits for in-flight ones before calling `Profiler::shutdown`.
 Later queries return `Error::InvalidState`.

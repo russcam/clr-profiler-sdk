@@ -37,6 +37,10 @@ impl fmt::Display for AssemblyVersion {
 
 /// Owned assembly-manifest properties copied while its module is live.
 /// Keeping this snapshot does not keep the module or assembly loaded.
+///
+/// Unlike the other snapshots, this type can be built by hand, because
+/// [`ModuleMetadata::define_assembly_ref`] accepts the identity of an assembly that
+/// no callback has delivered yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssemblyMetadata {
     /// Observed module ID; it is not a lifetime lease.
@@ -80,6 +84,7 @@ impl AssemblyReferenceKey {
 
 /// An owned AssemblyRef row. Reading it neither loads nor resolves that assembly.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AssemblyReference {
     /// Module containing the reference; retaining this ID does not prevent unloading.
     pub module_id: ModuleId,

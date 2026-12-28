@@ -9,6 +9,7 @@ use std::ptr;
 /// Owned module information copied during a successful module-load callback.
 /// Addresses and identifiers are observations, not leases on the loaded module.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ModuleInfo {
     /// CLR module identifier; retaining it does not prevent unloading.
     pub module_id: ModuleId,
@@ -24,6 +25,7 @@ pub struct ModuleInfo {
 
 /// Owned identity information from a module's metadata scope.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct MetadataScopeInfo {
     /// Name stored in the metadata scope, distinct from its filesystem path.
     pub name: String,
@@ -38,6 +40,7 @@ pub struct MetadataScopeInfo {
 
 /// Owned type-definition metadata without loading or resolving the managed type.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TypeInfo {
     /// Module containing the definition; this copied ID does not prevent unloading.
     pub module_id: ModuleId,

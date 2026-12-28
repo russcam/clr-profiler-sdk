@@ -4,7 +4,23 @@
 use std::fmt;
 
 /// An SDK error. Native status codes are retained without assuming S_OK is the only success.
+///
+/// Later versions may add variants, and [`Error::InvalidIl`] exists only with the `il`
+/// feature, so match with a wildcard arm:
+///
+/// ```
+/// use clr_profiler::Error;
+/// fn describe(error: Error) -> &'static str {
+///     match error {
+///         Error::HResult(_) => "the CLR reported a failure",
+///         Error::Unsupported(_) => "the runtime lacks a capability",
+///         _ => "another SDK error",
+///     }
+/// }
+/// assert_eq!(describe(Error::InvalidState), "another SDK error");
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// IL or a signature could not be parsed, edited or encoded; the original error is retained.
     ///
