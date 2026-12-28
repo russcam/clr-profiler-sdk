@@ -256,7 +256,8 @@ pub struct MethodInfo {
     pub token: Token,
     /// Owned definition name copied from metadata.
     pub name: String,
-    /// Owned name of the declaring type copied from metadata.
+    /// Owned name of the declaring type copied from metadata; enclosing names of nested types
+    /// are not expanded.
     pub type_name: String,
     /// Owned ECMA-335 method signature blob; embedded tokens belong to this module.
     pub signature: Vec<u8>,

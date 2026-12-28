@@ -11,15 +11,17 @@ Decode, edit and encode .NET CIL method bodies.
 The names are uniform: a type that reads the binary format has a `parse` constructor, and a type that writes it has `to_bytes`.
 
 ```rust
-use clr_profiler_il::{Instruction, MethodEditor};
+use clr_profiler_il::{Error, Instruction, MethodEditor};
 
-// A tiny method body: ldc.i4.1; ret
-let mut editor = MethodEditor::parse(&[10, 0x17, 0x2a])?;
-let first = editor.labels().next().unwrap();
-editor.insert_before(first, [Instruction::nop()])?;
-let body = editor.emit()?;
-assert_eq!(body, [14, 0x00, 0x17, 0x2a]);
-# Ok::<(), clr_profiler_il::Error>(())
+fn main() -> Result<(), Error> {
+    // A tiny method body: ldc.i4.1; ret
+    let mut editor = MethodEditor::parse(&[10, 0x17, 0x2a])?;
+    let first = editor.labels().next().unwrap();
+    editor.insert_before(first, [Instruction::nop()])?;
+    let body = editor.emit()?;
+    assert_eq!(body, [14, 0x00, 0x17, 0x2a]);
+    Ok(())
+}
 ```
 
 The editor keeps the stack bound of the header it parsed and `emit` writes it back.

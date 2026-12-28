@@ -10,13 +10,17 @@
   It converts relative branch targets, switch targets and exception-region boundaries to stable labels before editing, widens short branches (including `leave.s`) when they no longer fit, emits fat exception sections when needed, and rejects edits that would split a prefix from its instruction.
 
 ```rust
-use clr_profiler_il::{Instruction, MethodEditor};
+use clr_profiler_il::{Error, Instruction, MethodEditor};
 
-let mut method = MethodEditor::parse(&[10, 0x17, 0x2a])?;
-let first = method.labels().next().unwrap();
-method.insert_before(first, [Instruction::nop()])?;
-let body = method.emit()?;
-# Ok::<(), clr_profiler_il::Error>(())
+fn main() -> Result<(), Error> {
+    // A tiny method body: ldc.i4.1; ret
+    let mut method = MethodEditor::parse(&[10, 0x17, 0x2a])?;
+    let first = method.labels().next().unwrap();
+    method.insert_before(first, [Instruction::nop()])?;
+    let body = method.emit()?;
+    assert_eq!(body, [14, 0x00, 0x17, 0x2a]);
+    Ok(())
+}
 ```
 
 Inserting before a label leaves the label attached to the original instruction, so branches to it skip the inserted code.
