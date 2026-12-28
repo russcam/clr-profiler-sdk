@@ -2,7 +2,7 @@
 // Copyright Russ Cam and contributors.
 
 use crate::sys::{AbiTransferable, Interface};
-use crate::{Error, FunctionId, ModuleId, ObjectId, Result, Token, error::check, sys};
+use crate::{Error, EventMask, FunctionId, ModuleId, ObjectId, Result, Token, error::check, sys};
 use std::{ffi::c_void, marker::PhantomData, mem::ManuallyDrop, ptr};
 mod assemblies;
 #[cfg(feature = "il")]
@@ -49,68 +49,6 @@ pub struct Capabilities {
     pub rejit: bool,
     /// Whether `ICorProfilerInfo5::SetEventMask2` is available for high-word flags.
     pub high_event_mask: bool,
-}
-
-/// Event selection; enabling events can itself introduce runtime overhead.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct EventMask {
-    /// Native `COR_PRF_MONITOR` bits. Unknown or incompatible combinations may be rejected by the CLR.
-    pub low: u32,
-    /// Native `COR_PRF_HIGH_MONITOR` bits; nonzero values require `ICorProfilerInfo5`.
-    pub high: u32,
-}
-impl EventMask {
-    /// Select no profiling events or optional runtime capabilities.
-    pub const NONE: Self = Self { low: 0, high: 0 };
-    /// Receive JIT compilation notifications.
-    pub const JIT_COMPILATION: Self = Self { low: 0x20, high: 0 };
-    /// Receive module load and unload notifications.
-    pub const MODULE_LOADS: Self = Self { low: 0x4, high: 0 };
-    /// Receive assembly load and unload notifications.
-    pub const ASSEMBLY_LOADS: Self = Self { low: 0x8, high: 0 };
-    /// Receive managed thread lifecycle notifications.
-    pub const THREADS: Self = Self {
-        low: 0x200,
-        high: 0,
-    };
-    /// Receive exception notifications.
-    pub const EXCEPTIONS: Self = Self { low: 0x40, high: 0 };
-    /// Receive garbage collection notifications.
-    pub const GC: Self = Self { low: 0x80, high: 0 };
-    /// Receive allocation callbacks; also select [`Self::ENABLE_OBJECT_ALLOCATED`] at startup.
-    pub const OBJECT_ALLOCATED: Self = Self {
-        low: 0x100,
-        high: 0,
-    };
-    /// Enable allocation tracking at startup, required by [`Self::OBJECT_ALLOCATED`].
-    pub const ENABLE_OBJECT_ALLOCATED: Self = Self {
-        low: 0x800000,
-        high: 0,
-    };
-    /// Enable ReJIT at startup. Availability can be checked with [`Capabilities::rejit`].
-    pub const ENABLE_REJIT: Self = Self {
-        low: 0x40000,
-        high: 0,
-    };
-    /// Prevent method inlining, changing application optimization and potentially increasing overhead.
-    pub const DISABLE_INLINING: Self = Self {
-        low: 0x200000,
-        high: 0,
-    };
-    /// Enable stack snapshots at startup for [`ObjectContext::stack_snapshot`].
-    pub const STACK_SNAPSHOT: Self = Self {
-        low: 0x10000000,
-        high: 0,
-    };
-}
-impl std::ops::BitOr for EventMask {
-    type Output = Self;
-    fn bitor(self, other: Self) -> Self {
-        Self {
-            low: self.low | other.low,
-            high: self.high | other.high,
-        }
-    }
 }
 
 pub(crate) struct Runtime {
@@ -275,17 +213,18 @@ impl ProfilerContext<'_> {
     }
     /// Configure profiling events and startup capabilities during initialization.
     ///
-    /// Masks can be combined with `|`. This replaces the mask rather than adding to it.
-    /// The CLR validates combinations; high bits on a runtime without Info5 return
+    /// Combine [`EventMask`] flags with `|`. This replaces the mask rather than adding to it.
+    /// The CLR validates combinations; high-word flags on a runtime without Info5 return
     /// [`Error::Unsupported`]. Native failures are returned as [`Error::HResult`].
     pub fn set_event_mask(&self, mask: EventMask) -> Result {
+        let (low, high) = (mask.low().bits(), mask.high().bits());
         let _operation = self.runtime.operations.enter()?;
         // SAFETY: this context exists only during Initialize, when immutable mask bits may be set.
         unsafe {
             if let Some(info) = &self.runtime.info5 {
-                check(info.SetEventMask2(mask.low, mask.high))
-            } else if mask.high == 0 {
-                check(self.runtime.info.SetEventMask(mask.low))
+                check(info.SetEventMask2(low, high))
+            } else if high == 0 {
+                check(self.runtime.info.SetEventMask(low))
             } else {
                 Err(Error::Unsupported("high event mask"))
             }
@@ -613,7 +552,7 @@ pub struct ClassInfo {
 }
 impl ObjectContext<'_> {
     /// Synchronously snapshot this managed callback's current thread into a reused buffer.
-    /// Enable STACK_SNAPSHOT at startup. A frame's numeric IDs are observations,
+    /// Enable [`EventMask::ENABLE_STACK_SNAPSHOT`] at startup. A frame's numeric IDs are observations,
     /// not roots or persistent handles. No allocation or user callback occurs in the walker.
     pub fn stack_snapshot(&self, frames: &mut [StackFrame]) -> Result<StackSnapshotSummary> {
         let _operation = self.runtime.operations.enter()?;

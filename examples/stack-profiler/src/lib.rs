@@ -13,7 +13,7 @@ struct Stacks {
 impl Profiler for Stacks {
     fn initialize(ctx: &ProfilerContext<'_>) -> Result<Self> {
         println!("SDK_INITIALIZED runtime={}", ctx.runtime_info().version);
-        ctx.set_event_mask(EventMask::EXCEPTIONS | EventMask::STACK_SNAPSHOT)?;
+        ctx.set_event_mask(EventMask::EXCEPTIONS | EventMask::ENABLE_STACK_SNAPSHOT)?;
         Ok(Self::default())
     }
     fn exception_thrown(&self, ctx: &ObjectContext<'_>, _: ExceptionThrown) -> Result {

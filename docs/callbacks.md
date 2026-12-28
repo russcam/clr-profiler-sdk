@@ -15,6 +15,7 @@ Callbacks are synchronous, concurrent and potentially reentrant.
 Never hold a Rust lock while calling into CLR or waiting for managed execution.
 Do not log or resolve metadata on every allocation in a production allocation profiler.
 Event masks themselves can incur substantial runtime overhead.
+`EventMask` names the native flags that are not deprecated and converts from `sys::COR_PRF_MONITOR` and `sys::COR_PRF_HIGH_MONITOR` for the rest; the `raw_*` callbacks need the flag that the native documentation lists for them.
 
 | Context | Permitted SDK operations | Lifetime |
 | --- | --- | --- |
