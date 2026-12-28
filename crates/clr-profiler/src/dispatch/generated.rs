@@ -314,7 +314,7 @@ unsafe extern "system" fn jit_compilation_finished<P: Profiler>(
         object
             .user
             .jit_compilation_finished(crate::JitCompilationFinished {
-                function_id: functionId,
+                function_id: crate::FunctionId::from_raw(functionId),
                 status: hrStatus,
             })
     })
@@ -1283,8 +1283,8 @@ unsafe extern "system" fn rejit_compilation_finished<P: Profiler>(
         object
             .user
             .rejit_compilation_finished(crate::RejitCompilationFinished {
-                function_id: functionId,
-                rejit_id: rejitId,
+                function_id: crate::FunctionId::from_raw(functionId),
+                rejit_id: crate::RejitId::from_raw(rejitId),
                 status: hrStatus,
             })
     })

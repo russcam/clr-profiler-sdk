@@ -3,9 +3,14 @@
 
 //! Assembly manifest and reference snapshots from callback-scoped metadata.
 use super::ModuleMetadata;
-use crate::{Error, Result, error::check, sys};
+use crate::{Error, ModuleId, Result, Token, error::check, sys};
 use std::{ffi::c_void, fmt, ptr};
 use sys::Interface;
+
+/// Metadata table identifier of Assembly tokens.
+const ASSEMBLY: u8 = 0x20;
+/// Metadata table identifier of AssemblyRef tokens.
+const ASSEMBLY_REF: u8 = 0x23;
 
 /// Four assembly identity version components, independent of the runtime version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -35,9 +40,9 @@ impl fmt::Display for AssemblyVersion {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssemblyMetadata {
     /// Observed module ID; it is not a lifetime lease.
-    pub module_id: usize,
+    pub module_id: ModuleId,
     /// Assembly-definition token, meaningful only in this module's metadata.
-    pub token: u32,
+    pub token: Token,
     /// Simple assembly name, distinct from the module filename.
     pub name: String,
     /// Assembly identity version.
@@ -77,9 +82,9 @@ impl AssemblyReferenceKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssemblyReference {
     /// Module containing the reference; retaining this ID does not prevent unloading.
-    pub module_id: usize,
+    pub module_id: ModuleId,
     /// AssemblyRef token scoped to the containing module, not a runtime assembly ID.
-    pub token: u32,
+    pub token: Token,
     /// Referenced assembly's simple name.
     pub name: String,
     /// Version requested by the reference, not necessarily the version bound at runtime.
@@ -109,7 +114,7 @@ impl ModuleMetadata<'_> {
     /// installing IL that uses the reference, ensure the loader can resolve that
     /// assembly and that its types/members have the expected signatures. Defining
     /// a reference does not load an assembly or keep a dynamic assembly alive.
-    pub unsafe fn define_assembly_ref(&self, assembly: &AssemblyMetadata) -> Result<u32> {
+    pub unsafe fn define_assembly_ref(&self, assembly: &AssemblyMetadata) -> Result<Token> {
         let _operation = self.runtime.operations.enter()?;
         let name = super::native_name(&assembly.name)?;
         let mut culture = super::native_name(assembly.culture.as_deref().unwrap_or(""))?;
@@ -151,7 +156,7 @@ impl ModuleMetadata<'_> {
                 &mut token,
             )
         })?;
-        Ok(token)
+        Ok(Token::from_raw(token))
     }
     /// Copy this scope's assembly manifest, or return `None` if it has no Assembly row.
     ///
@@ -187,7 +192,7 @@ impl ModuleMetadata<'_> {
         let properties = unsafe {
             read_properties(|query| {
                 import.GetAssemblyProps(
-                    token,
+                    token.as_raw(),
                     &mut query.key,
                     &mut query.key_len,
                     &mut query.hash_algorithm,
@@ -261,7 +266,8 @@ impl ModuleMetadata<'_> {
                 break;
             }
             for &token in batch {
-                if token & 0xff00_0000 != 0x2300_0000 || token & 0x00ff_ffff == 0 {
+                let token = Token::from_raw(token);
+                if token.table() != ASSEMBLY_REF || token.is_nil() {
                     return Err(Error::InvalidState);
                 }
                 // SAFETY: token was enumerated from this live scope. Native methods
@@ -269,7 +275,7 @@ impl ModuleMetadata<'_> {
                 let properties = unsafe {
                     read_properties(|query| {
                         import.GetAssemblyRefProps(
-                            token,
+                            token.as_raw(),
                             &mut query.key,
                             &mut query.key_len,
                             query.name_pointer(),
@@ -298,12 +304,13 @@ impl ModuleMetadata<'_> {
     }
 }
 
-fn manifest_token(status: i32, token: u32) -> Result<Option<u32>> {
+fn manifest_token(status: i32, token: u32) -> Result<Option<Token>> {
     if status == sys::CLDB_E_RECORD_NOTFOUND {
         return Ok(None);
     }
     check(status)?;
-    if token & 0xff00_0000 != 0x2000_0000 || token & 0x00ff_ffff == 0 {
+    let token = Token::from_raw(token);
+    if token.table() != ASSEMBLY || token.is_nil() {
         return Err(Error::InvalidState);
     }
     Ok(Some(token))
@@ -556,7 +563,10 @@ mod tests {
         assert_eq!(manifest_token(0, 0), Err(Error::InvalidState));
         assert_eq!(manifest_token(0, 0x2000_0000), Err(Error::InvalidState));
         assert_eq!(manifest_token(0, 0x2300_0001), Err(Error::InvalidState));
-        assert_eq!(manifest_token(0, 0x2000_0001), Ok(Some(0x2000_0001)));
+        assert_eq!(
+            manifest_token(0, 0x2000_0001),
+            Ok(Some(Token::from_raw(0x2000_0001)))
+        );
     }
 
     #[test]

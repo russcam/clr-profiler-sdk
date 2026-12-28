@@ -12,10 +12,12 @@ pub use clr_profiler_sys as sys;
 pub mod dispatch;
 mod error;
 mod events;
+mod ids;
 mod raw_callbacks;
 mod runtime;
 pub use error::{Error, Result};
 pub use events::*;
+pub use ids::{AssemblyId, ClassId, FunctionId, ModuleId, ObjectId, RejitId};
 pub use raw_callbacks::Profiler;
 #[cfg(feature = "il")]
 pub use runtime::{AssemblyLoader, AssemblyLoaderOptions};
@@ -25,6 +27,7 @@ pub use runtime::{
     ModuleMetadata, ObjectContext, ProfilerContext, RejitContext, RejitRequester, RuntimeInfo,
     StackFrame, StackSnapshotSummary, TypeInfo,
 };
+pub use sys::Token;
 
 /// Export the CLR class-factory and unload entry points for one [`Profiler`] type.
 ///

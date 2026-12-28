@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Russ Cam and contributors.
 
-//! Callback values. Numeric IDs are opaque and may be invalid immediately after a callback.
+//! Callback values. IDs are opaque and may be invalid immediately after a callback.
+use crate::{ClassId, FunctionId, ModuleId, ObjectId, RejitId};
+
 #[derive(Debug, Clone, Copy)]
 /// A function is about to be compiled; use the accompanying [`crate::JitContext`] for metadata or IL.
 pub struct JitCompilationStarted {
     /// Opaque CLR `FunctionID`; observing it does not keep the function or module alive.
-    pub function_id: usize,
+    pub function_id: FunctionId,
     /// Whether the CLR permits this callback to block. Metadata operations reject `false`.
     pub safe_to_block: bool,
 }
@@ -14,7 +16,7 @@ pub struct JitCompilationStarted {
 /// A JIT compilation attempt has completed. A function can be compiled more than once.
 pub struct JitCompilationFinished {
     /// Opaque CLR `FunctionID`; observing it does not keep the function or module alive.
-    pub function_id: usize,
+    pub function_id: FunctionId,
     /// Native HRESULT: negative values indicate failure; nonnegative values indicate success.
     pub status: i32,
 }
@@ -22,7 +24,7 @@ pub struct JitCompilationFinished {
 /// A module load attempt has completed; inspect `status` before treating it as loaded.
 pub struct ModuleLoadFinished {
     /// Opaque CLR `ModuleID`; this value does not prevent unloading.
-    pub module_id: usize,
+    pub module_id: ModuleId,
     /// Native HRESULT: negative values indicate failure; nonnegative values indicate success.
     pub status: i32,
 }
@@ -30,23 +32,23 @@ pub struct ModuleLoadFinished {
 /// An allocation observed by the CLR allocation callback.
 pub struct ObjectAllocated {
     /// Callback-scoped CLR `ObjectID`. It is not a GC root and may move or become invalid.
-    pub object_id: usize,
-    /// CLR `ClassID` of the allocated object; retaining this number does not retain the type.
-    pub class_id: usize,
+    pub object_id: ObjectId,
+    /// CLR `ClassID` of the allocated object; retaining it does not retain the type.
+    pub class_id: ClassId,
 }
 #[derive(Debug, Clone, Copy)]
 /// A managed exception has been thrown, whether or not it will be caught.
 pub struct ExceptionThrown {
     /// Callback-scoped CLR `ObjectID`. It is not a GC root and may move or become invalid.
-    pub object_id: usize,
+    pub object_id: ObjectId,
 }
 #[derive(Debug, Clone, Copy)]
 /// A ReJIT compilation attempt has completed for one function and recompilation ID.
 pub struct RejitCompilationFinished {
     /// Opaque CLR `FunctionID`; observing it does not keep the function or module alive.
-    pub function_id: usize,
+    pub function_id: FunctionId,
     /// CLR `ReJITID` identifying this recompilation of the function.
-    pub rejit_id: usize,
+    pub rejit_id: RejitId,
     /// Native HRESULT: negative values indicate failure; nonnegative values indicate success.
     pub status: i32,
 }

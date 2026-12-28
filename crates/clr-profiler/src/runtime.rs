@@ -2,7 +2,7 @@
 // Copyright Russ Cam and contributors.
 
 use crate::sys::{AbiTransferable, Interface};
-use crate::{Error, Result, error::check, sys};
+use crate::{Error, FunctionId, ModuleId, ObjectId, Result, Token, error::check, sys};
 use std::{ffi::c_void, marker::PhantomData, mem::ManuallyDrop, ptr};
 mod assemblies;
 #[cfg(feature = "il")]
@@ -15,6 +15,11 @@ pub use assemblies::{AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, 
 #[cfg(feature = "il")]
 pub use assembly_loader::{AssemblyLoader, AssemblyLoaderOptions};
 pub use modules::{MetadataScopeInfo, ModuleInfo, TypeInfo};
+
+/// Metadata table identifier of TypeDef tokens.
+const TYPE_DEF: u8 = 0x02;
+/// Metadata table identifier of MethodDef tokens.
+const METHOD_DEF: u8 = 0x06;
 
 /// Immutable runtime identity copied during initialization.
 #[derive(Clone, Debug)]
@@ -290,9 +295,9 @@ impl ProfilerContext<'_> {
 #[derive(Debug, Clone)]
 pub struct MethodInfo {
     /// Module containing this definition. The copied identifier does not prevent unloading.
-    pub module_id: usize,
+    pub module_id: ModuleId,
     /// Metadata definition token scoped to `module_id`; it has no independent lifetime.
-    pub token: u32,
+    pub token: Token,
     /// Owned definition name copied from metadata.
     pub name: String,
     /// Owned name of the declaring type copied from metadata.
@@ -304,7 +309,7 @@ pub struct MethodInfo {
 /// A JIT callback scope. Only the currently delivered function is resolved safely.
 pub struct JitContext<'a> {
     pub(crate) runtime: &'a Runtime,
-    pub(crate) function: usize,
+    pub(crate) function: FunctionId,
     pub(crate) safe_to_block: bool,
     pub(crate) _scope: PhantomData<*mut ()>,
 }
@@ -380,12 +385,21 @@ impl JitContext<'_> {
         let (mut class, mut module, mut token) = (0, 0, 0);
         // SAFETY: function is supplied by the active JIT callback, not a retained arbitrary ID.
         check(unsafe {
-            self.runtime
-                .info
-                .GetFunctionInfo(self.function, &mut class, &mut module, &mut token)
+            self.runtime.info.GetFunctionInfo(
+                self.function.as_raw(),
+                &mut class,
+                &mut module,
+                &mut token,
+            )
         })?;
         // SAFETY: the active JIT callback protects the module/token returned by GetFunctionInfo.
-        unsafe { method_info(&self.runtime.info, module, token) }
+        unsafe {
+            method_info(
+                &self.runtime.info,
+                ModuleId::from_raw(module),
+                Token::from_raw(token),
+            )
+        }
     }
     /// Return a constant from a static, parameterless Int32 method.
     /// Other signatures are rejected; this deliberately replaces all original behavior.
@@ -414,14 +428,14 @@ impl JitContext<'_> {
 
 pub(crate) unsafe fn metadata(
     info: &sys::ICorProfilerInfo,
-    module: usize,
+    module: ModuleId,
     writable: bool,
 ) -> Result<sys::IMetaDataImport2> {
     let mut unknown: *mut sys::IUnknown = ptr::null_mut();
     // SAFETY: callers supply a module valid in the callback scope and an output slot.
     check(unsafe {
         info.GetModuleMetaData(
-            module,
+            module.as_raw(),
             if writable { 1 } else { 0 },
             &sys::IMetaDataImport2::IID,
             &mut unknown,
@@ -434,13 +448,13 @@ pub(crate) unsafe fn metadata(
 
 pub(crate) unsafe fn method_info(
     info: &sys::ICorProfilerInfo,
-    module: usize,
-    token: u32,
+    module: ModuleId,
+    token: Token,
 ) -> Result<MethodInfo> {
     // SAFETY: the caller keeps the runtime and module valid for this metadata query.
     let import = unsafe { metadata(info, module, false) }?;
     // SAFETY: the live metadata import accepts arbitrary tokens for validation.
-    if token & 0xff000000 != 0x06000000 || unsafe { import.IsValidToken(token) } == 0 {
+    if token.table() != METHOD_DEF || unsafe { import.IsValidToken(token.as_raw()) } == 0 {
         return Err(Error::InvalidInput("invalid MethodDef token"));
     }
     let (mut class, mut count, mut attrs, mut sig_len, mut rva, mut impl_flags) =
@@ -450,7 +464,7 @@ pub(crate) unsafe fn method_info(
     // SAFETY: metadata scope owns the buffers; initialized output slots match the ABI.
     check(unsafe {
         import.GetMethodProps(
-            token,
+            token.as_raw(),
             &mut class,
             name.as_mut_ptr(),
             name.len() as u32,
@@ -467,7 +481,7 @@ pub(crate) unsafe fn method_info(
         // SAFETY: the import is live and the resized writable buffer matches the supplied capacity.
         check(unsafe {
             import.GetMethodProps(
-                token,
+                token.as_raw(),
                 &mut class,
                 name.as_mut_ptr(),
                 name.len() as u32,
@@ -529,10 +543,12 @@ fn utf16(value: &[u16]) -> String {
     String::from_utf16_lossy(&value[..value.iter().position(|&x| x == 0).unwrap_or(value.len())])
 }
 
-unsafe fn get_il(info: &sys::ICorProfilerInfo, module: usize, token: u32) -> Result<Vec<u8>> {
+unsafe fn get_il(info: &sys::ICorProfilerInfo, module: ModuleId, token: Token) -> Result<Vec<u8>> {
     let (mut body, mut length) = (ptr::null(), 0);
     // SAFETY: caller supplies a module and method protected by the current callback.
-    check(unsafe { info.GetILFunctionBody(module, token, &mut body, &mut length) })?;
+    check(unsafe {
+        info.GetILFunctionBody(module.as_raw(), token.as_raw(), &mut body, &mut length)
+    })?;
     if body.is_null() || length == 0 {
         return Err(Error::InvalidState);
     }
@@ -557,14 +573,14 @@ impl RejitRequester {
     /// Call only on a profiler-owned thread before shutdown, with no CLR/runtime
     /// locks held. Never wait for this call from a managed callback. All modules
     /// must remain loaded throughout the operation. Enable ENABLE_REJIT at startup.
-    pub unsafe fn request(&self, methods: &[(usize, u32)]) -> Result {
+    pub unsafe fn request(&self, methods: &[(ModuleId, Token)]) -> Result {
         let count = u32::try_from(methods.len())
             .map_err(|_| Error::InvalidInput("too many ReJIT methods"))?;
         if count == 0 {
             return Err(Error::InvalidInput("empty ReJIT request"));
         }
-        let modules: Vec<_> = methods.iter().map(|x| x.0).collect();
-        let tokens: Vec<_> = methods.iter().map(|x| x.1).collect();
+        let modules: Vec<_> = methods.iter().map(|x| x.0.as_raw()).collect();
+        let tokens: Vec<_> = methods.iter().map(|x| x.1.as_raw()).collect();
         // SAFETY: caller supplies a profiler-owned thread and stable module/token pairs.
         check(unsafe { self.info.InitializeCurrentThread() })?;
         // SAFETY: the caller guarantees runtime/module lifetime and thread restrictions; both arrays have count elements.
@@ -578,16 +594,16 @@ impl RejitRequester {
 /// Object access is restricted to the allocation or exception callback that supplied it.
 pub struct ObjectContext<'a> {
     pub(crate) runtime: &'a Runtime,
-    pub(crate) object: usize,
+    pub(crate) object: ObjectId,
     pub(crate) _scope: PhantomData<*mut ()>,
 }
 #[derive(Debug, Clone)]
 /// Owned type metadata copied during an object callback. IDs are observations, not lifetime leases.
 pub struct ClassInfo {
     /// Module containing this definition. The copied identifier does not prevent unloading.
-    pub module_id: usize,
+    pub module_id: ModuleId,
     /// Metadata definition token scoped to `module_id`; it has no independent lifetime.
-    pub token: u32,
+    pub token: Token,
     /// Owned definition name copied from metadata.
     pub name: String,
 }
@@ -615,7 +631,7 @@ impl ObjectContext<'_> {
             let capture = unsafe { &mut *client.cast_mut().cast::<Capture<'_>>() };
             if let Some(slot) = capture.frames.get_mut(capture.count) {
                 *slot = StackFrame {
-                    function_id: function,
+                    function_id: FunctionId::from_raw(function),
                     instruction_pointer: ip,
                 };
                 capture.count += 1;
@@ -655,11 +671,15 @@ impl ObjectContext<'_> {
         let mut size = 0;
         if let Some(info) = &self.runtime.info4 {
             // SAFETY: object belongs to the active callback; no GC-suspending calls intervene.
-            check(unsafe { info.GetObjectSize2(self.object, &mut size) })?;
+            check(unsafe { info.GetObjectSize2(self.object.as_raw(), &mut size) })?;
         } else {
             let mut small = 0;
             // SAFETY: the active callback protects the object and small is writable ULONG storage.
-            check(unsafe { self.runtime.info.GetObjectSize(self.object, &mut small) })?;
+            check(unsafe {
+                self.runtime
+                    .info
+                    .GetObjectSize(self.object.as_raw(), &mut small)
+            })?;
             size = small as usize;
         }
         Ok(size)
@@ -675,7 +695,7 @@ impl ObjectContext<'_> {
         check(unsafe {
             self.runtime
                 .info
-                .GetClassFromObject(self.object, &mut class)
+                .GetClassFromObject(self.object.as_raw(), &mut class)
         })?;
         // SAFETY: class was obtained from the callback object; output IDs are copied before returning.
         check(unsafe {
@@ -683,6 +703,7 @@ impl ObjectContext<'_> {
                 .info
                 .GetClassIDInfo(class, &mut module, &mut token)
         })?;
+        let module = ModuleId::from_raw(module);
         // SAFETY: the current object callback protects its class and containing module.
         let import = unsafe { metadata(&self.runtime.info, module, false) }?;
         let (mut count, mut flags, mut extends) = (0, 0, 0);
@@ -714,7 +735,7 @@ impl ObjectContext<'_> {
         }
         Ok(ClassInfo {
             module_id: module,
-            token,
+            token: Token::from_raw(token),
             name: utf16(&name),
         })
     }
@@ -722,8 +743,8 @@ impl ObjectContext<'_> {
 #[derive(Debug, Clone, Copy, Default)]
 /// One observed stack frame. Addresses and IDs must not be reused as persistent CLR handles.
 pub struct StackFrame {
-    /// CLR function identifier; zero denotes an unmanaged frame in a stack snapshot.
-    pub function_id: usize,
+    /// CLR function identifier; a null identifier denotes an unmanaged frame in a stack snapshot.
+    pub function_id: FunctionId,
     /// Observed native instruction address, copied without retaining the code allocation.
     pub instruction_pointer: usize,
 }
@@ -738,14 +759,14 @@ pub struct StackSnapshotSummary {
 
 pub(crate) unsafe fn set_initial_il(
     info: &sys::ICorProfilerInfo,
-    module: usize,
-    token: u32,
+    module: ModuleId,
+    token: Token,
     body: &[u8],
 ) -> Result {
     let length = u32::try_from(body.len()).map_err(|_| Error::InvalidInput("IL body too large"))?;
     let mut allocator: *mut sys::IMethodMalloc = ptr::null_mut();
     // SAFETY: the caller protects module lifetime; allocator is writable output storage.
-    check(unsafe { info.GetILFunctionBodyAllocator(module, &mut allocator) })?;
+    check(unsafe { info.GetILFunctionBodyAllocator(module.as_raw(), &mut allocator) })?;
     let allocator = std::ptr::NonNull::new(allocator).ok_or(Error::InvalidState)?;
     // SAFETY: the successful query transferred one non-null IMethodMalloc reference to this wrapper.
     let allocator: sys::IMethodMalloc = unsafe { std::mem::transmute_copy(&allocator) };
@@ -757,13 +778,13 @@ pub(crate) unsafe fn set_initial_il(
     // SAFETY: CLR allocator returned length writable bytes; runtime takes ownership, not Rust.
     unsafe { ptr::copy_nonoverlapping(body.as_ptr(), memory.cast(), body.len()) };
     // SAFETY: memory belongs to the CLR allocator and contains the body whose validity the caller guarantees.
-    check(unsafe { info.SetILFunctionBody(module, token, memory.cast()) })
+    check(unsafe { info.SetILFunctionBody(module.as_raw(), token.as_raw(), memory.cast()) })
 }
 
 /// Metadata access during a successful module-load callback.
 pub struct ModuleContext<'a> {
     pub(crate) runtime: &'a Runtime,
-    pub(crate) module: usize,
+    pub(crate) module: ModuleId,
     pub(crate) loaded: bool,
     pub(crate) _scope: PhantomData<*mut ()>,
 }
@@ -778,7 +799,7 @@ impl ModuleContext<'_> {
     }
     /// Copy a method definition from this module, validating its MethodDef token.
     /// Failed loads, invalid tokens, native failures and shutdown return an error.
-    pub fn method(&self, token: u32) -> Result<MethodInfo> {
+    pub fn method(&self, token: Token) -> Result<MethodInfo> {
         let _operation = self.runtime.operations.enter()?;
         if !self.loaded {
             return Err(Error::InvalidState);
@@ -798,11 +819,11 @@ impl ModuleContext<'_> {
 /// Returned tokens are meaningful only in that module and are not lifetime leases.
 pub struct ModuleMetadata<'a> {
     runtime: &'a Runtime,
-    module: usize,
+    module: ModuleId,
     import: sys::IMetaDataImport2,
 }
 impl<'a> ModuleMetadata<'a> {
-    unsafe fn new(runtime: &'a Runtime, module: usize) -> Result<Self> {
+    unsafe fn new(runtime: &'a Runtime, module: ModuleId) -> Result<Self> {
         let _operation = runtime.operations.enter()?;
         Ok(Self {
             runtime,
@@ -835,19 +856,19 @@ impl<'a> ModuleMetadata<'a> {
             .map_err(Error::HResult)?;
         // SAFETY: callback protects this module; the operation gate holds the
         // runtime through this call and release of the queried interface.
-        check(unsafe { info.ApplyMetaData(self.module) })
+        check(unsafe { info.ApplyMetaData(self.module.as_raw()) })
     }
     /// Find a top-level type definition by its metadata name in this module.
     ///
     /// Interior NUL characters are rejected. A missing type returns the native failure
     /// HRESULT; nested types require the advanced metadata API with an enclosing token.
-    pub fn find_type(&self, name: &str) -> Result<u32> {
+    pub fn find_type(&self, name: &str) -> Result<Token> {
         let _operation = self.runtime.operations.enter()?;
         let name = native_name(name)?;
         let mut token = 0;
         // SAFETY: null-terminated UTF16 and initialized output; metadata remains live.
         check(unsafe { self.import.FindTypeDefByName(name.as_ptr(), 0, &mut token) })?;
-        Ok(token)
+        Ok(Token::from_raw(token))
     }
     /// Find a method by declaring type name and method name, without signature matching.
     ///
@@ -861,17 +882,17 @@ impl<'a> ModuleMetadata<'a> {
         // SAFETY: class is from this scope; name is terminated UTF16 and token is writable output storage.
         check(unsafe {
             self.import
-                .FindMethod(class, name.as_ptr(), ptr::null(), 0, &mut token)
+                .FindMethod(class.as_raw(), name.as_ptr(), ptr::null(), 0, &mut token)
         })?;
         // SAFETY: the enclosing callback protects this module and FindMethod returned its method token.
-        unsafe { method_info(&self.runtime.info, self.module, token) }
+        unsafe { method_info(&self.runtime.info, self.module, Token::from_raw(token)) }
     }
     /// Enumerate definitions of a type; the native enumeration is always closed.
-    pub fn methods(&self, type_token: u32) -> Result<Vec<MethodInfo>> {
+    pub fn methods(&self, type_token: Token) -> Result<Vec<MethodInfo>> {
         let _operation = self.runtime.operations.enter()?;
-        if type_token & 0xff000000 != 0x02000000
+        if type_token.table() != TYPE_DEF
             // SAFETY: the live metadata import accepts arbitrary tokens for validation.
-            || unsafe { self.import.IsValidToken(type_token) } == 0
+            || unsafe { self.import.IsValidToken(type_token.as_raw()) } == 0
         {
             return Err(Error::InvalidInput("invalid TypeDef token"));
         }
@@ -901,7 +922,7 @@ impl<'a> ModuleMetadata<'a> {
             check(unsafe {
                 self.import.EnumMethods(
                     &mut enumeration.handle,
-                    type_token,
+                    type_token.as_raw(),
                     batch.as_mut_ptr(),
                     batch.len() as u32,
                     &mut count,
@@ -912,7 +933,9 @@ impl<'a> ModuleMetadata<'a> {
             }
             for &token in &batch[..count as usize] {
                 // SAFETY: the enumeration returned a method token in this callback-protected metadata scope.
-                result.push(unsafe { method_info(&self.runtime.info, self.module, token) }?);
+                result.push(unsafe {
+                    method_info(&self.runtime.info, self.module, Token::from_raw(token))
+                }?);
             }
             if count == 0 {
                 break;
@@ -924,9 +947,12 @@ impl<'a> ModuleMetadata<'a> {
         let mut raw: *mut sys::IUnknown = ptr::null_mut();
         // SAFETY: callback keeps module live; ofWrite is required for metadata emission.
         check(unsafe {
-            self.runtime
-                .info
-                .GetModuleMetaData(self.module, 1, &sys::IMetaDataEmit2::IID, &mut raw)
+            self.runtime.info.GetModuleMetaData(
+                self.module.as_raw(),
+                1,
+                &sys::IMetaDataEmit2::IID,
+                &mut raw,
+            )
         })?;
         let raw = std::ptr::NonNull::new(raw).ok_or(Error::InvalidState)?;
         // SAFETY: successful native query transferred one reference with the requested IID.
@@ -936,7 +962,7 @@ impl<'a> ModuleMetadata<'a> {
     ///
     /// Embedded NUL characters are preserved. Strings exceeding the metadata heap
     /// limit are rejected; the CLR may reject emission for a nonwritable module.
-    pub fn define_user_string(&self, value: &str) -> Result<u32> {
+    pub fn define_user_string(&self, value: &str) -> Result<Token> {
         let _operation = self.runtime.operations.enter()?;
         // The native emitter computes UTF16 byte length plus a trailing marker
         // using ULONG. Bound it to the 24-bit user-string heap before calling it.
@@ -957,7 +983,7 @@ impl<'a> ModuleMetadata<'a> {
             self.emitter()?
                 .DefineUserString(value.as_ptr(), length, &mut token)
         })?;
-        Ok(token)
+        Ok(Token::from_raw(token))
     }
     /// Emit a TypeRef token naming a type in the supplied resolution scope.
     ///
@@ -967,7 +993,7 @@ impl<'a> ModuleMetadata<'a> {
     /// `scope` must be a valid Module, ModuleRef, AssemblyRef or enclosing TypeRef
     /// token in this module. The name and scope must identify the intended type.
     /// Emission does not load the assembly or prove that the type can be resolved.
-    pub unsafe fn define_type_ref(&self, scope: u32, name: &str) -> Result<u32> {
+    pub unsafe fn define_type_ref(&self, scope: Token, name: &str) -> Result<Token> {
         let _operation = self.runtime.operations.enter()?;
         let name = native_name(name)?;
         let mut token = 0;
@@ -975,9 +1001,9 @@ impl<'a> ModuleMetadata<'a> {
         // token output remain live. The emitter is released before the gate guard.
         check(unsafe {
             self.emitter()?
-                .DefineTypeRefByName(scope, name.as_ptr(), &mut token)
+                .DefineTypeRefByName(scope.as_raw(), name.as_ptr(), &mut token)
         })?;
-        Ok(token)
+        Ok(Token::from_raw(token))
     }
     /// Emit a MemberRef token for the specified parent, member name and signature.
     /// # Safety
@@ -985,10 +1011,10 @@ impl<'a> ModuleMetadata<'a> {
     /// metadata scope. Signature type tokens and calling convention must be valid.
     pub unsafe fn define_member_ref(
         &self,
-        parent: u32,
+        parent: Token,
         name: &str,
         signature: &[u8],
-    ) -> Result<u32> {
+    ) -> Result<Token> {
         let _operation = self.runtime.operations.enter()?;
         let name = native_name(name)?;
         let length = u32::try_from(signature.len())
@@ -997,20 +1023,20 @@ impl<'a> ModuleMetadata<'a> {
         // SAFETY: the caller guarantees parent/signature validity; buffers stay live with checked lengths.
         check(unsafe {
             self.emitter()?.DefineMemberRef(
-                parent,
+                parent.as_raw(),
                 name.as_ptr(),
                 signature.as_ptr(),
                 length,
                 &mut token,
             )
         })?;
-        Ok(token)
+        Ok(Token::from_raw(token))
     }
     /// Emit a StandAloneSig token suitable for a method body's local signature.
     /// # Safety
     /// The blob must be a valid local variable signature with live type tokens in
     /// this module. Syntax alone does not prove metadata or type validity.
-    pub unsafe fn define_local_signature(&self, signature: &[u8]) -> Result<u32> {
+    pub unsafe fn define_local_signature(&self, signature: &[u8]) -> Result<Token> {
         let _operation = self.runtime.operations.enter()?;
         let length = u32::try_from(signature.len())
             .map_err(|_| Error::InvalidInput("signature too large"))?;
@@ -1020,7 +1046,7 @@ impl<'a> ModuleMetadata<'a> {
             self.emitter()?
                 .GetTokenFromSig(signature.as_ptr(), length, &mut token)
         })?;
-        Ok(token)
+        Ok(Token::from_raw(token))
     }
 }
 fn native_name(value: &str) -> Result<Vec<u16>> {
@@ -1033,8 +1059,8 @@ fn native_name(value: &str) -> Result<Vec<u16>> {
 /// The scope in which CLR accepts a replacement ReJIT body.
 pub struct RejitContext<'a> {
     pub(crate) runtime: &'a Runtime,
-    pub(crate) module: usize,
-    pub(crate) token: u32,
+    pub(crate) module: ModuleId,
+    pub(crate) token: Token,
     pub(crate) control: &'a sys::ICorProfilerFunctionControl,
     pub(crate) _scope: PhantomData<*mut ()>,
 }

@@ -21,6 +21,8 @@ mod abi;
 pub mod ffi;
 /// Owning COM wrappers and native vtables. All native operations retain their unsafe contracts.
 pub mod interfaces;
+mod token;
 pub use abi::*;
 pub use ffi::*;
 pub use interfaces::*;
+pub use token::Token;

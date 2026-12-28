@@ -34,12 +34,12 @@
 #![allow(non_upper_case_globals)]
 
 use crate::{
+    Token,
     cil::{
         FatSectionClause, FatSectionHeader, Instruction, Section, check_flag, il_u32,
         nearest_multiple,
     },
     error::Error,
-    ffi::{mdToken, mdTokenNil},
 };
 use std::fmt::{Display, Formatter};
 
@@ -76,7 +76,7 @@ pub struct FatMethodHeader {
     init_locals: bool,
     max_stack: u16,
     code_size: u32,
-    local_var_sig_tok: u32,
+    local_var_sig_tok: Token,
 }
 
 impl FatMethodHeader {
@@ -116,7 +116,7 @@ impl MethodHeader {
         init_locals: bool,
         max_stack: u16,
         code_size: u32,
-        local_var_sig_tok: u32,
+        local_var_sig_tok: Token,
     ) -> Self {
         MethodHeader::Fat(FatMethodHeader {
             more_sects,
@@ -141,7 +141,7 @@ impl MethodHeader {
             let init_locals = Self::init_locals(header_flags);
             let max_stack = u16::from_le_bytes([method_il[2], method_il[3]]);
             let code_size = il_u32(method_il, 4)?;
-            let local_var_sig_tok = il_u32(method_il, 8)?;
+            let local_var_sig_tok = Token::from_raw(il_u32(method_il, 8)?);
             Ok(MethodHeader::Fat(FatMethodHeader {
                 more_sects,
                 init_locals,
@@ -170,7 +170,7 @@ impl MethodHeader {
                 bytes.push(FatMethodHeader::SIZE.reverse_bits());
                 bytes.extend_from_slice(&header.max_stack.to_le_bytes());
                 bytes.extend_from_slice(&header.code_size.to_le_bytes());
-                bytes.extend_from_slice(&header.local_var_sig_tok.to_le_bytes());
+                bytes.extend_from_slice(&header.local_var_sig_tok.as_raw().to_le_bytes());
                 bytes
             }
             MethodHeader::Tiny(header) => {
@@ -191,17 +191,17 @@ impl MethodHeader {
         }
     }
 
-    /// Return the module-scoped local-variable StandAloneSig token, or zero for a tiny header.
-    pub fn local_var_sig_tok(&self) -> u32 {
+    /// Return the module-scoped local-variable StandAloneSig token, or [`Token::NIL`] for a tiny header.
+    pub fn local_var_sig_tok(&self) -> Token {
         match self {
             MethodHeader::Fat(header) => header.local_var_sig_tok,
-            MethodHeader::Tiny(_) => mdTokenNil,
+            MethodHeader::Tiny(_) => Token::NIL,
         }
     }
 
     /// Set the local-variable signature on a fat header; a tiny header is left unchanged.
     /// The token must belong to the destination module when installing the emitted IL.
-    pub fn set_local_var_sig_tok(&mut self, token: mdToken) {
+    pub fn set_local_var_sig_tok(&mut self, token: Token) {
         match self {
             MethodHeader::Fat(header) => header.local_var_sig_tok = token,
             MethodHeader::Tiny(_) => (),

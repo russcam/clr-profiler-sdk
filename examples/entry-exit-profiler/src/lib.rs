@@ -4,7 +4,7 @@
 //! Cross-assembly entry/normal-exit probes implemented in a Reflection.Emit module.
 //! Build and enable the accompanying managed startup hook before running the fixture.
 use clr_profiler::{
-    AssemblyMetadata, ModuleContext, ModuleLoadFinished,
+    AssemblyMetadata, ModuleContext, ModuleLoadFinished, Token,
     il::{
         DecodedInstruction, Instruction, JMP, Method, MethodEditor, Operand, RET, TAILCALL,
         decode_instructions,
@@ -128,9 +128,7 @@ impl Profiler for EntryExitProfiler {
         // rejected. The helper stays live/resolvable through managed shutdown.
         unsafe { ctx.set_il(&body) }?;
         self.rewrites.fetch_add(1, Ordering::Relaxed);
-        println!(
-            "SDK_ENTRY_EXIT_INSTRUMENTED returns={returns} enter=0x{enter:08x} exit=0x{exit:08x}"
-        );
+        println!("SDK_ENTRY_EXIT_INSTRUMENTED returns={returns} enter={enter} exit={exit}");
         Ok(())
     }
 
@@ -156,7 +154,7 @@ fn print_il(phase: &str, instructions: &[DecodedInstruction]) {
     }
 }
 
-fn rewrite(original: &[u8], enter: u32, exit: u32) -> Result<Option<(Vec<u8>, usize)>> {
+fn rewrite(original: &[u8], enter: Token, exit: Token) -> Result<Option<(Vec<u8>, usize)>> {
     let mut editor =
         MethodEditor::parse(original).map_err(|_| Error::InvalidInput("method body"))?;
     let labels: Vec<_> = editor.labels().collect();
@@ -209,13 +207,14 @@ mod tests {
     use super::*;
     use clr_profiler::il::CALL;
 
+    const ENTER: Token = Token::from_raw(0x0a00_0001);
+    const EXIT: Token = Token::from_raw(0x0a00_0002);
+
     #[test]
     fn branch_to_ret_executes_exit_and_rewriting_is_idempotent() {
         // ldc.i4.1; br.s ret; ret. Leave the return value on the evaluation stack.
         let original = [18, 0x17, 0x2b, 0, 0x2a];
-        let (body, count) = rewrite(&original, 0x0a00_0001, 0x0a00_0002)
-            .unwrap()
-            .unwrap();
+        let (body, count) = rewrite(&original, ENTER, EXIT).unwrap().unwrap();
         assert_eq!(count, 1);
         let parsed = Method::new(&body).unwrap();
         assert_eq!(parsed.instructions.len(), 5);
@@ -226,19 +225,17 @@ mod tests {
         ));
         assert!(matches!(
             parsed.instructions[3].operand,
-            Operand::InlineMethod(0x0a00_0002)
+            Operand::InlineMethod(EXIT)
         ));
         assert_eq!(parsed.instructions[4].opcode, RET);
-        assert!(rewrite(&body, 0x0a00_0001, 0x0a00_0002).unwrap().is_none());
+        assert!(rewrite(&body, ENTER, EXIT).unwrap().is_none());
     }
 
     #[test]
     fn every_return_is_instrumented_and_tail_calls_are_rejected() {
         // ldc.i4.0; brfalse.s second; ldc.i4.1; ret; second: ldc.i4.2; ret
         let original = [30, 0x16, 0x2c, 2, 0x17, 0x2a, 0x18, 0x2a];
-        let (body, count) = rewrite(&original, 0x0a00_0001, 0x0a00_0002)
-            .unwrap()
-            .unwrap();
+        let (body, count) = rewrite(&original, ENTER, EXIT).unwrap().unwrap();
         assert_eq!(count, 2);
         let parsed = Method::new(&body).unwrap();
         let calls: Vec<_> = parsed
@@ -253,6 +250,9 @@ mod tests {
         ));
         // tail.; call static int32(); ret -- adding a call would break tail semantics.
         let tail = [34, 0xfe, 0x14, 0x28, 1, 0, 0, 0x0a, 0x2a];
-        assert!(matches!(rewrite(&tail, 1, 2), Err(Error::Unsupported(_))));
+        assert!(matches!(
+            rewrite(&tail, ENTER, EXIT),
+            Err(Error::Unsupported(_))
+        ));
     }
 }

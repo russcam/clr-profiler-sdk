@@ -32,6 +32,7 @@
 //   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 use crate::{
+    Token,
     cil::{OperandParams, il_f32, il_f64, il_i8, il_i32, il_i64, il_u8, il_u16, il_u32, opcode::*},
     error::{Error, Error::InvalidCil},
 };
@@ -86,9 +87,9 @@ pub enum Operand {
     /// An IEEE 754 64-bit floating-point value.
     InlineR(f64),
     /// A module-scoped method metadata token.
-    InlineMethod(u32),
+    InlineMethod(Token),
     /// A module-scoped StandAloneSig token for a call-site signature.
-    InlineSig(u32),
+    InlineSig(Token),
     /// A signed 8-bit byte displacement from the end of the instruction.
     ShortInlineBrTarget(i8),
     /// A signed 32-bit byte displacement from the end of the instruction.
@@ -96,13 +97,13 @@ pub enum Operand {
     /// A target count followed by signed 32-bit displacements from the end of the entire switch table.
     InlineSwitch(u32, Vec<i32>),
     /// A module-scoped type metadata token.
-    InlineType(u32),
+    InlineType(Token),
     /// A module-scoped user-string metadata token.
-    InlineString(u32),
+    InlineString(Token),
     /// A module-scoped field metadata token.
-    InlineField(u32),
+    InlineField(Token),
     /// A module-scoped type, method or field metadata token.
-    InlineTok(u32),
+    InlineTok(Token),
 }
 
 #[allow(clippy::len_without_is_empty)]
@@ -202,11 +203,11 @@ impl Instruction {
             }
             OperandParams::InlineMethod => {
                 let val = il_u32(il, operand_index)?;
-                Operand::InlineMethod(val)
+                Operand::InlineMethod(Token::from_raw(val))
             }
             OperandParams::InlineSig => {
                 let val = il_u32(il, operand_index)?;
-                Operand::InlineSig(val)
+                Operand::InlineSig(Token::from_raw(val))
             }
             OperandParams::ShortInlineBrTarget => {
                 let val = il_i8(il, operand_index)?;
@@ -231,19 +232,19 @@ impl Instruction {
             }
             OperandParams::InlineType => {
                 let val = il_u32(il, operand_index)?;
-                Operand::InlineType(val)
+                Operand::InlineType(Token::from_raw(val))
             }
             OperandParams::InlineString => {
                 let val = il_u32(il, operand_index)?;
-                Operand::InlineString(val)
+                Operand::InlineString(Token::from_raw(val))
             }
             OperandParams::InlineField => {
                 let val = il_u32(il, operand_index)?;
-                Operand::InlineField(val)
+                Operand::InlineField(Token::from_raw(val))
             }
             OperandParams::InlineTok => {
                 let val = il_u32(il, operand_index)?;
-                Operand::InlineTok(val)
+                Operand::InlineTok(Token::from_raw(val))
             }
         };
         Ok(Instruction { opcode, operand })
@@ -267,8 +268,8 @@ impl Instruction {
             Operand::InlineI8(val) => bytes.extend_from_slice(&val.to_le_bytes()),
             Operand::ShortInlineR(val) => bytes.extend_from_slice(&val.to_le_bytes()),
             Operand::InlineR(val) => bytes.extend_from_slice(&val.to_le_bytes()),
-            Operand::InlineMethod(val) => bytes.extend_from_slice(&val.to_le_bytes()),
-            Operand::InlineSig(val) => bytes.extend_from_slice(&val.to_le_bytes()),
+            Operand::InlineMethod(val) => bytes.extend_from_slice(&val.as_raw().to_le_bytes()),
+            Operand::InlineSig(val) => bytes.extend_from_slice(&val.as_raw().to_le_bytes()),
             Operand::ShortInlineBrTarget(val) => bytes.extend_from_slice(&val.to_le_bytes()),
             Operand::InlineBrTarget(val) => bytes.extend_from_slice(&val.to_le_bytes()),
             Operand::InlineSwitch(length, val) => {
@@ -277,10 +278,10 @@ impl Instruction {
                     val.iter().flat_map(|s| s.to_le_bytes().to_vec()).collect();
                 bytes.append(&mut target_bytes);
             }
-            Operand::InlineType(val) => bytes.extend_from_slice(&val.to_le_bytes()),
-            Operand::InlineString(val) => bytes.extend_from_slice(&val.to_le_bytes()),
-            Operand::InlineField(val) => bytes.extend_from_slice(&val.to_le_bytes()),
-            Operand::InlineTok(val) => bytes.extend_from_slice(&val.to_le_bytes()),
+            Operand::InlineType(val) => bytes.extend_from_slice(&val.as_raw().to_le_bytes()),
+            Operand::InlineString(val) => bytes.extend_from_slice(&val.as_raw().to_le_bytes()),
+            Operand::InlineField(val) => bytes.extend_from_slice(&val.as_raw().to_le_bytes()),
+            Operand::InlineTok(val) => bytes.extend_from_slice(&val.as_raw().to_le_bytes()),
         }
 
         bytes
@@ -579,26 +580,26 @@ impl Instruction {
     }
     /// Construct the `jmp` instruction (see [`JMP`]).
     /// A module-scoped method metadata token.
-    pub fn jmp(val: u32) -> Self {
+    pub fn jmp(token: Token) -> Self {
         Self {
             opcode: JMP,
-            operand: Operand::InlineMethod(val),
+            operand: Operand::InlineMethod(token),
         }
     }
     /// Construct the `call` instruction (see [`CALL`]).
     /// A module-scoped method metadata token.
-    pub fn call(val: u32) -> Self {
+    pub fn call(token: Token) -> Self {
         Self {
             opcode: CALL,
-            operand: Operand::InlineMethod(val),
+            operand: Operand::InlineMethod(token),
         }
     }
     /// Construct the `calli` instruction (see [`CALLI`]).
     /// A module-scoped StandAloneSig token for a call-site signature.
-    pub fn calli(val: u32) -> Self {
+    pub fn calli(token: Token) -> Self {
         Self {
             opcode: CALLI,
-            operand: Operand::InlineSig(val),
+            operand: Operand::InlineSig(token),
         }
     }
     /// Construct the `ret` instruction (see [`RET`]).
@@ -1113,58 +1114,58 @@ impl Instruction {
     }
     /// Construct the `callvirt` instruction (see [`CALLVIRT`]).
     /// A module-scoped method metadata token.
-    pub fn callvirt(val: u32) -> Self {
+    pub fn callvirt(token: Token) -> Self {
         Self {
             opcode: CALLVIRT,
-            operand: Operand::InlineMethod(val),
+            operand: Operand::InlineMethod(token),
         }
     }
     /// Construct the `cpobj` instruction (see [`CPOBJ`]).
     /// A module-scoped type metadata token.
-    pub fn cpobj(val: u32) -> Self {
+    pub fn cpobj(token: Token) -> Self {
         Self {
             opcode: CPOBJ,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `ldobj` instruction (see [`LDOBJ`]).
     /// A module-scoped type metadata token.
-    pub fn ldobj(val: u32) -> Self {
+    pub fn ldobj(token: Token) -> Self {
         Self {
             opcode: LDOBJ,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `ldstr` instruction (see [`LDSTR`]).
     /// A module-scoped user-string metadata token.
-    pub fn ldstr(val: u32) -> Self {
+    pub fn ldstr(token: Token) -> Self {
         Self {
             opcode: LDSTR,
-            operand: Operand::InlineString(val),
+            operand: Operand::InlineString(token),
         }
     }
     /// Construct the `newobj` instruction (see [`NEWOBJ`]).
     /// A module-scoped method metadata token.
-    pub fn newobj(val: u32) -> Self {
+    pub fn newobj(token: Token) -> Self {
         Self {
             opcode: NEWOBJ,
-            operand: Operand::InlineMethod(val),
+            operand: Operand::InlineMethod(token),
         }
     }
     /// Construct the `castclass` instruction (see [`CASTCLASS`]).
     /// A module-scoped type metadata token.
-    pub fn castclass(val: u32) -> Self {
+    pub fn castclass(token: Token) -> Self {
         Self {
             opcode: CASTCLASS,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `isinst` instruction (see [`ISINST`]).
     /// A module-scoped type metadata token.
-    pub fn isinst(val: u32) -> Self {
+    pub fn isinst(token: Token) -> Self {
         Self {
             opcode: ISINST,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `conv.r.un` instruction (see [`CONV_R_UN`]).
@@ -1176,10 +1177,10 @@ impl Instruction {
     }
     /// Construct the `unbox` instruction (see [`UNBOX`]).
     /// A module-scoped type metadata token.
-    pub fn unbox(val: u32) -> Self {
+    pub fn unbox(token: Token) -> Self {
         Self {
             opcode: UNBOX,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `throw` instruction (see [`THROW`]).
@@ -1191,58 +1192,58 @@ impl Instruction {
     }
     /// Construct the `ldfld` instruction (see [`LDFLD`]).
     /// A module-scoped field metadata token.
-    pub fn ldfld(val: u32) -> Self {
+    pub fn ldfld(token: Token) -> Self {
         Self {
             opcode: LDFLD,
-            operand: Operand::InlineField(val),
+            operand: Operand::InlineField(token),
         }
     }
     /// Construct the `ldflda` instruction (see [`LDFLDA`]).
     /// A module-scoped field metadata token.
-    pub fn ldflda(val: u32) -> Self {
+    pub fn ldflda(token: Token) -> Self {
         Self {
             opcode: LDFLDA,
-            operand: Operand::InlineField(val),
+            operand: Operand::InlineField(token),
         }
     }
     /// Construct the `stfld` instruction (see [`STFLD`]).
     /// A module-scoped field metadata token.
-    pub fn stfld(val: u32) -> Self {
+    pub fn stfld(token: Token) -> Self {
         Self {
             opcode: STFLD,
-            operand: Operand::InlineField(val),
+            operand: Operand::InlineField(token),
         }
     }
     /// Construct the `ldsfld` instruction (see [`LDSFLD`]).
     /// A module-scoped field metadata token.
-    pub fn ldsfld(val: u32) -> Self {
+    pub fn ldsfld(token: Token) -> Self {
         Self {
             opcode: LDSFLD,
-            operand: Operand::InlineField(val),
+            operand: Operand::InlineField(token),
         }
     }
     /// Construct the `ldsflda` instruction (see [`LDSFLDA`]).
     /// A module-scoped field metadata token.
-    pub fn ldsflda(val: u32) -> Self {
+    pub fn ldsflda(token: Token) -> Self {
         Self {
             opcode: LDSFLDA,
-            operand: Operand::InlineField(val),
+            operand: Operand::InlineField(token),
         }
     }
     /// Construct the `stsfld` instruction (see [`STSFLD`]).
     /// A module-scoped field metadata token.
-    pub fn stsfld(val: u32) -> Self {
+    pub fn stsfld(token: Token) -> Self {
         Self {
             opcode: STSFLD,
-            operand: Operand::InlineField(val),
+            operand: Operand::InlineField(token),
         }
     }
     /// Construct the `stobj` instruction (see [`STOBJ`]).
     /// A module-scoped type metadata token.
-    pub fn stobj(val: u32) -> Self {
+    pub fn stobj(token: Token) -> Self {
         Self {
             opcode: STOBJ,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `conv.ovf.i1.un` instruction (see [`CONV_OVF_I1_UN`]).
@@ -1317,18 +1318,18 @@ impl Instruction {
     }
     /// Construct the `box` instruction (see [`BOX`]).
     /// A module-scoped type metadata token.
-    pub fn box_(val: u32) -> Self {
+    pub fn box_(token: Token) -> Self {
         Self {
             opcode: BOX,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `newarr` instruction (see [`NEWARR`]).
     /// A module-scoped type metadata token.
-    pub fn newarr(val: u32) -> Self {
+    pub fn newarr(token: Token) -> Self {
         Self {
             opcode: NEWARR,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `ldlen` instruction (see [`LDLEN`]).
@@ -1340,10 +1341,10 @@ impl Instruction {
     }
     /// Construct the `ldelema` instruction (see [`LDELEMA`]).
     /// A module-scoped type metadata token.
-    pub fn ldelema(val: u32) -> Self {
+    pub fn ldelema(token: Token) -> Self {
         Self {
             opcode: LDELEMA,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `ldelem.i1` instruction (see [`LDELEM_I1`]).
@@ -1481,26 +1482,26 @@ impl Instruction {
     }
     /// Construct the `ldelem` instruction (see [`LDELEM`]).
     /// A module-scoped type metadata token.
-    pub fn ldelem(val: u32) -> Self {
+    pub fn ldelem(token: Token) -> Self {
         Self {
             opcode: LDELEM,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `stelem` instruction (see [`STELEM`]).
     /// A module-scoped type metadata token.
-    pub fn stelem(val: u32) -> Self {
+    pub fn stelem(token: Token) -> Self {
         Self {
             opcode: STELEM,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `unbox.any` instruction (see [`UNBOX_ANY`]).
     /// A module-scoped type metadata token.
-    pub fn unbox_any(val: u32) -> Self {
+    pub fn unbox_any(token: Token) -> Self {
         Self {
             opcode: UNBOX_ANY,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `conv.ovf.i1` instruction (see [`CONV_OVF_I1`]).
@@ -1561,10 +1562,10 @@ impl Instruction {
     }
     /// Construct the `refanyval` instruction (see [`REFANYVAL`]).
     /// A module-scoped type metadata token.
-    pub fn refanyval(val: u32) -> Self {
+    pub fn refanyval(token: Token) -> Self {
         Self {
             opcode: REFANYVAL,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `ckfinite` instruction (see [`CKFINITE`]).
@@ -1576,18 +1577,18 @@ impl Instruction {
     }
     /// Construct the `mkrefany` instruction (see [`MKREFANY`]).
     /// A module-scoped type metadata token.
-    pub fn mkrefany(val: u32) -> Self {
+    pub fn mkrefany(token: Token) -> Self {
         Self {
             opcode: MKREFANY,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `ldtoken` instruction (see [`LDTOKEN`]).
     /// A module-scoped type, method or field metadata token.
-    pub fn ldtoken(val: u32) -> Self {
+    pub fn ldtoken(token: Token) -> Self {
         Self {
             opcode: LDTOKEN,
-            operand: Operand::InlineTok(val),
+            operand: Operand::InlineTok(token),
         }
     }
     /// Construct the `conv.u2` instruction (see [`CONV_U2`]).
@@ -1748,18 +1749,18 @@ impl Instruction {
     }
     /// Construct the `ldftn` instruction (see [`LDFTN`]).
     /// A module-scoped method metadata token.
-    pub fn ldftn(val: u32) -> Self {
+    pub fn ldftn(token: Token) -> Self {
         Self {
             opcode: LDFTN,
-            operand: Operand::InlineMethod(val),
+            operand: Operand::InlineMethod(token),
         }
     }
     /// Construct the `ldvirtftn` instruction (see [`LDVIRTFTN`]).
     /// A module-scoped method metadata token.
-    pub fn ldvirtftn(val: u32) -> Self {
+    pub fn ldvirtftn(token: Token) -> Self {
         Self {
             opcode: LDVIRTFTN,
-            operand: Operand::InlineMethod(val),
+            operand: Operand::InlineMethod(token),
         }
     }
     /// Construct the `ldarg` instruction (see [`LDARG`]).
@@ -1848,18 +1849,18 @@ impl Instruction {
     }
     /// Construct the `initobj` instruction (see [`INITOBJ`]).
     /// A module-scoped type metadata token.
-    pub fn initobj(val: u32) -> Self {
+    pub fn initobj(token: Token) -> Self {
         Self {
             opcode: INITOBJ,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `constrained.` instruction (see [`CONSTRAINED`]).
     /// A module-scoped type metadata token.
-    pub fn constrained(val: u32) -> Self {
+    pub fn constrained(token: Token) -> Self {
         Self {
             opcode: CONSTRAINED,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `cpblk` instruction (see [`CPBLK`]).
@@ -1885,10 +1886,10 @@ impl Instruction {
     }
     /// Construct the `sizeof` instruction (see [`SIZEOF`]).
     /// A module-scoped type metadata token.
-    pub fn sizeof(val: u32) -> Self {
+    pub fn sizeof(token: Token) -> Self {
         Self {
             opcode: SIZEOF,
-            operand: Operand::InlineType(val),
+            operand: Operand::InlineType(token),
         }
     }
     /// Construct the `refanytype` instruction (see [`REFANYTYPE`]).
