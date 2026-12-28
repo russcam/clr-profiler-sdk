@@ -4,7 +4,7 @@
 //! Load a managed helper by injecting application-executed IL, without a startup hook.
 use clr_profiler::{
     AssemblyLoader, AssemblyLoaderOptions, AssemblyMetadata, Error, Result,
-    il::{Instruction, Method, MethodEditor, Opcode, Operand},
+    il::{Instruction, Method, MethodEditor, Opcode},
     prelude::*,
 };
 use std::{path::PathBuf, sync::OnceLock};
@@ -174,10 +174,7 @@ impl Profiler for LoaderProfiler {
             let first = *labels
                 .first()
                 .ok_or(Error::InvalidInput("method body has no instructions"))?;
-            if editor.instruction(first).is_some_and(|i| {
-                i.opcode == Opcode::CALL
-                    && matches!(i.operand, Operand::InlineMethod(t) if t == enter)
-            }) {
+            if editor.instruction(first) == Some(&Instruction::call(enter)) {
                 return Ok(());
             }
             for label in labels {
@@ -190,7 +187,7 @@ impl Profiler for LoaderProfiler {
                 }
             }
             editor.insert_before(first, [Instruction::call(enter)])?;
-            let rewritten = editor.emit(editor.max_stack())?;
+            let rewritten = editor.emit()?;
             if dump {
                 for (title, bytes) in [
                     ("Before", original.as_slice()),

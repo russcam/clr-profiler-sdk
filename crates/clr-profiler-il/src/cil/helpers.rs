@@ -31,19 +31,19 @@
 //   DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 //   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-use crate::error::Error;
+use crate::error::{Error, ErrorKind};
 
-/// Read a little-endian `u8` at byte `index`, returning [`Error::InvalidCil`] on truncation.
+/// Read a little-endian `u8` at byte `index`, returning [`ErrorKind::InvalidCil`] on truncation.
 pub(crate) fn il_u8(il: &[u8], index: usize) -> Result<u8, Error> {
-    il.get(index).ok_or(Error::InvalidCil).copied()
+    il.get(index).copied().ok_or(ErrorKind::InvalidCil.into())
 }
-/// Read a little-endian `u16` at byte `index`, returning [`Error::InvalidCil`] on truncation.
+/// Read a little-endian `u16` at byte `index`, returning [`ErrorKind::InvalidCil`] on truncation.
 pub(crate) fn il_u16(il: &[u8], index: usize) -> Result<u16, Error> {
     let byte_1 = il_u8(il, index)?;
     let byte_2 = il_u8(il, index + 1)?;
     Ok(u16::from_le_bytes([byte_1, byte_2]))
 }
-/// Read a little-endian `u32` at byte `index`, returning [`Error::InvalidCil`] on truncation.
+/// Read a little-endian `u32` at byte `index`, returning [`ErrorKind::InvalidCil`] on truncation.
 pub(crate) fn il_u32(il: &[u8], index: usize) -> Result<u32, Error> {
     let byte_1 = il_u8(il, index)?;
     let byte_2 = il_u8(il, index + 1)?;
@@ -51,12 +51,12 @@ pub(crate) fn il_u32(il: &[u8], index: usize) -> Result<u32, Error> {
     let byte_4 = il_u8(il, index + 3)?;
     Ok(u32::from_le_bytes([byte_1, byte_2, byte_3, byte_4]))
 }
-/// Read a little-endian `i8` at byte `index`, returning [`Error::InvalidCil`] on truncation.
+/// Read a little-endian `i8` at byte `index`, returning [`ErrorKind::InvalidCil`] on truncation.
 pub(crate) fn il_i8(il: &[u8], index: usize) -> Result<i8, Error> {
     let byte = il_u8(il, index)?;
     Ok(i8::from_le_bytes([byte]))
 }
-/// Read a little-endian `i32` at byte `index`, returning [`Error::InvalidCil`] on truncation.
+/// Read a little-endian `i32` at byte `index`, returning [`ErrorKind::InvalidCil`] on truncation.
 pub(crate) fn il_i32(il: &[u8], index: usize) -> Result<i32, Error> {
     let byte_1 = il_u8(il, index)?;
     let byte_2 = il_u8(il, index + 1)?;
@@ -64,7 +64,7 @@ pub(crate) fn il_i32(il: &[u8], index: usize) -> Result<i32, Error> {
     let byte_4 = il_u8(il, index + 3)?;
     Ok(i32::from_le_bytes([byte_1, byte_2, byte_3, byte_4]))
 }
-/// Read a little-endian `i64` at byte `index`, returning [`Error::InvalidCil`] on truncation.
+/// Read a little-endian `i64` at byte `index`, returning [`ErrorKind::InvalidCil`] on truncation.
 pub(crate) fn il_i64(il: &[u8], index: usize) -> Result<i64, Error> {
     let byte_1 = il_u8(il, index)?;
     let byte_2 = il_u8(il, index + 1)?;
@@ -78,7 +78,7 @@ pub(crate) fn il_i64(il: &[u8], index: usize) -> Result<i64, Error> {
         byte_1, byte_2, byte_3, byte_4, byte_5, byte_6, byte_7, byte_8,
     ]))
 }
-/// Read a little-endian `f32` at byte `index`, returning [`Error::InvalidCil`] on truncation.
+/// Read a little-endian `f32` at byte `index`, returning [`ErrorKind::InvalidCil`] on truncation.
 pub(crate) fn il_f32(il: &[u8], index: usize) -> Result<f32, Error> {
     let byte_1 = il_u8(il, index)?;
     let byte_2 = il_u8(il, index + 1)?;
@@ -86,7 +86,7 @@ pub(crate) fn il_f32(il: &[u8], index: usize) -> Result<f32, Error> {
     let byte_4 = il_u8(il, index + 3)?;
     Ok(f32::from_le_bytes([byte_1, byte_2, byte_3, byte_4]))
 }
-/// Read a little-endian `f64` at byte `index`, returning [`Error::InvalidCil`] on truncation.
+/// Read a little-endian `f64` at byte `index`, returning [`ErrorKind::InvalidCil`] on truncation.
 pub(crate) fn il_f64(il: &[u8], index: usize) -> Result<f64, Error> {
     let byte_1 = il_u8(il, index)?;
     let byte_2 = il_u8(il, index + 1)?;

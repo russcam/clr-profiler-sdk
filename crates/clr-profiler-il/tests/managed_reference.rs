@@ -48,7 +48,7 @@ fn compare_managed_headers_il_and_eh_with_dotnet_metadata_reader() {
         assert_eq!(count_regions(&method), regions, "{name}");
         let editor = MethodEditor::parse(&bytes).unwrap();
         assert_eq!(editor.max_stack(), max_stack, "{name}");
-        let normalized = editor.emit(max_stack).unwrap();
+        let normalized = editor.emit().unwrap();
         let reparsed = Method::parse(&normalized).unwrap();
         assert_eq!(count_regions(&reparsed), regions, "{name}");
         assert_eq!(
@@ -61,10 +61,7 @@ fn compare_managed_headers_il_and_eh_with_dotnet_metadata_reader() {
             "{name}"
         );
         assert_eq!(
-            MethodEditor::parse(&normalized)
-                .unwrap()
-                .emit(max_stack)
-                .unwrap(),
+            MethodEditor::parse(&normalized).unwrap().emit().unwrap(),
             normalized,
             "{name}"
         );

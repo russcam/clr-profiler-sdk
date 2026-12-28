@@ -17,13 +17,22 @@ use clr_profiler_il::{Instruction, MethodEditor};
 let mut editor = MethodEditor::parse(&[10, 0x17, 0x2a])?;
 let first = editor.labels().next().unwrap();
 editor.insert_before(first, [Instruction::nop()])?;
-let body = editor.emit(editor.max_stack())?;
+let body = editor.emit()?;
 assert_eq!(body, [14, 0x00, 0x17, 0x2a]);
 # Ok::<(), clr_profiler_il::Error>(())
 ```
 
+The editor keeps the stack bound of the header it parsed and `emit` writes it back.
+Raise it with `set_max_stack` when inserted code needs more; the editor does not compute it.
+
+Instructions, operands, methods, sections and signatures implement `Clone`, `PartialEq`, `Eq` and `Hash`, so an instruction is compared with one built by a constructor, as in `instruction == Instruction::call(token)`.
+Floating-point operands compare by bit pattern, as the encoded instructions do.
+
+An `Error` has a `kind()` and, when the failure belongs to a position in the input, an `offset()`: the first byte of the instruction or section that could not be decoded, or the point at which a signature stopped decoding.
+Its message says both, as in `unknown or unsupported opcode at byte offset 12`.
+
 Parsing and encoding validate structure, not semantics: they do not verify stack depth, types, tokens or exception-handling rules.
-Callers that install rewritten IL must supply a sufficient max stack and valid tokens and signatures.
+Callers that install rewritten IL must set a sufficient max stack and supply valid tokens and signatures.
 Token operands and local signatures use the `Token` type; wrapping a value does not check that the row exists.
 
 The crate has no runtime dependency on the CLR and can be used to process method bodies offline.

@@ -9,33 +9,166 @@
 //   Elasticsearch B.V licenses this file to you under the Apache 2.0 License.
 //   See the LICENSE file in the project root for more information
 
+use std::fmt;
+
+/// What failed while decoding, representing or editing CIL or associated metadata.
+///
+/// Later versions may add kinds, so match with a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-/// A failure to decode, represent or edit CIL or associated metadata.
-///
-/// Successful parsing does not imply CLR type safety or verifiability.
-pub enum Error {
+pub enum ErrorKind {
     /// The method header is truncated, malformed or uses an unsupported format.
     InvalidMethodHeader,
-    /// An extra method section or exception region is malformed or unsupported.
+    /// An extra method section, exception clause or exception region is malformed or
+    /// unsupported.
     InvalidSectionHeader,
-    /// Instruction, operand, signature or editing structure is invalid.
+    /// An instruction or operand is truncated or malformed, a branch target is not an
+    /// instruction, or an edit is not allowed.
     InvalidCil,
     /// The byte sequence does not identify a supported instruction opcode.
     InvalidCilOpcode,
+    /// A signature blob is truncated, malformed or uses an unsupported encoding.
+    InvalidSignature,
     /// An encoded size, instruction index or displacement cannot be represented.
     CodeSize,
-    /// A stack-size calculation cannot be represented.
-    StackSize,
-    /// A version value cannot be parsed or represented.
-    InvalidVersion,
-    /// An assembly reference cannot be parsed or represented.
-    InvalidAssemblyReference,
 }
 
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "invalid CIL: {self:?}")
+impl ErrorKind {
+    /// This kind of failure at a byte offset in the input being parsed.
+    pub(crate) const fn at(self, offset: usize) -> Error {
+        Error {
+            kind: self,
+            offset: Some(offset),
+        }
     }
 }
+
+impl fmt::Display for ErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidMethodHeader => "truncated, malformed or unsupported method header",
+            Self::InvalidSectionHeader => {
+                "malformed or unsupported method data section or exception clause"
+            }
+            Self::InvalidCil => "invalid instruction, operand or edit",
+            Self::InvalidCilOpcode => "unknown or unsupported opcode",
+            Self::InvalidSignature => "truncated, malformed or unsupported signature",
+            Self::CodeSize => "size, instruction index or displacement out of range",
+        })
+    }
+}
+
+/// A failure to decode, represent or edit CIL or associated metadata.
+///
+/// [`Self::kind`] says what failed. [`Self::offset`] says where, when the failure belongs
+/// to a position in the bytes that were being parsed.
+///
+/// Successful parsing does not imply CLR type safety or verifiability.
+///
+/// # Examples
+/// ```
+/// use clr_profiler_il::{ErrorKind, Method};
+///
+/// // A tiny header for three bytes of code, whose last instruction lacks its operand.
+/// let error = Method::parse(&[0x0e, 0x00, 0x00, 0x20]).unwrap_err();
+/// assert_eq!(error.kind(), ErrorKind::InvalidCil);
+/// assert_eq!(error.offset(), Some(3));
+/// assert_eq!(
+///     error.to_string(),
+///     "invalid instruction, operand or edit at byte offset 3"
+/// );
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Error {
+    kind: ErrorKind,
+    offset: Option<usize>,
+}
+
+impl Error {
+    /// What failed.
+    pub const fn kind(&self) -> ErrorKind {
+        self.kind
+    }
+
+    /// Where the failure was found, when it belongs to a position in the input.
+    ///
+    /// The offset counts bytes from the start of the slice passed to the function that
+    /// returned the error. For a method body it is the first byte of the instruction or
+    /// extra section that could not be decoded, or of the instruction that failed
+    /// validation; for a signature it is where decoding stopped, at or just after the
+    /// element that could not be decoded.
+    ///
+    /// Failures without a position return `None`: a malformed method header, an edit that
+    /// names an unknown label, a size that cannot be encoded. So do the functions that
+    /// decode one element from the start of a slice, such as
+    /// [`Instruction::parse`](crate::Instruction::parse), where the element is the input.
+    pub const fn offset(&self) -> Option<usize> {
+        self.offset
+    }
+
+    /// The same failure at a byte offset in the input being parsed.
+    pub(crate) const fn at(self, offset: usize) -> Self {
+        self.kind.at(offset)
+    }
+}
+
+impl From<ErrorKind> for Error {
+    /// A failure of this kind without a position.
+    fn from(kind: ErrorKind) -> Self {
+        Self { kind, offset: None }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.offset {
+            Some(offset) => write!(f, "{} at byte offset {offset}", self.kind),
+            None => self.kind.fmt(f),
+        }
+    }
+}
+
 impl std::error::Error for Error {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_names_the_failure_and_its_position() {
+        assert_eq!(
+            Error::from(ErrorKind::CodeSize).to_string(),
+            "size, instruction index or displacement out of range"
+        );
+        assert_eq!(
+            ErrorKind::InvalidCilOpcode.at(12).to_string(),
+            "unknown or unsupported opcode at byte offset 12"
+        );
+        for kind in [
+            ErrorKind::InvalidMethodHeader,
+            ErrorKind::InvalidSectionHeader,
+            ErrorKind::InvalidCil,
+            ErrorKind::InvalidCilOpcode,
+            ErrorKind::InvalidSignature,
+            ErrorKind::CodeSize,
+        ] {
+            let message = kind.to_string();
+            assert!(message.starts_with(|c: char| c.is_ascii_lowercase()));
+            assert!(!message.ends_with('.'));
+        }
+    }
+
+    #[test]
+    fn a_position_replaces_an_earlier_one_and_keeps_the_kind() {
+        let error = Error::from(ErrorKind::InvalidCil);
+        assert_eq!(
+            (error.kind(), error.offset()),
+            (ErrorKind::InvalidCil, None)
+        );
+        let error = error.at(4).at(9);
+        assert_eq!(
+            (error.kind(), error.offset()),
+            (ErrorKind::InvalidCil, Some(9))
+        );
+    }
+}

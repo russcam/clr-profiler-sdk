@@ -60,7 +60,7 @@ impl Profiler for Coverage {
         // or control-flow semantics. They are for this validation example only.
         editor.insert_before(labels[labels.len() / 2], vec![Instruction::nop(); 200])?;
         editor.insert_before(labels[0], [Instruction::call(reference)])?;
-        let body = editor.emit(editor.max_stack())?;
+        let body = editor.emit()?;
         // SAFETY: the no-argument void probe preserves stack height. Existing
         // locals/tokens/prefixes/branches/EH regions are preserved by the editor.
         unsafe { ctx.set_il(&body) }?;

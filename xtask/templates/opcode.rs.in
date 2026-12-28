@@ -40,9 +40,9 @@
 //   DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 //   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-use crate::error::Error;
+use crate::error::{Error, ErrorKind};
 
-#[derive(Debug, Eq, PartialEq, Copy, Clone)]
+#[derive(Debug, Eq, PartialEq, Hash, Copy, Clone)]
 /// Declarative stack-pop categories from the CLR opcode table. Variable effects require signature analysis.
 pub enum StackBehaviorPop {
     /// Stack input pattern: no values.
@@ -86,7 +86,7 @@ pub enum StackBehaviorPop {
     /// Stack input pattern: a native integer, a native integer, a native integer.
     PopIPopIPopI,
 }
-#[derive(Debug, Eq, PartialEq, Copy, Clone)]
+#[derive(Debug, Eq, PartialEq, Hash, Copy, Clone)]
 /// Declarative stack-push categories from the CLR opcode table. These do not validate stack types.
 pub enum StackBehaviorPush {
     /// Push no values.
@@ -126,7 +126,7 @@ impl StackBehaviorPush {
     }
 }
 
-#[derive(Debug, Eq, PartialEq, Copy, Clone)]
+#[derive(Debug, Eq, PartialEq, Hash, Copy, Clone)]
 /// Binary operand encodings from the CLR opcode table. Multibyte numeric operands are little-endian.
 pub enum OperandParams {
     /// No operand bytes.
@@ -164,7 +164,7 @@ pub enum OperandParams {
     /// A module-scoped type, method or field metadata token.
     InlineTok,
 }
-#[derive(Debug, Eq, PartialEq, Copy, Clone)]
+#[derive(Debug, Eq, PartialEq, Hash, Copy, Clone)]
 /// CLR classification of an opcode, including macros and instruction prefixes.
 pub enum OpcodeKind {
     /// A basic CIL instruction.
@@ -178,7 +178,7 @@ pub enum OpcodeKind {
     /// A prefix that qualifies the following instruction.
     Prefix,
 }
-#[derive(Debug, Eq, PartialEq, Copy, Clone)]
+#[derive(Debug, Eq, PartialEq, Hash, Copy, Clone)]
 /// Control-flow category of an opcode, without method-level reachability analysis.
 pub enum ControlFlow {
     /// Execution falls through to the next instruction.
@@ -198,7 +198,7 @@ pub enum ControlFlow {
     /// A prefix affecting the next instruction.
     Meta,
 }
-#[derive(Debug, Eq, PartialEq, Copy, Clone)]
+#[derive(Debug, Eq, PartialEq, Hash, Copy, Clone)]
 /// Opcode table metadata, separate from an instruction's operand.
 ///
 /// Each table entry is an associated constant, such as [`Opcode::CALL`], so an opcode can
