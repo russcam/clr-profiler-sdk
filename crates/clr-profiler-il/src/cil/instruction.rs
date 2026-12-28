@@ -149,7 +149,7 @@ impl Instruction {
     /// Attempts to parse the first instruction at the beginning
     /// of the given byte array. Array must be at a valid instruction
     /// boundary.
-    pub fn from_bytes(il: &[u8]) -> Result<Self, Error> {
+    pub fn parse(il: &[u8]) -> Result<Self, Error> {
         let byte_1 = il_u8(il, 0)?;
         let opcode = if byte_1 == 0xFE {
             // In this case, we have a multibyte opcode
@@ -251,7 +251,7 @@ impl Instruction {
     }
     /// Encode this instruction without validating opcode/operand compatibility or token validity.
     /// Switch counts and relative displacements must already be correct.
-    pub fn into_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         if self.opcode.len == 1 {
             bytes.push(self.opcode.byte_2);

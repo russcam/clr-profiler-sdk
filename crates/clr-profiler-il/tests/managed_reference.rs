@@ -18,11 +18,11 @@ fn compare_managed_headers_il_and_eh_with_dotnet_metadata_reader() {
         let regions: usize = columns[3].parse().unwrap();
         let bytes = std::fs::read(directory.join(format!("{name}.bin"))).unwrap();
         let expected_il = std::fs::read(directory.join(format!("{name}.il"))).unwrap();
-        let method = Method::new(&bytes).unwrap();
+        let method = Method::parse(&bytes).unwrap();
         let il: Vec<u8> = method
             .instructions
             .iter()
-            .flat_map(|i| i.into_bytes())
+            .flat_map(|i| i.to_bytes())
             .collect();
         assert_eq!(il.len(), code_size, "{name}");
         assert_eq!(il, expected_il, "{name}");
@@ -30,7 +30,7 @@ fn compare_managed_headers_il_and_eh_with_dotnet_metadata_reader() {
         for decoded in decode_instructions(&bytes).unwrap() {
             let start = decoded.offset as usize;
             assert_eq!(start, end, "{name}");
-            let instruction_bytes = decoded.instruction.into_bytes();
+            let instruction_bytes = decoded.instruction.to_bytes();
             end = start + instruction_bytes.len();
             assert_eq!(&expected_il[start..end], instruction_bytes, "{name}");
         }
@@ -49,13 +49,13 @@ fn compare_managed_headers_il_and_eh_with_dotnet_metadata_reader() {
         let editor = MethodEditor::parse(&bytes).unwrap();
         assert_eq!(editor.max_stack(), max_stack, "{name}");
         let normalized = editor.emit(max_stack).unwrap();
-        let reparsed = Method::new(&normalized).unwrap();
+        let reparsed = Method::parse(&normalized).unwrap();
         assert_eq!(count_regions(&reparsed), regions, "{name}");
         assert_eq!(
             reparsed
                 .instructions
                 .iter()
-                .flat_map(|i| i.into_bytes())
+                .flat_map(|i| i.to_bytes())
                 .collect::<Vec<_>>(),
             expected_il,
             "{name}"

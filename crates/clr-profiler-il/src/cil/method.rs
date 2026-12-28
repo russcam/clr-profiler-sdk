@@ -128,7 +128,7 @@ impl MethodHeader {
     }
 
     /// Decode a header from the start of a method body, rejecting unsupported or truncated headers.
-    pub fn from_bytes(method_il: &[u8]) -> Result<Self, Error> {
+    pub fn parse(method_il: &[u8]) -> Result<Self, Error> {
         let header_flags = *method_il.first().ok_or(Error::InvalidMethodHeader)?;
         if Self::is_tiny(header_flags) {
             let code_size = method_il[0] >> (CorILMethodFlags::CorILMethod_FormatShift.bits() - 1);
@@ -155,7 +155,7 @@ impl MethodHeader {
     }
 
     /// Encode the stored representation. Fields, instructions and section sizes must already be consistent.
-    pub fn into_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> Vec<u8> {
         match &self {
             MethodHeader::Fat(header) => {
                 let mut bytes = Vec::with_capacity(FatMethodHeader::SIZE as usize);
@@ -283,8 +283,22 @@ impl Method {
     ///
     /// Rejects truncation and malformed encodings. This is not stack, type or token
     /// verification; use [`crate::MethodEditor::parse`] for label-boundary validation.
-    pub fn new(body: &[u8]) -> Result<Self, Error> {
-        let header = MethodHeader::from_bytes(body)?;
+    ///
+    /// [`Self::to_bytes`] is the inverse: a parsed body encodes back to the same bytes.
+    ///
+    /// # Examples
+    /// ```
+    /// use clr_profiler_il::Method;
+    ///
+    /// // A tiny header for two bytes of code: ldc.i4.0; ret
+    /// let body = [0x0a, 0x16, 0x2a];
+    /// let method = Method::parse(&body)?;
+    /// assert_eq!(method.instructions.len(), 2);
+    /// assert_eq!(method.to_bytes(), body);
+    /// # Ok::<(), clr_profiler_il::Error>(())
+    /// ```
+    pub fn parse(body: &[u8]) -> Result<Self, Error> {
+        let header = MethodHeader::parse(body)?;
         let (instructions_start, instructions_end) = header.instructions();
         if header.code_size() == 0 {
             return Err(Error::InvalidCil);
@@ -292,7 +306,7 @@ impl Method {
         let instruction_bytes = body
             .get(instructions_start..=instructions_end)
             .ok_or(Error::InvalidCil)?;
-        let instructions = Self::instructions_from_bytes(instruction_bytes)?;
+        let instructions = Self::parse_instructions(instruction_bytes)?;
         let sections = match &header {
             MethodHeader::Fat(header) if header.more_sects => {
                 // Sections are DWORD aligned
@@ -300,7 +314,7 @@ impl Method {
                 let sections_bytes = body
                     .get(sections_start..)
                     .ok_or(Error::InvalidSectionHeader)?;
-                Self::sections_from_bytes(sections_bytes)?
+                Self::parse_sections(sections_bytes)?
             }
             _ => vec![], // only fat headers with the more sections flag set have additional sections
         };
@@ -345,9 +359,9 @@ impl Method {
     }
 
     /// Encode the stored representation. Fields, instructions and section sizes must already be consistent.
-    pub fn into_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
-        let mut header_bytes = self.header.into_bytes();
+        let mut header_bytes = self.header.to_bytes();
         bytes.append(&mut header_bytes);
         let mut instructions = self.instructions_to_bytes();
         let instructions_len = instructions.len();
@@ -357,26 +371,26 @@ impl Method {
         bytes
     }
 
-    fn instructions_from_bytes(il: &[u8]) -> Result<Vec<Instruction>, Error> {
+    fn parse_instructions(il: &[u8]) -> Result<Vec<Instruction>, Error> {
         let mut index = 0;
         let mut instructions = Vec::new();
         while index < il.len() {
             let il = &il[index..];
-            let instruction = Instruction::from_bytes(il)?;
+            let instruction = Instruction::parse(il)?;
             index += instruction.len();
             instructions.push(instruction);
         }
         Ok(instructions)
     }
 
-    fn sections_from_bytes(il: &[u8]) -> Result<Vec<Section>, Error> {
+    fn parse_sections(il: &[u8]) -> Result<Vec<Section>, Error> {
         if il.is_empty() {
             return Err(Error::InvalidSectionHeader);
         }
         let mut index = 0;
         let mut sections = Vec::new();
         while index < il.len() {
-            let section = Section::from_bytes(&il[index..])?;
+            let section = Section::parse(&il[index..])?;
             let more = match &section {
                 Section::FatSection(h, _) => h.more_sects,
                 Section::SmallSection(h, _) => h.more_sects,
@@ -397,7 +411,7 @@ impl Method {
     fn instructions_to_bytes(&self) -> Vec<u8> {
         self.instructions
             .iter()
-            .flat_map(|i| i.into_bytes())
+            .flat_map(|i| i.to_bytes())
             .collect()
     }
 
@@ -408,7 +422,7 @@ impl Method {
                 // Sections must be DWORD aligned. Add zero padding at the end of instructions to achieve alignment.
                 let padding_byte_size = nearest_multiple(4, instruction_len) - instruction_len;
                 bytes.resize(padding_byte_size, 0);
-                let mut section_bytes = self.sections.iter().flat_map(|s| s.into_bytes()).collect();
+                let mut section_bytes = self.sections.iter().flat_map(|s| s.to_bytes()).collect();
                 bytes.append(&mut section_bytes);
             }
             _ => (),
@@ -421,7 +435,7 @@ impl Display for Method {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         let mut d = f.debug_struct("Method");
         let instructions = self.instructions_to_bytes();
-        d.field("header", &self.header.into_bytes())
+        d.field("header", &self.header.to_bytes())
             .field("instructions", &instructions);
 
         match &self.header {
@@ -441,7 +455,7 @@ impl Display for Method {
                 &self
                     .sections
                     .iter()
-                    .map(|s| s.into_bytes())
+                    .map(|s| s.to_bytes())
                     .collect::<Vec<_>>(),
             );
         }

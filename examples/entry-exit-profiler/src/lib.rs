@@ -111,7 +111,7 @@ impl Profiler for EntryExitProfiler {
             // Runtime snapshots are owned; logging occurs after native operations
             // release their gate. The emitted body is decoded entirely in Rust.
             for (title, bytes) in [("Before", original.as_slice()), ("After", body.as_slice())] {
-                let parsed = Method::new(bytes)?;
+                let parsed = Method::parse(bytes)?;
                 println!("{}", metadata.il_listing(title, &parsed, &method)?);
             }
             // Structured rows let the integration harness independently compare
@@ -147,7 +147,7 @@ fn print_il(phase: &str, instructions: &[DecodedInstruction]) {
             decoded.offset,
             instruction.opcode.name,
             instruction.operand,
-            instruction.into_bytes(),
+            instruction.to_bytes(),
         );
     }
 }
@@ -207,7 +207,7 @@ mod tests {
         let original = [18, 0x17, 0x2b, 0, 0x2a];
         let (body, count) = rewrite(&original, ENTER, EXIT).unwrap().unwrap();
         assert_eq!(count, 1);
-        let parsed = Method::new(&body).unwrap();
+        let parsed = Method::parse(&body).unwrap();
         assert_eq!(parsed.instructions.len(), 5);
         assert_eq!(parsed.instructions[0].opcode, CALL);
         assert!(matches!(
@@ -228,7 +228,7 @@ mod tests {
         let original = [30, 0x16, 0x2c, 2, 0x17, 0x2a, 0x18, 0x2a];
         let (body, count) = rewrite(&original, ENTER, EXIT).unwrap().unwrap();
         assert_eq!(count, 2);
-        let parsed = Method::new(&body).unwrap();
+        let parsed = Method::parse(&body).unwrap();
         let calls: Vec<_> = parsed
             .instructions
             .iter()

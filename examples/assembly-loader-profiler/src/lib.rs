@@ -116,7 +116,7 @@ impl Profiler for LoaderProfiler {
         let dump = self.config.dump;
         if method.type_name == LOADER {
             if dump {
-                let body = Method::new(&ctx.il_body()?)?;
+                let body = Method::parse(&ctx.il_body()?)?;
                 println!("{}", metadata.il_listing("Loader", &body, &method)?);
             }
             return Ok(());
@@ -131,7 +131,7 @@ impl Profiler for LoaderProfiler {
         }
         if method.name == "Main" || method.name == "TriggerLoad" {
             if dump {
-                let body = Method::new(&ctx.il_body()?)?;
+                let body = Method::parse(&ctx.il_body()?)?;
                 println!("{}", metadata.il_listing("Before", &body, &method)?);
             }
             // SAFETY: the fixture is noncollectible; Main executes before worker
@@ -145,7 +145,7 @@ impl Profiler for LoaderProfiler {
                 method.name
             );
             if dump {
-                let body = Method::new(&ctx.il_body()?)?;
+                let body = Method::parse(&ctx.il_body()?)?;
                 println!("{}", metadata.il_listing("After", &body, &method)?);
             }
         } else if method.name == "Target" {
@@ -192,7 +192,7 @@ impl Profiler for LoaderProfiler {
                     ("Before", original.as_slice()),
                     ("After", rewritten.as_slice()),
                 ] {
-                    let body = Method::new(bytes)?;
+                    let body = Method::parse(bytes)?;
                     println!("{}", metadata.il_listing(title, &body, &method)?);
                 }
             }
