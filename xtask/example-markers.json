@@ -31,6 +31,7 @@
   ],
   "coverage-profiler": [
     "SDK_COVERAGE_INSTRUMENTED",
+    "SDK_COVERAGE_LOOKUPS missing_type=None missing_method=None method_of_missing_type=None",
     "COVERAGE_HITS=8 FINALLY_COUNT=8 SUM=180"
   ],
   "rejit-profiler": [

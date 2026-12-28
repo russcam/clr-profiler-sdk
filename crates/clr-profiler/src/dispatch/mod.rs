@@ -30,6 +30,10 @@ const CLASS_E_CLASSNOTAVAILABLE: i32 = 0x80040111u32 as i32;
 const CLASS_E_NOAGGREGATION: i32 = 0x80040110u32 as i32;
 const IUNKNOWN: sys::GUID = parse_guid("00000000-0000-0000-C000-000000000046");
 const ICLASSFACTORY: sys::GUID = parse_guid("00000001-0000-0000-C000-000000000046");
+/// A callback arrived before a successful `Initialize`, so there is no profiler or runtime.
+const NOT_INITIALIZED: Error = Error::InvalidState("the profiler is not initialized");
+/// The CLR called `Initialize` on an object that already holds a runtime or a profiler.
+const ALREADY_INITIALIZED: Error = Error::InvalidState("the profiler is already initialized");
 
 pub const fn parse_guid(text: &str) -> sys::GUID {
     let bytes = text.as_bytes();
@@ -114,18 +118,21 @@ impl<P: Profiler> Object<P> {
         }
     }
     fn user(&self) -> Result<&P> {
-        self.user.get().ok_or(Error::InvalidState)
+        self.user.get().ok_or(NOT_INITIALIZED)
+    }
+    fn runtime(&self) -> Result<&Runtime> {
+        self.runtime.get().ok_or(NOT_INITIALIZED)
     }
     unsafe fn initialize(&self, raw: <sys::IUnknown as AbiTransferable>::Abi) -> Result {
         // SAFETY: Initialize supplies a live borrowed IUnknown for this synchronous callback.
         let runtime = unsafe { Runtime::initialize(raw) }?;
-        self.runtime.set(runtime).map_err(|_| Error::InvalidState)?;
+        self.runtime.set(runtime).map_err(|_| ALREADY_INITIALIZED)?;
         let context = ProfilerContext {
-            runtime: self.runtime.get().ok_or(Error::InvalidState)?,
+            runtime: self.runtime()?,
             _scope: PhantomData,
         };
         let user = P::initialize(&context)?;
-        self.user.set(user).map_err(|_| Error::InvalidState)?;
+        self.user.set(user).map_err(|_| ALREADY_INITIALIZED)?;
         self.active.store(true, Ordering::Release);
         Ok(())
     }
@@ -143,7 +150,7 @@ impl<P: Profiler> Object<P> {
     fn allocated(&self, object: usize, class: usize) -> Result {
         let object = ObjectId::from_raw(object);
         let context = ObjectContext {
-            runtime: self.runtime.get().ok_or(Error::InvalidState)?,
+            runtime: self.runtime()?,
             object,
             _scope: PhantomData,
         };
@@ -158,7 +165,7 @@ impl<P: Profiler> Object<P> {
     fn exception(&self, object: usize) -> Result {
         let object = ObjectId::from_raw(object);
         let context = ObjectContext {
-            runtime: self.runtime.get().ok_or(Error::InvalidState)?,
+            runtime: self.runtime()?,
             object,
             _scope: PhantomData,
         };
@@ -168,7 +175,7 @@ impl<P: Profiler> Object<P> {
     fn jit_started(&self, function: usize, safe_to_block: bool) -> Result {
         let function = FunctionId::from_raw(function);
         let context = JitContext {
-            runtime: self.runtime.get().ok_or(Error::InvalidState)?,
+            runtime: self.runtime()?,
             function,
             safe_to_block,
             _scope: PhantomData,
@@ -184,7 +191,7 @@ impl<P: Profiler> Object<P> {
     fn module_loaded(&self, module: usize, status: i32) -> Result {
         let module = ModuleId::from_raw(module);
         let context = ModuleContext {
-            runtime: self.runtime.get().ok_or(Error::InvalidState)?,
+            runtime: self.runtime()?,
             module,
             loaded: status >= 0,
             _scope: PhantomData,
@@ -204,7 +211,9 @@ impl<P: Profiler> Object<P> {
         reason: sys::COR_PRF_GC_REASON,
     ) -> Result {
         if count < 0 || (count > 0 && pointer.is_null()) {
-            return Err(Error::InvalidInput("GC generation array"));
+            return Err(Error::InvalidNativeData(
+                "GC generation array is null or its count is negative",
+            ));
         }
         let generations = if count == 0 {
             &[]
@@ -228,7 +237,7 @@ impl<P: Profiler> Object<P> {
         let control =
             ManuallyDrop::new(unsafe { sys::ICorProfilerFunctionControl::from_abi(control) });
         let context = RejitContext {
-            runtime: self.runtime.get().ok_or(Error::InvalidState)?,
+            runtime: self.runtime()?,
             module: ModuleId::from_raw(module),
             token: Token::from_raw(token),
             control: &control,

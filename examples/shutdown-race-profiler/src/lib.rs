@@ -34,9 +34,11 @@ impl Profiler for ShutdownRace {
         STATE.store(1, Ordering::Release);
         wait_for(2)?;
         // The gate must already be closed although this callback started earlier.
-        if !matches!(ctx.method(), Err(Error::InvalidState)) {
+        if !matches!(ctx.method(), Err(Error::Shutdown)) {
             STATE.store(4, Ordering::Release);
-            return Err(Error::InvalidState);
+            return Err(Error::InvalidState(
+                "a runtime query was admitted after shutdown began",
+            ));
         }
         println!("SHUTDOWN_QUERY_REJECTED");
         STATE.store(3, Ordering::Release);
@@ -57,7 +59,9 @@ fn wait_for(expected: u32) -> Result {
     let deadline = Instant::now() + Duration::from_secs(10);
     while STATE.load(Ordering::Acquire) != expected {
         if Instant::now() >= deadline {
-            return Err(Error::InvalidState);
+            return Err(Error::InvalidState(
+                "timed out waiting for the other callback",
+            ));
         }
         std::thread::yield_now();
     }

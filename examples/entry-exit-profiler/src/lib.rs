@@ -58,7 +58,7 @@ impl Profiler for EntryExitProfiler {
             );
             self.probe_assembly
                 .set(assembly)
-                .map_err(|_| Error::InvalidState)?;
+                .map_err(|_| Error::InvalidState("the probe assembly was already recorded"))?;
         }
         Ok(())
     }
@@ -112,7 +112,7 @@ impl Profiler for EntryExitProfiler {
             // release their gate. The emitted body is decoded entirely in Rust.
             for (title, bytes) in [("Before", original.as_slice()), ("After", body.as_slice())] {
                 let parsed = Method::new(bytes)?;
-                println!("{}", metadata.get_il_codes(title, &parsed, &method)?);
+                println!("{}", metadata.il_listing(title, &parsed, &method)?);
             }
             // Structured rows let the integration harness independently compare
             // original offsets/opcodes/bytes against managed reflection.
@@ -164,7 +164,9 @@ fn rewrite(original: &[u8], enter: Token, exit: Token) -> Result<Option<(Vec<u8>
     }
     let mut returns = 0;
     for label in labels {
-        let instruction = editor.instruction(label).ok_or(Error::InvalidState)?;
+        let instruction = editor
+            .instruction(label)
+            .ok_or(Error::InvalidInput("label has no instruction"))?;
         if instruction.opcode == TAILCALL || instruction.opcode == JMP {
             return Err(Error::Unsupported("tail calls and jmp in this example"));
         }

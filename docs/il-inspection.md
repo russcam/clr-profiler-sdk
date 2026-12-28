@@ -1,6 +1,6 @@
 # Inspecting IL
 
-Use `ModuleMetadata::get_il_codes` for a readable listing, or `JitContext::il_instructions` for owned instruction records with offsets.
+Use `ModuleMetadata::il_listing` for a readable listing, or `JitContext::il_instructions` for owned instruction records with offsets.
 Both are available with the default `il` feature, and neither installs or changes IL.
 
 ## Running the IL examples
@@ -30,7 +30,7 @@ In a JIT callback that permits blocking:
 let caller = ctx.method()?;
 let metadata = ctx.metadata()?;
 let body = clr_profiler::il::Method::new(&ctx.il_body()?)?;
-println!("{}", metadata.get_il_codes("Before", &body, &caller)?);
+println!("{}", metadata.il_listing("Before", &body, &caller)?);
 ```
 
 For a rewritten body, parse the bytes emitted by `MethodEditor` and pass that `Method` with the same caller and metadata scope.

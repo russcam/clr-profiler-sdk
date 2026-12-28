@@ -11,7 +11,7 @@ mod assemblies;
 mod assembly_loader;
 mod gate;
 #[cfg(feature = "il")]
-mod il_codes;
+mod il_listing;
 mod modules;
 pub use assemblies::{AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, AssemblyVersion};
 #[cfg(feature = "il")]
@@ -22,6 +22,9 @@ pub use modules::{MetadataScopeInfo, ModuleInfo, TypeInfo};
 const TYPE_DEF: u8 = 0x02;
 /// Metadata table identifier of MethodDef tokens.
 const METHOD_DEF: u8 = 0x06;
+
+/// A module whose load failed has no metadata to read or change.
+const MODULE_NOT_LOADED: Error = Error::InvalidState("the module failed to load");
 
 /// Immutable runtime identity copied during initialization.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -78,7 +81,9 @@ pub(crate) unsafe fn query<I: Interface>(unknown: &sys::IUnknown) -> Result<I> {
     let mut output: *mut c_void = ptr::null_mut();
     // SAFETY: caller guarantees a live interface; output storage and IID are valid.
     check(unsafe { unknown.QueryInterface(&I::IID, &mut output) })?;
-    let pointer = std::ptr::NonNull::new(output).ok_or(Error::InvalidState)?;
+    let pointer = std::ptr::NonNull::new(output).ok_or(Error::InvalidNativeData(
+        "QueryInterface succeeded without an interface",
+    ))?;
     // SAFETY: successful QI supplies one owned reference with I's vtable and layout.
     Ok(unsafe { std::mem::transmute_copy(&pointer) })
 }
@@ -140,7 +145,9 @@ impl Runtime {
             )
         })?;
         if length as usize > name.len() {
-            return Err(Error::InvalidInput("runtime version exceeds buffer"));
+            return Err(Error::InvalidNativeData(
+                "runtime version string is longer than its buffer",
+            ));
         }
         let text = String::from_utf16_lossy(
             &name[..name.iter().position(|&c| c == 0).unwrap_or(name.len())],
@@ -337,7 +344,7 @@ impl JitContext<'_> {
     pub fn method(&self) -> Result<MethodInfo> {
         let _operation = self.runtime.operations.enter()?;
         if !self.safe_to_block {
-            return Err(Error::InvalidState);
+            return Err(Error::InvalidState("this JIT callback must not block"));
         }
         let (mut class, mut module, mut token) = (0, 0, 0);
         // SAFETY: function is supplied by the active JIT callback, not a retained arbitrary ID.
@@ -398,7 +405,9 @@ pub(crate) unsafe fn metadata(
             &mut unknown,
         )
     })?;
-    let unknown = std::ptr::NonNull::new(unknown).ok_or(Error::InvalidState)?;
+    let unknown = std::ptr::NonNull::new(unknown).ok_or(Error::InvalidNativeData(
+        "GetModuleMetaData succeeded without an interface",
+    ))?;
     // SAFETY: the returned reference has the requested metadata IID and is owned by the caller.
     Ok(unsafe { std::mem::transmute_copy(&unknown) })
 }
@@ -452,7 +461,7 @@ pub(crate) unsafe fn method_info(
         })?;
     }
     if sig_len > 0 && signature.is_null() {
-        return Err(Error::InvalidState);
+        return Err(Error::InvalidNativeData("method signature pointer is null"));
     }
     let signature = if sig_len == 0 {
         Vec::new()
@@ -507,7 +516,9 @@ unsafe fn get_il(info: &sys::ICorProfilerInfo, module: ModuleId, token: Token) -
         info.GetILFunctionBody(module.as_raw(), token.as_raw(), &mut body, &mut length)
     })?;
     if body.is_null() || length == 0 {
-        return Err(Error::InvalidState);
+        return Err(Error::InvalidNativeData(
+            "IL body pointer is null or its length is zero",
+        ));
     }
     // SAFETY: CLR owns this length-byte body; the copy completes within the callback.
     Ok(unsafe { std::slice::from_raw_parts(body, length as usize) }.to_vec())
@@ -739,7 +750,9 @@ pub(crate) unsafe fn set_initial_il(
     let mut allocator: *mut sys::IMethodMalloc = ptr::null_mut();
     // SAFETY: the caller protects module lifetime; allocator is writable output storage.
     check(unsafe { info.GetILFunctionBodyAllocator(module.as_raw(), &mut allocator) })?;
-    let allocator = std::ptr::NonNull::new(allocator).ok_or(Error::InvalidState)?;
+    let allocator = std::ptr::NonNull::new(allocator).ok_or(Error::InvalidNativeData(
+        "GetILFunctionBodyAllocator succeeded without an allocator",
+    ))?;
     // SAFETY: the successful query transferred one non-null IMethodMalloc reference to this wrapper.
     let allocator: sys::IMethodMalloc = unsafe { std::mem::transmute_copy(&allocator) };
     // SAFETY: the allocator is owned and live; length is the checked native allocation size.
@@ -772,7 +785,7 @@ impl ModuleContext<'_> {
     /// Borrow metadata for this module; failed loads and shutdown return an error.
     pub fn metadata(&self) -> Result<ModuleMetadata<'_>> {
         if !self.loaded {
-            return Err(Error::InvalidState);
+            return Err(MODULE_NOT_LOADED);
         }
         // SAFETY: a successful ModuleLoadFinished callback protects this module until it returns.
         unsafe { ModuleMetadata::new(self.runtime, self.module) }
@@ -782,7 +795,7 @@ impl ModuleContext<'_> {
     pub fn method(&self, token: Token) -> Result<MethodInfo> {
         let _operation = self.runtime.operations.enter()?;
         if !self.loaded {
-            return Err(Error::InvalidState);
+            return Err(MODULE_NOT_LOADED);
         }
         // SAFETY: the module-load callback protects the module; method_info validates the token.
         unsafe { method_info(&self.runtime.info, self.module, token) }
@@ -847,32 +860,76 @@ impl<'a> ModuleMetadata<'a> {
     }
     /// Find a top-level type definition by its metadata name in this module.
     ///
-    /// Interior NUL characters are rejected. A missing type returns the native failure
-    /// HRESULT; nested types require the advanced metadata API with an enclosing token.
-    pub fn find_type(&self, name: &str) -> Result<Token> {
+    /// Returns `None` when the module defines no top-level type with this name. Nested
+    /// types require the advanced metadata API with an enclosing token.
+    ///
+    /// # Errors
+    /// A name with an interior NUL character is rejected, and native failures other
+    /// than a missing record are returned.
+    ///
+    /// # Examples
+    /// ```no_run
+    /// # fn inspect(metadata: &clr_profiler::ModuleMetadata<'_>) -> clr_profiler::Result {
+    /// if let Some(program) = metadata.find_type("App.Program")? {
+    ///     println!("{} methods", metadata.methods(program)?.len());
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub fn find_type(&self, name: &str) -> Result<Option<Token>> {
         let _operation = self.runtime.operations.enter()?;
         let name = native_name(name)?;
         let mut token = 0;
         // SAFETY: null-terminated UTF16 and initialized output; metadata remains live.
-        check(unsafe { self.import.FindTypeDefByName(name.as_ptr(), 0, &mut token) })?;
-        Ok(Token::from_raw(token))
+        let status = unsafe { self.import.FindTypeDefByName(name.as_ptr(), 0, &mut token) };
+        found(
+            status,
+            token,
+            TYPE_DEF,
+            "FindTypeDefByName returned a token that is not a TypeDef",
+        )
     }
     /// Find a method by declaring type name and method name, without signature matching.
     ///
-    /// For overloaded names, use [`Self::methods`] and examine each signature instead.
-    /// Invalid names or native lookup failures are returned as errors.
-    pub fn find_method(&self, type_name: &str, name: &str) -> Result<MethodInfo> {
+    /// Returns `None` when the module defines no such top-level type, or the type has no
+    /// method with this name. For overloaded names, use [`Self::methods`] and examine
+    /// each signature instead.
+    ///
+    /// # Errors
+    /// A name with an interior NUL character is rejected, and native failures other
+    /// than a missing record are returned.
+    ///
+    /// # Examples
+    /// ```no_run
+    /// # fn inspect(metadata: &clr_profiler::ModuleMetadata<'_>) -> clr_profiler::Result {
+    /// match metadata.find_method("App.Program", "Main")? {
+    ///     Some(main) => println!("Main is {}", main.token),
+    ///     None => println!("this module has no App.Program.Main"),
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub fn find_method(&self, type_name: &str, name: &str) -> Result<Option<MethodInfo>> {
         let _operation = self.runtime.operations.enter()?;
-        let class = self.find_type(type_name)?;
+        let Some(class) = self.find_type(type_name)? else {
+            return Ok(None);
+        };
         let name = native_name(name)?;
         let mut token = 0;
         // SAFETY: class is from this scope; name is terminated UTF16 and token is writable output storage.
-        check(unsafe {
+        let status = unsafe {
             self.import
                 .FindMethod(class.as_raw(), name.as_ptr(), ptr::null(), 0, &mut token)
-        })?;
+        };
+        let Some(token) = found(
+            status,
+            token,
+            METHOD_DEF,
+            "FindMethod returned a token that is not a MethodDef",
+        )?
+        else {
+            return Ok(None);
+        };
         // SAFETY: the enclosing callback protects this module and FindMethod returned its method token.
-        unsafe { method_info(&self.runtime.info, self.module, Token::from_raw(token)) }
+        unsafe { method_info(&self.runtime.info, self.module, token) }.map(Some)
     }
     /// Enumerate definitions of a type; the native enumeration is always closed.
     pub fn methods(&self, type_token: Token) -> Result<Vec<MethodInfo>> {
@@ -916,7 +973,9 @@ impl<'a> ModuleMetadata<'a> {
                 )
             })?;
             if count as usize > batch.len() {
-                return Err(Error::InvalidState);
+                return Err(Error::InvalidNativeData(
+                    "EnumMethods returned more tokens than requested",
+                ));
             }
             for &token in &batch[..count as usize] {
                 // SAFETY: the enumeration returned a method token in this callback-protected metadata scope.
@@ -941,7 +1000,9 @@ impl<'a> ModuleMetadata<'a> {
                 &mut raw,
             )
         })?;
-        let raw = std::ptr::NonNull::new(raw).ok_or(Error::InvalidState)?;
+        let raw = std::ptr::NonNull::new(raw).ok_or(Error::InvalidNativeData(
+            "GetModuleMetaData succeeded without an interface",
+        ))?;
         // SAFETY: successful native query transferred one reference with the requested IID.
         Ok(unsafe { std::mem::transmute_copy(&raw) })
     }
@@ -1043,6 +1104,27 @@ fn native_name(value: &str) -> Result<Vec<u16>> {
     Ok(value.encode_utf16().chain(Some(0)).collect())
 }
 
+/// Interpret the result of a metadata lookup by name.
+///
+/// A missing record is `None` rather than an error. Any other failure is returned, and
+/// a success must supply a non-nil token of the expected `table`.
+fn found(
+    status: sys::HRESULT,
+    token: u32,
+    table: u8,
+    wrong_table: &'static str,
+) -> Result<Option<Token>> {
+    if status == sys::CLDB_E_RECORD_NOTFOUND {
+        return Ok(None);
+    }
+    check(status)?;
+    let token = Token::from_raw(token);
+    if token.table() != table || token.is_nil() {
+        return Err(Error::InvalidNativeData(wrong_table));
+    }
+    Ok(Some(token))
+}
+
 /// The scope in which CLR accepts a replacement ReJIT body.
 pub struct RejitContext<'a> {
     pub(crate) runtime: &'a Runtime,
@@ -1061,7 +1143,7 @@ impl fmt::Debug for RejitContext<'_> {
 }
 impl RejitContext<'_> {
     /// Copy metadata for the method protected by this callback.
-    /// Returns native lookup errors or [`Error::InvalidState`] after shutdown begins.
+    /// Returns native lookup errors or [`Error::Shutdown`] after shutdown begins.
     pub fn method(&self) -> Result<MethodInfo> {
         let _operation = self.runtime.operations.enter()?;
         // SAFETY: GetReJITParameters protects this module and method for the callback duration.
@@ -1094,5 +1176,41 @@ impl RejitContext<'_> {
         body.push(0x2a);
         // SAFETY: the checked signature matches ldc.i4/ret, with a tiny header and sufficient stack.
         unsafe { self.set_il(&body) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lookup_reports_only_a_missing_record_as_none() {
+        const WRONG: &str = "not a TypeDef";
+        assert_eq!(
+            found(sys::CLDB_E_RECORD_NOTFOUND, 0, TYPE_DEF, WRONG),
+            Ok(None)
+        );
+        // Any other failure stays an error, so a broken scope is not mistaken for a miss.
+        assert_eq!(
+            found(sys::E_FAIL, 0, TYPE_DEF, WRONG),
+            Err(Error::native(sys::E_FAIL))
+        );
+        assert_eq!(
+            found(0, 0x0200_0002, TYPE_DEF, WRONG),
+            Ok(Some(Token::from_raw(0x0200_0002)))
+        );
+        // A success must name a record of the table that was searched.
+        assert_eq!(
+            found(0, 0x0200_0000, TYPE_DEF, WRONG),
+            Err(Error::InvalidNativeData(WRONG))
+        );
+        assert_eq!(
+            found(0, 0x0600_0001, TYPE_DEF, WRONG),
+            Err(Error::InvalidNativeData(WRONG))
+        );
+        assert_eq!(
+            found(0, 0x0600_0001, METHOD_DEF, WRONG),
+            Ok(Some(Token::from_raw(0x0600_0001)))
+        );
     }
 }

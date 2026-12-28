@@ -25,16 +25,31 @@ impl Profiler for Coverage {
             return Ok(());
         }
         let metadata = ctx.metadata()?;
-        let probe = metadata.find_method("RuntimeFixture.Program", "Hit")?;
+        let probe = metadata
+            .find_method("RuntimeFixture.Program", "Hit")?
+            .ok_or(Error::InvalidInput("the fixture has no Hit probe"))?;
         if probe.signature != [0, 0, 1] {
             return Err(Error::InvalidInput("probe must be static void()"));
         }
         Signature::parse(&method.signature)?;
-        let class = metadata.find_type("RuntimeFixture.Program")?;
+        let class = metadata
+            .find_type("RuntimeFixture.Program")?
+            .ok_or(Error::InvalidInput("the fixture has no Program type"))?;
         let methods = metadata.methods(class)?;
         if !methods.iter().any(|m| m.token == probe.token) {
-            return Err(Error::InvalidState);
+            return Err(Error::InvalidInput("the probe is not a method of Program"));
         }
+        // A name the module does not define is an ordinary outcome, not an error.
+        println!(
+            "SDK_COVERAGE_LOOKUPS missing_type={:?} missing_method={:?} method_of_missing_type={:?}",
+            metadata.find_type("RuntimeFixture.Missing")?,
+            metadata
+                .find_method("RuntimeFixture.Program", "Missing")?
+                .map(|m| m.token),
+            metadata
+                .find_method("RuntimeFixture.Missing", "Hit")?
+                .map(|m| m.token),
+        );
         // SAFETY: the parent and signature were resolved in the current live module.
         let reference = unsafe { metadata.define_member_ref(class, "Hit", &probe.signature) }?;
         let string = metadata.define_user_string("clr-profiler-sdk coverage")?;

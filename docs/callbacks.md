@@ -30,7 +30,7 @@ A copied numeric ID is not a root, lifetime lease or stable address.
 Object IDs can move at GC; module, function and class IDs can be invalidated by unloading.
 Metadata results copy native buffers before releasing the import interface.
 
-When shutdown begins, new runtime/metadata operations return `Error::InvalidState`.
+When shutdown begins, new runtime/metadata operations return `Error::Shutdown`.
 Shutdown drains SDK operations already in progress before calling user shutdown.
 It does not wait for whole user callbacks; those can still finish concurrently.
 Raw interface access and unsafe worker requests bypass this operation gate and retain their explicit caller-owned lifetime obligations.

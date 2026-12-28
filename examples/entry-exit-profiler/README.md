@@ -118,15 +118,15 @@ run `dotnet build-server shutdown` in the account that started those builds;
 MSBuild/compiler servers can otherwise retain the DLL. Then rerun the script.
 
 Set `CLR_ENTRY_EXIT_DUMP_IL=1` to print metadata-aware disassemblies using
-`ModuleMetadata::get_il_codes`:
+`ModuleMetadata::il_listing`:
 
 ```rust,ignore
 let caller = ctx.method()?;
 let metadata = ctx.metadata()?;
 let original = clr_profiler::il::Method::new(&ctx.il_body()?)?;
-println!("{}", metadata.get_il_codes("Before", &original, &caller)?);
+println!("{}", metadata.il_listing("Before", &original, &caller)?);
 // Parse the emitted replacement bytes and pass them with the same caller/scope
-// to get_il_codes("After", &rewritten, &caller) before installing the body.
+// to il_listing("After", &rewritten, &caller) before installing the body.
 ```
 
 The listing includes readable `Hooks::Enter`/`Hooks::Exit` calls, metadata names,

@@ -12,6 +12,17 @@ const ASSEMBLY: u8 = 0x20;
 /// Metadata table identifier of AssemblyRef tokens.
 const ASSEMBLY_REF: u8 = 0x23;
 
+/// A successful manifest lookup must supply an Assembly token.
+const NOT_AN_ASSEMBLY: &str = "GetAssemblyFromScope returned a token that is not an Assembly";
+/// The reported name or culture length kept growing across the bounded retries.
+const PROPERTIES_CHANGED: Error =
+    Error::InvalidNativeData("assembly properties changed size between reads");
+/// The CLR reported truncation although every length it returned fits.
+const PROPERTIES_TRUNCATED: Error = Error::InvalidNativeData("assembly properties were truncated");
+/// A nonempty blob needs a readable pointer and a length that fits a slice.
+const BLOB_OUT_OF_RANGE: Error =
+    Error::InvalidNativeData("metadata blob pointer is null or its length is out of range");
+
 /// Four assembly identity version components, independent of the runtime version.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AssemblyVersion {
@@ -301,14 +312,20 @@ impl ModuleMetadata<'_> {
                     &mut count,
                 )
             })?;
-            let batch = tokens.get(..count as usize).ok_or(Error::InvalidState)?;
+            let batch = tokens
+                .get(..count as usize)
+                .ok_or(Error::InvalidNativeData(
+                    "EnumAssemblyRefs returned more tokens than requested",
+                ))?;
             if batch.is_empty() {
                 break;
             }
             for &token in batch {
                 let token = Token::from_raw(token);
                 if token.table() != ASSEMBLY_REF || token.is_nil() {
-                    return Err(Error::InvalidState);
+                    return Err(Error::InvalidNativeData(
+                        "EnumAssemblyRefs returned a token that is not an AssemblyRef",
+                    ));
                 }
                 // SAFETY: token was enumerated from this live scope. Native methods
                 // honor buffer capacities; borrowed blobs are copied under the gate.
@@ -345,15 +362,7 @@ impl ModuleMetadata<'_> {
 }
 
 fn manifest_token(status: i32, token: u32) -> Result<Option<Token>> {
-    if status == sys::CLDB_E_RECORD_NOTFOUND {
-        return Ok(None);
-    }
-    check(status)?;
-    let token = Token::from_raw(token);
-    if token.table() != ASSEMBLY || token.is_nil() {
-        return Err(Error::InvalidState);
-    }
-    Ok(Some(token))
+    super::found(status, token, ASSEMBLY, NOT_AN_ASSEMBLY)
 }
 
 fn reference_key(flags: sys::CorAssemblyFlags, bytes: Vec<u8>) -> AssemblyReferenceKey {
@@ -430,7 +439,7 @@ unsafe fn read_properties(mut query: impl FnMut(&mut PropertyQuery) -> i32) -> R
         let culture_len = buffers.metadata.cbLocale as usize;
         if name_len > buffers.name.len() || culture_len > buffers.culture.len() {
             if attempt == 2 {
-                return Err(Error::InvalidState);
+                return Err(PROPERTIES_CHANGED);
             }
             resize(&mut buffers.name, name_len)?;
             resize(&mut buffers.culture, culture_len)?;
@@ -439,7 +448,7 @@ unsafe fn read_properties(mut query: impl FnMut(&mut PropertyQuery) -> i32) -> R
         // CLDB_S_TRUNCATION can describe a different field; never accept it as
         // a complete result merely because both returned string lengths fit.
         if status == 0x0013_1106 {
-            return Err(Error::InvalidState);
+            return Err(PROPERTIES_TRUNCATED);
         }
         let culture = super::utf16(&buffers.culture[..culture_len]);
         return Ok(Properties {
@@ -459,7 +468,7 @@ unsafe fn read_properties(mut query: impl FnMut(&mut PropertyQuery) -> i32) -> R
             flags: sys::CorAssemblyFlags::from_bits_retain(buffers.flags),
         });
     }
-    Err(Error::InvalidState)
+    Err(PROPERTIES_CHANGED)
 }
 
 fn resize(buffer: &mut Vec<u16>, length: usize) -> Result {
@@ -480,7 +489,7 @@ unsafe fn copy_blob(pointer: *mut c_void, length: u32) -> Result<Vec<u8>> {
         return Ok(Vec::new());
     }
     if pointer.is_null() || length as usize > isize::MAX as usize {
-        return Err(Error::InvalidState);
+        return Err(BLOB_OUT_OF_RANGE);
     }
     let mut bytes = Vec::new();
     bytes
@@ -567,7 +576,7 @@ mod tests {
                 0x0013_1106
             })
         };
-        assert!(matches!(result, Err(Error::InvalidState)));
+        assert!(matches!(result, Err(PROPERTIES_CHANGED)));
         assert_eq!(calls, 3);
     }
 
@@ -581,10 +590,10 @@ mod tests {
         ));
         // SAFETY: no outputs or borrowed pointers are supplied.
         let truncated = unsafe { read_properties(|_| 0x0013_1106) };
-        assert!(matches!(truncated, Err(Error::InvalidState)));
+        assert!(matches!(truncated, Err(PROPERTIES_TRUNCATED)));
         // SAFETY: null/nonzero is explicitly rejected before dereference.
         let invalid = unsafe { copy_blob(ptr::null_mut(), 1) };
-        assert_eq!(invalid, Err(Error::InvalidState));
+        assert_eq!(invalid, Err(BLOB_OUT_OF_RANGE));
     }
 
     #[test]
@@ -603,9 +612,18 @@ mod tests {
             manifest_token(sys::E_FAIL, 0),
             Err(Error::native(sys::E_FAIL))
         );
-        assert_eq!(manifest_token(0, 0), Err(Error::InvalidState));
-        assert_eq!(manifest_token(0, 0x2000_0000), Err(Error::InvalidState));
-        assert_eq!(manifest_token(0, 0x2300_0001), Err(Error::InvalidState));
+        assert_eq!(
+            manifest_token(0, 0),
+            Err(Error::InvalidNativeData(NOT_AN_ASSEMBLY))
+        );
+        assert_eq!(
+            manifest_token(0, 0x2000_0000),
+            Err(Error::InvalidNativeData(NOT_AN_ASSEMBLY))
+        );
+        assert_eq!(
+            manifest_token(0, 0x2300_0001),
+            Err(Error::InvalidNativeData(NOT_AN_ASSEMBLY))
+        );
         assert_eq!(
             manifest_token(0, 0x2000_0001),
             Ok(Some(Token::from_raw(0x2000_0001)))

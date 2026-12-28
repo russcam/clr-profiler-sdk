@@ -98,7 +98,8 @@ Contexts borrow runtime state for the duration of one callback and cannot be sto
 | `ObjectContext` | `object_allocated`, `exception_thrown` | Object size and class, synchronous stack snapshots |
 | `RejitContext` | `get_rejit_parameters` | Method identity and replacement IL |
 
-`ModuleMetadata`, obtained from a JIT or module context, reads and emits metadata: type and method lookup, module, scope and type snapshots, assembly manifests and references, user strings, type and member references, local signatures and readable IL listings with `ModuleMetadata::get_il_codes`.
+`ModuleMetadata`, obtained from a JIT or module context, reads and emits metadata: type and method lookup, module, scope and type snapshots, assembly manifests and references, user strings, type and member references, local signatures and readable IL listings with `ModuleMetadata::il_listing`.
+A lookup by name, such as `find_type`, `find_method` or `assembly`, returns `Ok(None)` when the module has no such record, so only a real failure is an error.
 Snapshots such as `MethodInfo`, `ModuleInfo` and `AssemblyMetadata` own their data.
 Runtime identifiers (`ModuleId`, `FunctionId`, `ClassId`, `ObjectId`, `AssemblyId` and `RejitId`) and metadata `Token`s are distinct types, so one kind cannot be passed where another is expected.
 They are observations rather than leases: holding one does not keep a module, type or object alive.
@@ -124,7 +125,8 @@ With the `il` feature, `il::Error` converts into `Error::InvalidIl`, so `?` prop
 The snapshot types implement `Default`, so a test in your own crate can build one and set the fields it needs, and the events, snapshots and errors implement `PartialEq`, `Eq` and `Hash`.
 A panic in a callback is caught at the native boundary and disables further user callbacks, so the host process keeps running.
 When the runtime shuts down, the SDK stops admitting new runtime operations and waits for in-flight ones before calling `Profiler::shutdown`.
-Later queries return `Error::InvalidState`.
+Later queries return `Error::Shutdown`, which is the signal to stop work rather than a fault to report.
+`Error::InvalidState` names an operation the current callback does not allow, such as reading metadata for a module that failed to load, and `Error::InvalidNativeData` reports a success from the runtime whose data breaks the native contract.
 
 ## Unsafe operations
 

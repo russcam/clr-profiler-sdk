@@ -18,8 +18,13 @@ use std::fmt;
 ///         _ => "another SDK error",
 ///     }
 /// }
-/// assert_eq!(describe(Error::InvalidState), "another SDK error");
+/// assert_eq!(describe(Error::Shutdown), "another SDK error");
 /// ```
+///
+/// Three variants say why an operation could not run rather than what the CLR returned:
+/// [`Error::Shutdown`] once shutdown has begun, [`Error::InvalidState`] when the current
+/// callback does not allow the operation, and [`Error::InvalidNativeData`] when the CLR
+/// reported success with data that breaks its own contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Error {
@@ -35,8 +40,25 @@ pub enum Error {
     Unsupported(&'static str),
     /// An input fails the SDK checks described by this message.
     InvalidInput(&'static str),
-    /// The operation is unavailable in this callback or lifecycle state, or native output is inconsistent.
-    InvalidState,
+    /// Shutdown has begun, so the runtime and its metadata can no longer be used.
+    ///
+    /// Every runtime and metadata operation returns this once the CLR starts shutting the
+    /// profiler down, including operations in callbacks that were already running and on
+    /// worker threads. It is the signal to stop work, not a fault to report.
+    Shutdown,
+    /// The operation is not valid in the current callback or lifecycle state, for the
+    /// reason given by this message.
+    ///
+    /// Examples are reading metadata in a JIT callback that must not block, or for a
+    /// module that failed to load. A profiler can also return it for its own state checks.
+    InvalidState(&'static str),
+    /// The CLR reported success, but the data it supplied breaks the native contract
+    /// described by this message.
+    ///
+    /// Examples are a null pointer with a nonzero length, a count larger than the buffer
+    /// that was offered, or a token from the wrong metadata table. The SDK refuses to use
+    /// such data instead of guessing.
+    InvalidNativeData(&'static str),
 }
 /// The result of an SDK operation or user callback, defaulting to an empty success value.
 pub type Result<T = ()> = std::result::Result<T, Error>;
@@ -48,7 +70,9 @@ impl fmt::Display for Error {
             Self::HResult(hr) => write!(f, "CLR error {hr}"),
             Self::Unsupported(capability) => write!(f, "unsupported CLR capability: {capability}"),
             Self::InvalidInput(reason) => write!(f, "invalid input: {reason}"),
-            Self::InvalidState => f.write_str("operation is not valid in this runtime state"),
+            Self::Shutdown => f.write_str("the profiler is shutting down"),
+            Self::InvalidState(reason) => write!(f, "invalid state: {reason}"),
+            Self::InvalidNativeData(reason) => write!(f, "invalid native data: {reason}"),
         }
     }
 }
@@ -100,10 +124,28 @@ mod tests {
         );
         // A success code inside an error must still fail the callback.
         assert_eq!(Error::HResult(HResult::S_FALSE).hresult(), sys::E_FAIL);
-        assert_eq!(Error::InvalidState.hresult(), sys::E_FAIL);
+        assert_eq!(Error::Shutdown.hresult(), sys::E_FAIL);
+        assert_eq!(Error::InvalidState("reason").hresult(), sys::E_FAIL);
+        assert_eq!(Error::InvalidNativeData("reason").hresult(), sys::E_FAIL);
         assert_eq!(
             Error::native(sys::E_OUTOFMEMORY).to_string(),
             "CLR error 0x8007000e"
+        );
+    }
+    #[test]
+    fn state_errors_say_which_state_was_wrong() {
+        assert_eq!(Error::Shutdown.to_string(), "the profiler is shutting down");
+        assert_eq!(
+            Error::InvalidState("the module failed to load").to_string(),
+            "invalid state: the module failed to load"
+        );
+        assert_eq!(
+            Error::InvalidNativeData("metadata blob pointer is null").to_string(),
+            "invalid native data: metadata blob pointer is null"
+        );
+        assert_ne!(
+            Error::Shutdown,
+            Error::InvalidState("the profiler is shutting down")
         );
     }
     #[test]

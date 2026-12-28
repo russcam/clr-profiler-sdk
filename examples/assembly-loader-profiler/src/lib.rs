@@ -58,10 +58,13 @@ impl Profiler for LoaderProfiler {
             "System.Private.CoreLib" => {
                 self.core_library
                     .set(assembly)
-                    .map_err(|_| Error::InvalidState)?;
+                    .map_err(|_| Error::InvalidState("the core library was already recorded"))?;
             }
             FIXTURE => {
-                let core = self.core_library.get().ok_or(Error::InvalidState)?;
+                let core = self
+                    .core_library
+                    .get()
+                    .ok_or(Error::InvalidState("the core library has not loaded yet"))?;
                 let config = &self.config;
                 // SAFETY: this is the fixture's successful ModuleLoadFinished,
                 // before publishing types. Identity is copied from the actual
@@ -78,11 +81,15 @@ impl Profiler for LoaderProfiler {
                     )
                 }?;
                 println!("SDK_LOADER_DEFINED token={}", loader.method_token());
-                self.loader.set(loader).map_err(|_| Error::InvalidState)?;
+                self.loader
+                    .set(loader)
+                    .map_err(|_| Error::InvalidState("the loader was already defined"))?;
             }
             HELPER => {
                 println!("SDK_HELPER_MODULE name={}", assembly.name);
-                self.helper.set(assembly).map_err(|_| Error::InvalidState)?;
+                self.helper
+                    .set(assembly)
+                    .map_err(|_| Error::InvalidState("the helper assembly was already recorded"))?;
             }
             _ => {}
         }
@@ -110,7 +117,7 @@ impl Profiler for LoaderProfiler {
         if method.type_name == LOADER {
             if dump {
                 let body = Method::new(&ctx.il_body()?)?;
-                println!("{}", metadata.get_il_codes("Loader", &body, &method)?);
+                println!("{}", metadata.il_listing("Loader", &body, &method)?);
             }
             return Ok(());
         }
@@ -125,7 +132,7 @@ impl Profiler for LoaderProfiler {
         if method.name == "Main" || method.name == "TriggerLoad" {
             if dump {
                 let body = Method::new(&ctx.il_body()?)?;
-                println!("{}", metadata.get_il_codes("Before", &body, &method)?);
+                println!("{}", metadata.il_listing("Before", &body, &method)?);
             }
             // SAFETY: the fixture is noncollectible; Main executes before worker
             // creation and all helper-dependent methods. TriggerLoad is a no-op
@@ -139,7 +146,7 @@ impl Profiler for LoaderProfiler {
             );
             if dump {
                 let body = Method::new(&ctx.il_body()?)?;
-                println!("{}", metadata.get_il_codes("After", &body, &method)?);
+                println!("{}", metadata.il_listing("After", &body, &method)?);
             }
         } else if method.name == "Target" {
             let Some(helper) = self.helper.get() else {
@@ -164,7 +171,9 @@ impl Profiler for LoaderProfiler {
             let original = ctx.il_body()?;
             let mut editor = MethodEditor::parse(&original)?;
             let labels: Vec<_> = editor.labels().collect();
-            let first = *labels.first().ok_or(Error::InvalidState)?;
+            let first = *labels
+                .first()
+                .ok_or(Error::InvalidInput("method body has no instructions"))?;
             if editor.instruction(first).is_some_and(|i| {
                 i.opcode == CALL && matches!(i.operand, Operand::InlineMethod(t) if t == enter)
             }) {
@@ -184,7 +193,7 @@ impl Profiler for LoaderProfiler {
                     ("After", rewritten.as_slice()),
                 ] {
                     let body = Method::new(bytes)?;
-                    println!("{}", metadata.get_il_codes(title, &body, &method)?);
+                    println!("{}", metadata.il_listing(title, &body, &method)?);
                 }
             }
             // SAFETY: the selected fixture's simple static int method has no tail
