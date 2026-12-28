@@ -23,6 +23,7 @@ const METHOD_DEF: u8 = 0x06;
 
 /// Immutable runtime identity copied during initialization.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct RuntimeInfo {
     /// Runtime version string copied from `GetRuntimeInformation`.
     pub version: String,
@@ -40,6 +41,7 @@ pub struct RuntimeInfo {
 
 /// Interface availability determined by QueryInterface, not version-string guesses.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct Capabilities {
     /// Highest successfully queried `ICorProfilerInfo` version known to this SDK (up to 15).
     pub profiler_info_version: u8,
@@ -293,6 +295,7 @@ impl ProfilerContext<'_> {
 
 /// Owned metadata snapshot. IDs are opaque and must not be treated as live handles.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct MethodInfo {
     /// Module containing this definition. The copied identifier does not prevent unloading.
     pub module_id: ModuleId,
@@ -599,6 +602,7 @@ pub struct ObjectContext<'a> {
 }
 #[derive(Debug, Clone)]
 /// Owned type metadata copied during an object callback. IDs are observations, not lifetime leases.
+#[non_exhaustive]
 pub struct ClassInfo {
     /// Module containing this definition. The copied identifier does not prevent unloading.
     pub module_id: ModuleId,
@@ -742,6 +746,7 @@ impl ObjectContext<'_> {
 }
 #[derive(Debug, Clone, Copy, Default)]
 /// One observed stack frame. Addresses and IDs must not be reused as persistent CLR handles.
+#[non_exhaustive]
 pub struct StackFrame {
     /// CLR function identifier; a null identifier denotes an unmanaged frame in a stack snapshot.
     pub function_id: FunctionId,
@@ -750,6 +755,7 @@ pub struct StackFrame {
 }
 #[derive(Debug, Clone, Copy)]
 /// Amount of a synchronous stack snapshot retained in the caller's buffer.
+#[non_exhaustive]
 pub struct StackSnapshotSummary {
     /// Number of initialized entries written at the beginning of the frame buffer.
     pub frames: usize,
