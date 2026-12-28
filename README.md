@@ -13,7 +13,7 @@ Callbacks receive scoped contexts for runtime, metadata and IL access, and every
 
 > [!IMPORTANT]
 > This project is experimental and pre-1.0: APIs can change between minor versions.
-> It is tested on Windows x64 and Linux x64 (glibc) with CoreCLR .NET 10 and 11.
+> It is tested on Windows and Linux (glibc), on x64 and ARM64, with CoreCLR .NET 10 and 11.
 > See [compatibility](docs/compatibility.md) for what is and is not supported.
 
 ## Features

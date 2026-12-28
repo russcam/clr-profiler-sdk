@@ -55,7 +55,7 @@ Help and version exit with code 0, usage errors with code 2, and workflow failur
 | `generate-opcodes <OPCODE_DEF> [--check]` | Regenerate IL opcode tables from a local `opcode.def` |
 | `audit-constants` | Compare named profiling constants with the pinned `corprof.idl` |
 | `check-headers` | Verify license headers and the per-crate license file copies |
-| `test-abi` | Compile and run native ABI probes against the official headers (Windows x64, MSVC) |
+| `test-abi` | Compile and run native ABI probes against the official headers (Windows x64 or ARM64, MSVC) |
 | `test-exports` | Verify named COM exports and `PRIVATE` import-library entries (Windows, MSVC) |
 | `test-clr` | Build and run the CLR integration suites |
 | `test-examples` | Run every `cargo run --example` launcher and its error handling |
@@ -129,7 +129,7 @@ The generator enforces that:
 These annotations describe native caller obligations; they are not validation performed by Rust.
 Stream interfaces that are not declared in the CLR headers use explicit parameter contracts in the generator.
 
-On Windows x64 with MSVC, `cargo xtask test-abi` checks the bindings and then compiles and runs the generated probes against the official headers, including vtable slots, inherited metadata vtables and 25 structure layouts compared with `tests/abi/windows-x64-layout.json`.
+On Windows x64 or ARM64 with MSVC, `cargo xtask test-abi` checks the bindings and then compiles and runs the generated probes against the official headers, including vtable slots, inherited metadata vtables and 25 structure layouts compared with `tests/abi/windows-x64-layout.json`.
 
 `cargo xtask audit-constants` compares every named constant in `ffi.rs` with the enumerations in `corprof.idl` (or `--idl <path>`), writes `artifacts/abi/constants.json` and fails on missing or differing values.
 

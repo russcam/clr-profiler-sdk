@@ -12,11 +12,11 @@ Discuss larger items in an issue before starting.
   Draining cannot cancel a native call that has already stalled.
 - A broader native lock-order review for new wrappers.
 - Validation on dedicated Linux hosts and containers in addition to CI runners.
-- Native ABI probes on Linux, not only Windows x64.
+- Native ABI probes on Linux, not only Windows.
 
 ## Platforms and runtimes
 
-- Windows and Linux ARM64, Windows x86, macOS and musl.
+- Windows x86, macOS and musl.
 - .NET Framework and older CoreCLR releases.
 - Single-file applications, ReJIT of generic instantiations, and IL rewriting in collectible assemblies.
 

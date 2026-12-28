@@ -7,7 +7,7 @@ A profiler implements the `Profiler` trait, overriding only the callbacks it nee
 Callbacks receive scoped contexts that expose the runtime, metadata and IL operations valid in that callback.
 
 This crate is part of [clr-profiler-sdk](https://github.com/russcam/clr-profiler-sdk).
-It is experimental and pre-1.0; it is tested on Windows x64 and Linux x64 with CoreCLR .NET 10 and 11.
+It is experimental and pre-1.0; it is tested on Windows and Linux, on x64 and ARM64, with CoreCLR .NET 10 and 11.
 
 ## Example
 

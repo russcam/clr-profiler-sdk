@@ -25,7 +25,7 @@ You need:
 
 Optional tools for specific checks:
 
-- Windows x64 with MSVC for the native ABI probes (`cargo xtask test-abi`) and export checks (`cargo xtask test-exports`).
+- Windows x64 or ARM64 with MSVC for the native ABI probes (`cargo xtask test-abi`) and export checks (`cargo xtask test-exports`).
 - A nightly toolchain with Miri, [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) and [cargo-audit](https://github.com/rustsec/rustsec/tree/main/cargo-audit) for `cargo xtask safety` and `cargo xtask fuzz`.
 
 All maintainer workflows are Rust programs run through `cargo xtask`; no Python, PowerShell or shell scripts are required.
@@ -64,7 +64,7 @@ cargo xtask test-clr --runtime 10
 cargo xtask test-examples --runtime 10
 ```
 
-Continuous integration runs the full matrix on Windows and Linux with .NET 10 and 11, so you do not need every platform locally.
+Continuous integration runs the full matrix on Windows and Linux, x64 and ARM64, with .NET 10 and 11, so you do not need every platform locally.
 
 ### Generated code
 

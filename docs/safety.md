@@ -32,7 +32,7 @@ Integer enums preserve unknown native values and flag combinations without inval
 The SDK does not expose safe raw-to-owned COM conversions, borrowed runtime-owned IL slices or unchecked paired ReJIT arrays.
 Tests check GUIDs, inheritance, slots, scalar/pointer argument classes, callback indirection and 25 structure layouts.
 Argument-class checks do not prove every pointee annotation.
-x86/ARM64 ABI behavior has not been established.
+x86 ABI behavior has not been established.
 
 ## Callback lifetime and concurrency
 

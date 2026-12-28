@@ -8,15 +8,18 @@ Compiling for a target is not evidence that a profiler works there.
 | Platform | Runtime | Status |
 | --- | --- | --- |
 | Windows x64 | CoreCLR .NET 10, .NET 11 | Tested in CI |
+| Windows ARM64 | CoreCLR .NET 10, .NET 11 | Tested in CI |
 | Linux x64 (glibc) | CoreCLR .NET 10, .NET 11 | Tested in CI |
-| Windows/Linux ARM64, Windows x86 | | Not yet tested |
+| Linux ARM64 (glibc) | CoreCLR .NET 10, .NET 11 | Tested in CI |
+| Windows x86 | | Not yet tested |
 | macOS (x64, ARM64), Linux musl | | Not yet tested |
 | Older CoreCLR releases | | Not tested; initialization requires `ICorProfilerInfo3` or later |
 | .NET Framework | | Not tested |
 | Native AOT, Mono | | Unsupported: these runtimes do not implement the CoreCLR profiling API |
 
 The CI integration tests run every example profiler, the failure-containment and shutdown suites, and stress runs with tiered compilation, ReadyToRun and 64 collectible load contexts, on each tested platform and runtime.
-Native ABI probes against the official headers run on Windows x64.
+Native ABI probes against the official headers run on Windows x64 and ARM64.
+The structure layouts were recorded on x64, and the ARM64 probes must measure the same ones.
 
 ## Capabilities
 
