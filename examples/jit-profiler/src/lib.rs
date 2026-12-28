@@ -2,7 +2,7 @@
 // Copyright Russ Cam and contributors.
 
 //! Count JIT notifications and resolve method metadata through callback-scoped contexts.
-use clr_profiler::prelude::*;
+use clr_profiler::{Result, prelude::*};
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Default)]
 struct JitProfiler {

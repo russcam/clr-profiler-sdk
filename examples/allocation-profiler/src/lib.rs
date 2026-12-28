@@ -2,7 +2,7 @@
 // Copyright Russ Cam and contributors.
 
 //! Aggregate observed allocation counts and sizes using callback-scoped object access.
-use clr_profiler::{ObjectAllocated, ObjectContext, prelude::*};
+use clr_profiler::{Result, prelude::*};
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Default)]
 struct Allocations {

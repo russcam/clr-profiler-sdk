@@ -4,6 +4,7 @@
 //! Method-entry coverage for RuntimeFixture, using its managed counter as a probe.
 //! Only public SDK APIs are used.
 use clr_profiler::{
+    Error, Result,
     il::{Instruction, MethodEditor, Signature},
     prelude::*,
 };

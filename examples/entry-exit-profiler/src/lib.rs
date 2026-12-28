@@ -4,7 +4,7 @@
 //! Cross-assembly entry/normal-exit probes implemented in a Reflection.Emit module.
 //! Build and enable the accompanying managed startup hook before running the fixture.
 use clr_profiler::{
-    AssemblyMetadata, ModuleContext, ModuleLoadFinished, Token,
+    AssemblyMetadata, Error, Result, Token,
     il::{
         DecodedInstruction, Instruction, JMP, Method, MethodEditor, Operand, RET, TAILCALL,
         decode_instructions,

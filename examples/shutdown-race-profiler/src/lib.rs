@@ -3,7 +3,7 @@
 
 //! Exercise shutdown overlapping callbacks and native metadata operations.
 //! Regression fixture: a managed background JIT callback outlives shutdown entry.
-use clr_profiler::prelude::*;
+use clr_profiler::{Error, Result, prelude::*};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 

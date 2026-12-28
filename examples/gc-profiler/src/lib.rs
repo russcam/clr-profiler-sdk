@@ -2,7 +2,7 @@
 // Copyright Russ Cam and contributors.
 
 //! Observe garbage collection starts and completions with generation information.
-use clr_profiler::{GarbageCollectionStarted, prelude::*};
+use clr_profiler::{Result, prelude::*};
 use std::{
     sync::{
         Mutex,
