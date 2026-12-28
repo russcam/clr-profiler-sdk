@@ -27,7 +27,7 @@ impl Profiler for Collections {
         // This lock covers only GC lifecycle timestamps; never call CLR while holding it.
         *self.started.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
         println!(
-            "SDK_GC generations={:?} reason={}",
+            "SDK_GC generations={:?} reason={:?}",
             event.generations, event.reason
         );
         Ok(())

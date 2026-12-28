@@ -48,7 +48,7 @@ impl Profiler for LoaderProfiler {
         })
     }
     fn module_load_finished(&self, ctx: &ModuleContext<'_>, event: ModuleLoadFinished) -> Result {
-        if event.status < 0 {
+        if event.status.is_err() {
             return Ok(());
         }
         let Ok(Some(assembly)) = ctx.metadata().and_then(|m| m.assembly()) else {

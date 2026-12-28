@@ -87,7 +87,9 @@ impl ModuleContext<'_> {
         if !self.loaded {
             return Err(Error::InvalidState);
         }
-        if self.runtime.description.desktop || core_library.name != "System.Private.CoreLib" {
+        if self.runtime.description.kind != crate::RuntimeKind::CORE_CLR
+            || core_library.name != "System.Private.CoreLib"
+        {
             return Err(Error::Unsupported(
                 "assembly loader requires the current CoreCLR core library",
             ));
@@ -105,7 +107,7 @@ impl ModuleContext<'_> {
             return Err(Error::InvalidInput("loader type name already exists"));
         }
         if found as u32 != 0x80131130 {
-            return Err(Error::HResult(found));
+            return Err(Error::native(found));
         } // CLDB_E_RECORD_NOTFOUND
         // SAFETY: caller supplies the runtime's actual core-library identity.
         let corlib = unsafe { metadata.define_assembly_ref(core_library) }?;

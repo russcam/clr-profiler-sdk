@@ -23,7 +23,7 @@ const SPECIAL: &[(&str, &str)] = &[
     ),
     (
         "JITCompilationFinished",
-        "object.user()?.jit_compilation_finished(crate::JitCompilationFinished { function_id: crate::FunctionId::from_raw(functionId), status: hrStatus })",
+        "object.user()?.jit_compilation_finished(crate::JitCompilationFinished { function_id: crate::FunctionId::from_raw(functionId), status: crate::HResult::from_raw(hrStatus) })",
     ),
     (
         "ModuleLoadFinished",
@@ -45,7 +45,7 @@ const SPECIAL: &[(&str, &str)] = &[
     ),
     (
         "ReJITCompilationFinished",
-        "object.user()?.rejit_compilation_finished(crate::RejitCompilationFinished { function_id: crate::FunctionId::from_raw(functionId), rejit_id: crate::RejitId::from_raw(rejitId), status: hrStatus })",
+        "object.user()?.rejit_compilation_finished(crate::RejitCompilationFinished { function_id: crate::FunctionId::from_raw(functionId), rejit_id: crate::RejitId::from_raw(rejitId), status: crate::HResult::from_raw(hrStatus) })",
     ),
 ];
 
@@ -72,14 +72,14 @@ const TRAIT: &[&str] = &[
     "    /// Create the profiler during the CLR `Initialize` callback, before any other callback is dispatched.\n    ///\n    /// Set the event mask, check requirements and build the profiler's state here; the context\n    /// cannot be kept. Returning an error or panicking fails the CLR callback: no profiler is\n    /// created and no other callback, including [`Profiler::shutdown`], runs.\n    fn initialize(context: &crate::ProfilerContext<'_>) -> Result<Self>;\n",
     "    /// Release profiler-owned resources after SDK native operations have drained. Other user callbacks may still overlap; do not call CLR APIs here.\n    fn shutdown(&self) -> Result { Ok(()) }\n",
     "    /// Observe initial JIT compilation and optionally replace its IL. Metadata access requires `event.safe_to_block`.\n    fn jit_compilation_started(&self, context: &crate::JitContext<'_>, event: crate::JitCompilationStarted) -> Result { Ok(()) }\n",
-    "    /// Observe a completed JIT attempt. Inspect the HRESULT; repeated compilation of a function is possible.\n    fn jit_compilation_finished(&self, event: crate::JitCompilationFinished) -> Result { Ok(()) }\n",
+    "    /// Observe a completed JIT attempt. Inspect its status; repeated compilation of a function is possible.\n    fn jit_compilation_finished(&self, event: crate::JitCompilationFinished) -> Result { Ok(()) }\n",
     "    /// Observe a module load result. The context only permits metadata access after successful loading.\n    fn module_load_finished(&self, context: &crate::ModuleContext<'_>, event: crate::ModuleLoadFinished) -> Result { Ok(()) }\n",
     "    /// Observe an allocation while the object context is valid. Enable both allocation event-mask flags at startup.\n    fn object_allocated(&self, context: &crate::ObjectContext<'_>, event: crate::ObjectAllocated) -> Result { Ok(()) }\n",
     "    /// Observe a thrown managed exception while its object context is valid, even if the exception is later caught.\n    fn exception_thrown(&self, context: &crate::ObjectContext<'_>, event: crate::ExceptionThrown) -> Result { Ok(()) }\n",
-    "    /// Observe collection start. Generation flags borrow CLR storage only for this callback.\n    fn garbage_collection_started(&self, event: crate::GarbageCollectionStarted<'_>) -> Result { Ok(()) }\n",
+    "    /// Observe collection start. The collected generations borrow CLR storage only for this callback.\n    fn garbage_collection_started(&self, event: crate::GarbageCollectionStarted<'_>) -> Result { Ok(()) }\n",
     "    /// Observe collection completion. Keep work short while the runtime completes GC notifications.\n    fn garbage_collection_finished(&self) -> Result { Ok(()) }\n",
     "    /// Supply replacement IL for a requested method recompilation. The context is valid only during this callback.\n    fn get_rejit_parameters(&self, context: &crate::RejitContext<'_>) -> Result { Ok(()) }\n",
-    "    /// Observe a completed ReJIT attempt; inspect the HRESULT to determine success.\n    fn rejit_compilation_finished(&self, event: crate::RejitCompilationFinished) -> Result { Ok(()) }\n",
+    "    /// Observe a completed ReJIT attempt; inspect its status to determine success.\n    fn rejit_compilation_finished(&self, event: crate::RejitCompilationFinished) -> Result { Ok(()) }\n",
 ];
 
 const DISPATCH: &str = "#![allow(non_snake_case, unused_variables, clippy::too_many_arguments)]\nuse crate::{sys::*, Profiler};\nuse crate::sys::AbiTransferable;\nuse std::{ffi::c_void, ptr::NonNull};\nuse super::Object;\n";
