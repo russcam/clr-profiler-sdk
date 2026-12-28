@@ -352,7 +352,7 @@ pub fn generate(source: &str) -> Result<String, String> {
             opcode.name, opcode.mnemonic, opcode.pop, opcode.push, opcode.operand,
             opcode.kind, opcode.len, opcode.first, opcode.second, opcode.flow).unwrap();
     }
-    lookups.push_str("        }\n    }\n    /// Look up a two-byte entry, including reserved encodings in the table.\n    /// Returns [`Error::InvalidCilOpcode`] for pairs absent from the table.\n    pub fn from_byte_pair(pair: (u8, u8)) -> Result<Self, Error> {\n        match pair {\n");
+    lookups.push_str("        }\n    }\n    /// Look up a two-byte entry, including reserved encodings in the table.\n    /// Returns [`ErrorKind::InvalidCilOpcode`] for pairs absent from the table.\n    pub fn from_byte_pair(pair: (u8, u8)) -> Result<Self, Error> {\n        match pair {\n");
     for opcode in &opcodes {
         if opcode.len == 2 {
             writeln!(
@@ -363,7 +363,8 @@ pub fn generate(source: &str) -> Result<String, String> {
             .unwrap();
         }
     }
-    lookups.push_str("            _ => Err(Error::InvalidCilOpcode),\n        }\n    }\n");
+    lookups
+        .push_str("            _ => Err(ErrorKind::InvalidCilOpcode.into()),\n        }\n    }\n");
     Ok(TEMPLATE
         .replace("{{LOOKUPS}}", &lookups)
         .replace("{{OPCODES}}", &constants))

@@ -2,14 +2,14 @@
 // Copyright Russ Cam and contributors.
 
 //! Owned instruction snapshots with offsets in the method's code stream.
-use crate::{Error, Instruction, Method};
+use crate::{Error, ErrorKind, Instruction, Method};
 
 /// An owned decoded instruction and its original byte offset within the IL code.
 ///
 /// Offsets exclude the method header and any extra sections. Editing the instruction
 /// does not recalculate this offset or relocate branches; use [`crate::MethodEditor`]
 /// for transformations. Metadata tokens still belong to the source module.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DecodedInstruction {
     /// Byte offset from the first opcode (the first instruction has offset zero).
     pub offset: u32,
@@ -46,8 +46,8 @@ pub fn decode_instructions(body: &[u8]) -> Result<Vec<DecodedInstruction>, Error
         .into_iter()
         .map(|instruction| {
             let current = offset;
-            let length = u32::try_from(instruction.len()).map_err(|_| Error::CodeSize)?;
-            offset = offset.checked_add(length).ok_or(Error::CodeSize)?;
+            let length = u32::try_from(instruction.len()).map_err(|_| ErrorKind::CodeSize)?;
+            offset = offset.checked_add(length).ok_or(ErrorKind::CodeSize)?;
             Ok(DecodedInstruction {
                 offset: current,
                 instruction,

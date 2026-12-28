@@ -3,9 +3,9 @@
 
 //! Bounded ECMA-335 signature parsing. Token existence and generic constraints
 //! require metadata resolution and are intentionally outside this parser.
-use crate::{Error, Token, uncompress_data};
+use crate::{Error, ErrorKind, Token, uncompress_data};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// An owned type expression decoded from an ECMA-335 signature.
 ///
 /// Tokens are decoded to full metadata tokens but are not resolved against a module.
@@ -66,7 +66,7 @@ pub enum TypeSignature {
     /// A pinned local variable type.
     Pinned(Box<Self>),
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// An owned method or function-pointer signature, without metadata or stack verification.
 pub struct MethodSignature {
     /// Raw calling convention byte, including generic, `HASTHIS` and `EXPLICITTHIS` bits.
@@ -80,7 +80,7 @@ pub struct MethodSignature {
     /// Index of the first optional vararg parameter when a sentinel is present.
     pub sentinel: Option<usize>,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// An owned top-level metadata signature. Use [`Self::parse`] to decode an entire blob.
 pub enum Signature {
     /// A method definition, reference, call-site or function-pointer signature.
@@ -96,7 +96,8 @@ impl Signature {
     /// Parse the entire blob, rejecting trailing bytes, truncation and nesting >64.
     ///
     /// This checks binary structure, not token existence or CLR type compatibility.
-    /// Malformed input returns [`Error::InvalidCil`].
+    /// Malformed input returns [`ErrorKind::InvalidSignature`] with the offset at which
+    /// decoding stopped, which is at or just after the element that could not be decoded.
     ///
     /// ```
     /// use clr_profiler_il::{Signature, TypeSignature};
@@ -123,7 +124,7 @@ impl Signature {
             _ => Self::Method(reader.method(tag, 0)?),
         };
         if reader.position != blob.len() {
-            return Err(Error::InvalidCil);
+            return Err(reader.invalid());
         }
         Ok(value)
     }
@@ -133,14 +134,17 @@ struct Reader<'a> {
     position: usize,
 }
 impl Reader<'_> {
+    /// A signature failure at the offset where decoding stopped.
+    fn invalid(&self) -> Error {
+        ErrorKind::InvalidSignature.at(self.position)
+    }
     fn byte(&mut self) -> Result<u8, Error> {
-        let value = *self.blob.get(self.position).ok_or(Error::InvalidCil)?;
+        let value = *self.blob.get(self.position).ok_or(self.invalid())?;
         self.position += 1;
         Ok(value)
     }
     fn unsigned(&mut self) -> Result<u32, Error> {
-        let (value, bytes) =
-            uncompress_data(&self.blob[self.position..]).ok_or(Error::InvalidCil)?;
+        let (value, bytes) = uncompress_data(&self.blob[self.position..]).ok_or(self.invalid())?;
         self.position += bytes;
         Ok(value)
     }
@@ -151,7 +155,7 @@ impl Reader<'_> {
             1 => 6,
             2 => 13,
             4 => 28,
-            _ => return Err(Error::InvalidCil),
+            _ => return Err(self.invalid()),
         };
         let decoded = (value >> 1) as i32;
         Ok(if value & 1 == 0 {
@@ -163,7 +167,7 @@ impl Reader<'_> {
     fn count(&mut self) -> Result<usize, Error> {
         let count = self.unsigned()? as usize;
         if count > self.blob.len() - self.position {
-            return Err(Error::InvalidCil);
+            return Err(self.invalid());
         }
         Ok(count)
     }
@@ -173,11 +177,11 @@ impl Reader<'_> {
             0 => 0x02000000,
             1 => 0x01000000,
             2 => 0x1b000000,
-            _ => return Err(Error::InvalidCil),
+            _ => return Err(self.invalid()),
         };
         let rid = coded >> 2;
         if rid == 0 || rid > 0xffffff {
-            return Err(Error::InvalidCil);
+            return Err(self.invalid());
         }
         Ok(Token::from_raw(table | rid))
     }
@@ -197,7 +201,7 @@ impl Reader<'_> {
             || !matches!(convention & 15, 0..=5 | 8 | 9 | 11)
             || convention & 0x40 != 0 && convention & 0x20 == 0
         {
-            return Err(Error::InvalidCil);
+            return Err(self.invalid());
         }
         let generic_parameters = if convention & 0x10 != 0 {
             self.unsigned()?
@@ -211,7 +215,7 @@ impl Reader<'_> {
         for index in 0..count {
             if self.blob.get(self.position) == Some(&0x41) {
                 if sentinel.is_some() || !matches!(convention & 15, 5 | 11) {
-                    return Err(Error::InvalidCil);
+                    return Err(self.invalid());
                 }
                 self.position += 1;
                 sentinel = Some(index);
@@ -228,7 +232,7 @@ impl Reader<'_> {
     }
     fn ty(&mut self, depth: usize, allow_void: bool, local: bool) -> Result<TypeSignature, Error> {
         if depth > 64 {
-            return Err(Error::InvalidCil);
+            return Err(self.invalid());
         }
         let tag = self.byte()?;
         Ok(match tag {
@@ -249,16 +253,16 @@ impl Reader<'_> {
                 let element = Box::new(self.ty(depth + 1, false, false)?);
                 let rank = self.unsigned()?;
                 if rank == 0 {
-                    return Err(Error::InvalidCil);
+                    return Err(self.invalid());
                 }
                 let n = self.count()?;
                 if n > rank as usize {
-                    return Err(Error::InvalidCil);
+                    return Err(self.invalid());
                 }
                 let sizes = (0..n).map(|_| self.unsigned()).collect::<Result<_, _>>()?;
                 let n = self.count()?;
                 if n > rank as usize {
-                    return Err(Error::InvalidCil);
+                    return Err(self.invalid());
                 }
                 let lower_bounds = (0..n).map(|_| self.signed()).collect::<Result<_, _>>()?;
                 TypeSignature::Array {
@@ -271,7 +275,7 @@ impl Reader<'_> {
             0x15 => {
                 let kind = self.byte()?;
                 if !matches!(kind, 0x11 | 0x12) {
-                    return Err(Error::InvalidCil);
+                    return Err(self.invalid());
                 }
                 let token = self.token()?;
                 let n = self.count()?;
@@ -294,7 +298,7 @@ impl Reader<'_> {
                 }
             }
             0x45 if local => TypeSignature::Pinned(Box::new(self.ty(depth + 1, false, false)?)),
-            _ => return Err(Error::InvalidCil),
+            _ => return Err(self.invalid()),
         })
     }
 }

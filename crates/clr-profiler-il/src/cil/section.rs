@@ -33,7 +33,7 @@
 
 use crate::{
     cil::{check_flag, il_u8, il_u16, il_u32},
-    error::Error,
+    error::{Error, ErrorKind},
 };
 
 use bitflags::bitflags;
@@ -70,7 +70,7 @@ bitflags! {
         const COR_ILEXCEPTION_CLAUSE_DUPLICATED = 0x8;
     }
 }
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// Four-byte section header with a 24-bit encoded data size.
 pub struct FatSectionHeader {
     /// Whether this section contains exception handling clauses.
@@ -101,7 +101,7 @@ impl FatSectionHeader {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// An exception clause with 32-bit code offsets and lengths, encoded in 24 bytes.
 pub struct FatSectionClause {
     /// Clause kind: typed catch, filter, finally or fault.
@@ -122,10 +122,13 @@ impl FatSectionClause {
     /// Decode section data at the start of `il`, rejecting truncation and unsupported flags.
     /// Offsets are retained as numbers; this does not check their instruction boundaries.
     pub fn parse(il: &[u8]) -> Result<Self, Error> {
+        if il.len() < Self::LENGTH {
+            return Err(ErrorKind::InvalidSectionHeader.into());
+        }
         let flag = CorExceptionFlag::from_bits(
-            u8::try_from(il_u32(il, 0)?).map_err(|_| Error::InvalidSectionHeader)?,
+            u8::try_from(il_u32(il, 0)?).map_err(|_| ErrorKind::InvalidSectionHeader)?,
         )
-        .ok_or(Error::InvalidSectionHeader)?;
+        .ok_or(ErrorKind::InvalidSectionHeader)?;
         let try_offset = il_u32(il, 4)?;
         let try_length = il_u32(il, 8)?;
         let handler_offset = il_u32(il, 12)?;
@@ -154,7 +157,7 @@ impl FatSectionClause {
         bytes
     }
 }
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// Four-byte section header with an 8-bit data size and two padding bytes.
 pub struct SmallSectionHeader {
     /// Whether this section contains exception handling clauses.
@@ -184,7 +187,7 @@ impl SmallSectionHeader {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// An exception clause with 16-bit offsets and 8-bit lengths, encoded in 12 bytes.
 pub struct SmallSectionClause {
     /// Clause kind: typed catch, filter, finally or fault.
@@ -205,10 +208,13 @@ impl SmallSectionClause {
     /// Decode section data at the start of `il`, rejecting truncation and unsupported flags.
     /// Offsets are retained as numbers; this does not check their instruction boundaries.
     pub fn parse(il: &[u8]) -> Result<Self, Error> {
+        if il.len() < Self::LENGTH {
+            return Err(ErrorKind::InvalidSectionHeader.into());
+        }
         let flag = CorExceptionFlag::from_bits(
-            u8::try_from(il_u16(il, 0)?).map_err(|_| Error::InvalidSectionHeader)?,
+            u8::try_from(il_u16(il, 0)?).map_err(|_| ErrorKind::InvalidSectionHeader)?,
         )
-        .ok_or(Error::InvalidSectionHeader)?;
+        .ok_or(ErrorKind::InvalidSectionHeader)?;
         let try_offset = il_u16(il, 2)?;
         let try_length = il_u8(il, 4)?;
         let handler_offset = il_u16(il, 5)?;
@@ -237,7 +243,7 @@ impl SmallSectionClause {
         bytes
     }
 }
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// An exception handling data section in fat or small encoding.
 pub enum Section {
     /// Fat section header and its 24-byte exception clauses.
@@ -249,9 +255,9 @@ impl Section {
     /// Decode section data at the start of `il`, rejecting truncation and unsupported flags.
     /// Offsets are retained as numbers; this does not check their instruction boundaries.
     pub fn parse(il: &[u8]) -> Result<Self, Error> {
-        let header_flags = il_u8(il, 0)?;
+        let header_flags = *il.first().ok_or(ErrorKind::InvalidSectionHeader)?;
         if il.len() < 4 || header_flags & 0x3f != 1 {
-            return Err(Error::InvalidSectionHeader);
+            return Err(ErrorKind::InvalidSectionHeader.into());
         }
         let is_eh_table = Self::is_eh_table(header_flags);
         let more_sects = Self::more_sects(header_flags);
@@ -264,7 +270,7 @@ impl Section {
             };
             let clause_bytes = il
                 .get(4..(data_size as usize))
-                .ok_or(Error::InvalidSectionHeader)?;
+                .ok_or(ErrorKind::InvalidSectionHeader)?;
             let clauses = Self::get_small_clauses(clause_bytes)?;
             Ok(Section::SmallSection(small_header, clauses))
         } else if Self::is_fat(header_flags) {
@@ -279,11 +285,11 @@ impl Section {
             };
             let clause_bytes = il
                 .get(4..(data_size as usize))
-                .ok_or(Error::InvalidSectionHeader)?;
+                .ok_or(ErrorKind::InvalidSectionHeader)?;
             let clauses = Self::get_fat_clauses(clause_bytes)?;
             Ok(Section::FatSection(fat_header, clauses))
         } else {
-            Err(Error::InvalidSectionHeader)
+            Err(ErrorKind::InvalidSectionHeader.into())
         }
     }
 
@@ -336,7 +342,7 @@ impl Section {
     }
     fn get_fat_clauses(il: &[u8]) -> Result<Vec<FatSectionClause>, Error> {
         if !il.len().is_multiple_of(24) {
-            return Err(Error::InvalidSectionHeader);
+            return Err(ErrorKind::InvalidSectionHeader.into());
         }
         let mut index = 0;
         let mut clauses = Vec::new();
@@ -350,7 +356,7 @@ impl Section {
     }
     fn get_small_clauses(il: &[u8]) -> Result<Vec<SmallSectionClause>, Error> {
         if !il.len().is_multiple_of(12) {
-            return Err(Error::InvalidSectionHeader);
+            return Err(ErrorKind::InvalidSectionHeader.into());
         }
         let mut index = 0;
         let mut clauses = Vec::new();

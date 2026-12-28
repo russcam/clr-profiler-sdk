@@ -34,12 +34,15 @@
 use crate::{
     Token,
     cil::{OperandParams, il_f32, il_f64, il_i8, il_i32, il_i64, il_u8, il_u16, il_u32, opcode::*},
-    error::{Error, Error::InvalidCil},
+    error::{Error, ErrorKind},
 };
-use std::fmt::{Display, Formatter};
+use std::{
+    fmt::{Display, Formatter},
+    hash::{Hash, Hasher},
+};
 
 /// A signed or unsigned 8-bit integer type
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum SingleByte {
     /// A signed immediate, as used by `ldc.i4.s`.
     Signed(i8),
@@ -69,6 +72,10 @@ impl Display for SingleByte {
 #[derive(Debug, Clone)]
 /// An owned CIL operand. Tokens and displacements are not resolved or validated.
 /// For `InlineSwitch`, the stored count must equal the vector length before encoding.
+///
+/// Operands compare and hash field by field, except that floating-point operands use
+/// their bit patterns: a NaN equals itself and `0.0` differs from `-0.0`, as the encoded
+/// instructions do.
 pub enum Operand {
     /// No operand bytes.
     InlineNone,
@@ -131,8 +138,72 @@ impl Operand {
         }
     }
 }
-#[derive(Debug, Clone)]
+impl PartialEq for Operand {
+    fn eq(&self, other: &Self) -> bool {
+        // Matching on `self` without a wildcard makes a new variant a compile error here.
+        match self {
+            Self::InlineNone => matches!(other, Self::InlineNone),
+            Self::ShortInlineVar(a) => matches!(other, Self::ShortInlineVar(b) if a == b),
+            Self::InlineVar(a) => matches!(other, Self::InlineVar(b) if a == b),
+            Self::ShortInlineI(a) => matches!(other, Self::ShortInlineI(b) if a == b),
+            Self::InlineI(a) => matches!(other, Self::InlineI(b) if a == b),
+            Self::InlineI8(a) => matches!(other, Self::InlineI8(b) if a == b),
+            Self::ShortInlineR(a) => {
+                matches!(other, Self::ShortInlineR(b) if a.to_bits() == b.to_bits())
+            }
+            Self::InlineR(a) => matches!(other, Self::InlineR(b) if a.to_bits() == b.to_bits()),
+            Self::InlineMethod(a) => matches!(other, Self::InlineMethod(b) if a == b),
+            Self::InlineSig(a) => matches!(other, Self::InlineSig(b) if a == b),
+            Self::ShortInlineBrTarget(a) => {
+                matches!(other, Self::ShortInlineBrTarget(b) if a == b)
+            }
+            Self::InlineBrTarget(a) => matches!(other, Self::InlineBrTarget(b) if a == b),
+            Self::InlineSwitch(a, x) => {
+                matches!(other, Self::InlineSwitch(b, y) if a == b && x == y)
+            }
+            Self::InlineType(a) => matches!(other, Self::InlineType(b) if a == b),
+            Self::InlineString(a) => matches!(other, Self::InlineString(b) if a == b),
+            Self::InlineField(a) => matches!(other, Self::InlineField(b) if a == b),
+            Self::InlineTok(a) => matches!(other, Self::InlineTok(b) if a == b),
+        }
+    }
+}
+
+impl Eq for Operand {}
+
+impl Hash for Operand {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::InlineNone => {}
+            Self::ShortInlineVar(value) => value.hash(state),
+            Self::InlineVar(value) => value.hash(state),
+            Self::ShortInlineI(value) => value.hash(state),
+            Self::InlineI(value) => value.hash(state),
+            Self::InlineI8(value) => value.hash(state),
+            Self::ShortInlineR(value) => value.to_bits().hash(state),
+            Self::InlineR(value) => value.to_bits().hash(state),
+            Self::ShortInlineBrTarget(value) => value.hash(state),
+            Self::InlineBrTarget(value) => value.hash(state),
+            Self::InlineSwitch(count, targets) => {
+                count.hash(state);
+                targets.hash(state);
+            }
+            Self::InlineMethod(token)
+            | Self::InlineSig(token)
+            | Self::InlineType(token)
+            | Self::InlineString(token)
+            | Self::InlineField(token)
+            | Self::InlineTok(token) => token.hash(state),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// An opcode and its owned operand, without metadata resolution or semantic verification.
+///
+/// Two instructions are equal when their opcodes and operands are equal; see [`Operand`]
+/// for how floating-point operands compare.
 ///
 /// Constructors encode the requested instruction without checking stack types, token
 /// existence or prefix legality. Prefer [`crate::MethodEditor`] to relocate branches
@@ -181,7 +252,7 @@ impl Instruction {
                     }
                     _ => {
                         // Handle other future instructions, in the future...
-                        return Err(InvalidCil);
+                        return Err(ErrorKind::InvalidCil.into());
                     }
                 }
             }
@@ -220,7 +291,7 @@ impl Instruction {
             OperandParams::InlineSwitch => {
                 let length = il_u32(il, operand_index)?;
                 if length as usize > il.len().saturating_sub(operand_index + 4) / 4 {
-                    return Err(InvalidCil);
+                    return Err(ErrorKind::InvalidCil.into());
                 }
                 let mut val: Vec<i32> = Vec::with_capacity(length as usize);
                 for i in 1..=length {

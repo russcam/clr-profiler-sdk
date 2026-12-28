@@ -21,15 +21,8 @@ fn tiny_and_fat_headers_have_the_same_instruction_offsets_and_owned_operands() {
             decoded.iter().map(|i| i.offset).collect::<Vec<_>>(),
             [0, 4, 9, 11]
         );
-        assert_eq!(decoded[0].instruction.opcode, Opcode::LDARG);
-        assert!(matches!(
-            decoded[0].instruction.operand,
-            Operand::InlineVar(300)
-        ));
-        assert!(matches!(
-            decoded[1].instruction.operand,
-            Operand::InlineI(1234)
-        ));
+        assert_eq!(decoded[0].instruction, Instruction::ldarg(300));
+        assert_eq!(decoded[1].instruction, Instruction::ldc_i4(1234));
         assert_eq!(
             decoded
                 .iter()
@@ -76,15 +69,17 @@ fn switch_and_prefix_lengths_are_included_in_offsets() {
 
 #[test]
 fn malformed_method_headers_operands_and_sections_keep_parser_errors() {
-    assert!(matches!(
-        decode_instructions(&[]),
-        Err(Error::InvalidMethodHeader)
-    ));
-    assert!(matches!(
-        decode_instructions(&[6, 0x20]),
-        Err(Error::InvalidCil)
-    ));
+    let header = decode_instructions(&[]).unwrap_err();
+    assert_eq!(header.kind(), ErrorKind::InvalidMethodHeader);
+    assert_eq!(header.offset(), None);
+    // The instruction that lacks its operand starts after the one-byte tiny header.
+    let operand = decode_instructions(&[6, 0x20]).unwrap_err();
+    assert_eq!(operand.kind(), ErrorKind::InvalidCil);
+    assert_eq!(operand.offset(), Some(1));
     let mut truncated_section = MethodHeader::fat(true, false, 1, 1, Token::NIL).to_bytes();
     truncated_section.extend([0x2a, 0, 0, 0]);
-    assert!(decode_instructions(&truncated_section).is_err());
+    // The section would start at the next four-byte boundary, which is the end of the body.
+    let section = decode_instructions(&truncated_section).unwrap_err();
+    assert_eq!(section.kind(), ErrorKind::InvalidSectionHeader);
+    assert_eq!(section.offset(), Some(16));
 }
