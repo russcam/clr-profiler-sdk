@@ -9,16 +9,13 @@ cargo run --example assembly-loader-profiler -- --dump-il
 cargo run --example entry-exit-profiler --release -- --runtime 11 --dump-il
 ```
 
-The launcher builds that package's native shared library, builds the appropriate
-C# fixture and any managed helper, and runs the fixture with the profiler loaded.
-It streams build and profiler/application output and returns the managed process's
-exit code. No manual environment-variable setup is needed.
+The launcher builds that package's native shared library, builds the appropriate C# fixture and any managed helper, and runs the fixture with the profiler loaded.
+It streams build and profiler/application output and returns the managed process's exit code.
+No manual environment-variable setup is needed.
 Building a profiler on its own with `cargo build -p <name> --release` also works.
 
-Requirements: the pinned Rust toolchain, the platform's native linker, a .NET SDK
-able to build `net10.0`, and a CoreCLR runtime of matching architecture on `PATH`.
-The default runtime is the latest installed stable .NET 10 patch; use
-`--runtime 11` or an exact version such as `--runtime 10.0.16` to select another.
+Requirements: the pinned Rust toolchain, the platform's native linker, a .NET SDK able to build `net10.0`, and a CoreCLR runtime of matching architecture on `PATH`.
+The default runtime is the latest installed stable .NET 10 patch; use `--runtime 11` or an exact version such as `--runtime 10.0.16` to select another.
 See [compatibility](../docs/compatibility.md) for tested platforms.
 
 | Cargo example name | Managed demonstration |
@@ -50,17 +47,18 @@ cargo run --example assembly-loader-profiler -- --skip-build --dump-il
 cargo run --example minimal-profiler --target-dir "artifacts/custom target"
 ```
 
-`--skip-build` skips the launcher's native and managed builds. Cargo still builds
-the launcher itself. It requires the corresponding native DLL in the current
-Cargo profile and the managed Release outputs; omit it after source changes or
-`cargo clean`. Managed fixtures always build in Release. The native library uses
-the launcher's profile and target directory, including an explicit target triple.
+`--skip-build` skips the launcher's native and managed builds.
+Cargo still builds the launcher itself.
+It requires the corresponding native DLL in the current Cargo profile and the managed Release outputs; omit it after source changes or `cargo clean`.
+Managed fixtures always build in Release.
+The native library uses the launcher's profile and target directory, including an explicit target triple.
 
 `--dump-il` enables readable IL in the entry/exit and assembly-loader examples.
 It prints the execution trace as well as the listings.
 `cargo xtask inspect-il` additionally performs the full success/failure/control assertions and saves logs; see [inspecting IL](../docs/il-inspection.md).
 
-A second `--` forwards arguments to the managed fixture. For example:
+A second `--` forwards arguments to the managed fixture.
+For example:
 
 ```sh
 cargo run --example benchmark-profiler -- -- methods
@@ -71,16 +69,13 @@ The launcher supplies required fixture arguments itself (`--profiled`, `--rejit`
 The benchmark run is a single demonstration, not a statistically meaningful performance result; use [the benchmark harness](../benchmarks/README.md) for measurements.
 The failure profiler reads `SDK_FAILURE_MODE` and the benchmark profiler reads `SDK_BENCH_JIT`; the launcher passes both through from your environment.
 
-Profiler configuration is local to child processes. Inherited profiler paths
-(including architecture-specific overrides), startup hooks and helper test
-settings are removed from managed builds and replaced for the fixture only.
-Only exact CLR profiling controls and SDK fixture option names are filtered;
-unrelated runtime/application settings and other vendors' configuration pass
-through unchanged.
+Profiler configuration is local to child processes.
+Inherited profiler paths (including architecture-specific overrides), startup hooks and helper test settings are removed from managed builds and replaced for the fixture only.
+Only exact CLR profiling controls and SDK fixture option names are filtered; unrelated runtime/application settings and other vendors' configuration pass through unchanged.
 CLR loading controls follow the [runtime's profiling configuration](https://learn.microsoft.com/en-us/dotnet/core/runtime-config/debugging-profiling#enable-profiling).
-The entry/exit example sets its hook; the assembly-loader example sets its helper
-DLL path. No launcher changes the caller's environment. Tiered compilation and
-ReadyToRun are disabled to make the demonstrations deterministic.
+The entry/exit example sets its hook; the assembly-loader example sets its helper DLL path.
+No launcher changes the caller's environment.
+Tiered compilation and ReadyToRun are disabled to make the demonstrations deterministic.
 
 ## Maintainer checks
 
@@ -90,9 +85,8 @@ cargo xtask test-examples --runtime 11 --skip-build
 cargo xtask test-examples --runtime 10 --release
 ```
 
-These execute every launcher, validate native callback/probe output, and check
-failure propagation and inherited environment isolation. Reports go under
-`artifacts/cargo-examples`. The shared launcher has unit tests enabled on the
-minimal-profiler example target and included in `cargo test --workspace`.
-Native source remains in each package's `src/lib.rs`; `[[example]]` targets share
-`examples/run.rs`. This tooling is excluded from published SDK crates.
+These execute every launcher, validate native callback/probe output, and check failure propagation and inherited environment isolation.
+Reports go under `artifacts/cargo-examples`.
+The shared launcher has unit tests enabled on the minimal-profiler example target and included in `cargo test --workspace`.
+Native source remains in each package's `src/lib.rs`; `[[example]]` targets share `examples/run.rs`.
+This tooling is excluded from published SDK crates.
