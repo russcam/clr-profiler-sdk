@@ -175,8 +175,9 @@ cargo install cargo-audit --locked
   `--seed-only` prepares the corpus without nightly.
   See the [fuzzing guide](../fuzz/README.md).
 - `cargo xtask safety` runs cargo-audit, Miri on the IL and COM ownership tests, Miri on the SDK unit tests, and a fuzz campaign.
+  The IL tests read the checked-in method-body fixtures, so that Miri run disables host isolation.
   The SDK's panic-containment tests intentionally leak quarantined panic payloads, so that Miri run ignores leaks while keeping strict provenance checks.
-  The full Miri run can take several minutes.
+  The Miri runs take a few minutes in total.
 
 Fuzz and Miri builds use `artifacts/safety-target`.
 

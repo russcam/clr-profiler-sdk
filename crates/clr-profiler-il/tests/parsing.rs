@@ -69,8 +69,11 @@ fn check_position<T>(result: Result<T, Error>, input: &[u8]) {
 #[test]
 fn bounded_random_inputs_never_panic_and_report_positions_inside_the_input() {
     let mut seed = 0x335_u64;
+    // Miri interprets this loop several thousand times slower than native code, and the parsers
+    // contain no unsafe code, so one input per length is enough there.
+    let inputs_per_length = if cfg!(miri) { 1 } else { 64 };
     for length in 0..256 {
-        for _ in 0..64 {
+        for _ in 0..inputs_per_length {
             let bytes: Vec<_> = (0..length)
                 .map(|_| {
                     seed ^= seed << 13;

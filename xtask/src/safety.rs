@@ -83,14 +83,23 @@ pub(crate) fn check(root: &Path, args: &SafetyArgs) -> Result<()> {
             &root.join("artifacts/safety/audit.json"),
             120,
         )?;
-        for (package, extra, label) in [
-            ("clr-profiler-il", vec![], "il"),
-            ("clr-profiler-sys", vec!["--test", "ownership"], "ownership"),
+        // Every run sets MIRIFLAGS so that a value inherited from the caller cannot change it.
+        // The IL tests read the checked-in method-body fixtures, which Miri's host isolation
+        // would reject; the ownership tests need no host access and stay isolated.
+        for (package, extra, label, flags) in [
+            ("clr-profiler-il", vec![], "il", "-Zmiri-disable-isolation"),
+            (
+                "clr-profiler-sys",
+                vec!["--test", "ownership"],
+                "ownership",
+                "",
+            ),
         ] {
             p::checked(
                 p::command("cargo", root)
                     .args(["+nightly", "miri", "test", "-p", package, "--locked"])
                     .args(extra)
+                    .env("MIRIFLAGS", flags)
                     .env("CARGO_TARGET_DIR", root.join("artifacts/safety-target")),
                 &root.join(format!("artifacts/safety/miri-{label}.log")),
                 1800,
