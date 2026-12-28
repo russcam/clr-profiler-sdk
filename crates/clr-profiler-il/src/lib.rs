@@ -7,6 +7,7 @@
 mod ffi {
     pub use clr_profiler_sys::ffi::*;
 }
+pub use clr_profiler_sys::Token;
 mod cil;
 mod decode;
 pub use decode::{DecodedInstruction, decode_instructions};

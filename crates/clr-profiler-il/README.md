@@ -22,6 +22,7 @@ assert_eq!(body, [14, 0x00, 0x17, 0x2a]);
 
 Parsing and encoding validate structure, not semantics: they do not verify stack depth, types, tokens or exception-handling rules.
 Callers that install rewritten IL must supply a sufficient max stack and valid tokens and signatures.
+Token operands and local signatures use the `Token` type; wrapping a value does not check that the row exists.
 
 The crate has no runtime dependency on the CLR and can be used to process method bodies offline.
 It is part of [clr-profiler-sdk](https://github.com/russcam/clr-profiler-sdk) and re-exported by [`clr-profiler`](https://docs.rs/clr-profiler) as `clr_profiler::il`.

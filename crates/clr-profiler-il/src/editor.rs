@@ -52,7 +52,7 @@ pub struct MethodEditor {
     regions: Vec<Region>,
     end: Label,
     next: usize,
-    locals: u32,
+    locals: Token,
     init_locals: bool,
     original_max_stack: u16,
 }
@@ -172,12 +172,12 @@ impl MethodEditor {
     pub fn max_stack(&self) -> u16 {
         self.original_max_stack
     }
-    /// Return the module-scoped StandAloneSig token, or zero if no local signature is set.
-    pub fn local_signature(&self) -> u32 {
+    /// Return the module-scoped StandAloneSig token, or [`Token::NIL`] if no local signature is set.
+    pub fn local_signature(&self) -> Token {
         self.locals
     }
     /// Set an emitted StandAloneSig token. Semantic validity is the emitter's responsibility.
-    pub fn set_local_signature(&mut self, token: u32, initialize: bool) {
+    pub fn set_local_signature(&mut self, token: Token, initialize: bool) {
         self.locals = token;
         self.init_locals = initialize;
     }
@@ -382,7 +382,7 @@ impl MethodEditor {
             }
         };
         let header = if self.regions.is_empty()
-            && self.locals == 0
+            && self.locals == Token::NIL
             && !self.init_locals
             && max_stack <= 8
             && size <= 63

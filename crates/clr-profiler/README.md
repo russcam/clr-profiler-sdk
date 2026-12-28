@@ -94,7 +94,9 @@ Contexts borrow runtime state for the duration of one callback and cannot be sto
 | `RejitContext` | `get_rejit_parameters` | Method identity and replacement IL |
 
 `ModuleMetadata`, obtained from a JIT or module context, reads and emits metadata: type and method lookup, module, scope and type snapshots, assembly manifests and references, user strings, type and member references, local signatures and readable IL listings with `ModuleMetadata::get_il_codes`.
-Snapshots such as `MethodInfo`, `ModuleInfo` and `AssemblyMetadata` own their data, but numeric IDs and tokens do not keep modules loaded.
+Snapshots such as `MethodInfo`, `ModuleInfo` and `AssemblyMetadata` own their data.
+Runtime identifiers (`ModuleId`, `FunctionId`, `ClassId`, `ObjectId`, `AssemblyId` and `RejitId`) and metadata `Token`s are distinct types, so one kind cannot be passed where another is expected.
+They are observations rather than leases: holding one does not keep a module, type or object alive.
 
 Less common callbacks are exposed as `unsafe` `raw_*` trait methods with the native parameters, and the complete native interfaces are available through `clr_profiler::sys`.
 

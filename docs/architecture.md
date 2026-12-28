@@ -61,6 +61,11 @@ This avoids exposing caller-managed `ASSEMBLYMETADATA` buffers to ordinary consu
 Reference enumeration does not resolve assemblies or apply matching policy.
 The assembly-import interface is queried per operation, which keeps its lifetime inside the shutdown gate without a cache.
 
+Runtime identifiers and metadata tokens cross the safe API as distinct types rather than bare integers.
+`ModuleId`, `FunctionId`, `ClassId`, `ObjectId`, `AssemblyId` and `RejitId` wrap the address-sized native identifiers, and `Token` wraps a metadata token with its table and row accessors.
+`Token` lives in `clr-profiler-sys` so that `clr-profiler-il` operands and the SDK share one type.
+The types prevent mixing one kind of value with another; they do not validate the value or extend a lifetime, and the raw value stays available through `as_raw` for the native interfaces.
+
 ## IL
 
 `clr-profiler-il` layers the label-based `MethodEditor` and the bounded signature parser over the instruction decoder and the generated opcode tables.

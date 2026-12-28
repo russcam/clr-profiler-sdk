@@ -3,7 +3,7 @@
 
 //! Bounded ECMA-335 signature parsing. Token existence and generic constraints
 //! require metadata resolution and are intentionally outside this parser.
-use crate::{Error, uncompress_data};
+use crate::{Error, Token, uncompress_data};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// An owned type expression decoded from an ECMA-335 signature.
@@ -17,7 +17,7 @@ pub enum TypeSignature {
         /// Whether the signature uses `ELEMENT_TYPE_VALUETYPE` rather than `CLASS`.
         value_type: bool,
         /// Decoded metadata token, meaningful only in the signature's metadata scope.
-        token: u32,
+        token: Token,
     },
     /// An unmanaged pointer to the enclosed type.
     Pointer(Box<Self>),
@@ -48,7 +48,7 @@ pub enum TypeSignature {
         /// Whether the signature uses `ELEMENT_TYPE_VALUETYPE` rather than `CLASS`.
         value_type: bool,
         /// Decoded metadata token, meaningful only in the signature's metadata scope.
-        token: u32,
+        token: Token,
         /// Type arguments in generic parameter order.
         arguments: Vec<Self>,
     },
@@ -59,7 +59,7 @@ pub enum TypeSignature {
         /// True for `CMOD_REQD`, false for `CMOD_OPT`.
         required: bool,
         /// Decoded metadata token, meaningful only in the signature's metadata scope.
-        token: u32,
+        token: Token,
         /// The enclosed element type.
         element: Box<Self>,
     },
@@ -167,7 +167,7 @@ impl Reader<'_> {
         }
         Ok(count)
     }
-    fn token(&mut self) -> Result<u32, Error> {
+    fn token(&mut self) -> Result<Token, Error> {
         let coded = self.unsigned()?;
         let table = match coded & 3 {
             0 => 0x02000000,
@@ -179,7 +179,7 @@ impl Reader<'_> {
         if rid == 0 || rid > 0xffffff {
             return Err(Error::InvalidCil);
         }
-        Ok(table | rid)
+        Ok(Token::from_raw(table | rid))
     }
     fn types(
         &mut self,

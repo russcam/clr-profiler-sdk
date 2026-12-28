@@ -3,7 +3,9 @@
 
 //! Implementation detail of export_profiler!, exposed only for macro expansion.
 use crate::sys::{AbiTransferable, Interface};
-use crate::{Error, Profiler, Result, runtime::*, sys};
+use crate::{
+    ClassId, Error, FunctionId, ModuleId, ObjectId, Profiler, Result, Token, runtime::*, sys,
+};
 use std::{
     ffi::c_void,
     marker::PhantomData,
@@ -134,6 +136,7 @@ impl<P: Profiler> Object<P> {
         }
     }
     fn allocated(&self, object: usize, class: usize) -> Result {
+        let object = ObjectId::from_raw(object);
         let context = ObjectContext {
             runtime: self.runtime.get().ok_or(Error::InvalidState)?,
             object,
@@ -143,11 +146,12 @@ impl<P: Profiler> Object<P> {
             &context,
             crate::ObjectAllocated {
                 object_id: object,
-                class_id: class,
+                class_id: ClassId::from_raw(class),
             },
         )
     }
     fn exception(&self, object: usize) -> Result {
+        let object = ObjectId::from_raw(object);
         let context = ObjectContext {
             runtime: self.runtime.get().ok_or(Error::InvalidState)?,
             object,
@@ -157,6 +161,7 @@ impl<P: Profiler> Object<P> {
             .exception_thrown(&context, crate::ExceptionThrown { object_id: object })
     }
     fn jit_started(&self, function: usize, safe_to_block: bool) -> Result {
+        let function = FunctionId::from_raw(function);
         let context = JitContext {
             runtime: self.runtime.get().ok_or(Error::InvalidState)?,
             function,
@@ -172,6 +177,7 @@ impl<P: Profiler> Object<P> {
         )
     }
     fn module_loaded(&self, module: usize, status: i32) -> Result {
+        let module = ModuleId::from_raw(module);
         let context = ModuleContext {
             runtime: self.runtime.get().ok_or(Error::InvalidState)?,
             module,
@@ -218,8 +224,8 @@ impl<P: Profiler> Object<P> {
             ManuallyDrop::new(unsafe { sys::ICorProfilerFunctionControl::from_abi(control) });
         let context = RejitContext {
             runtime: self.runtime.get().ok_or(Error::InvalidState)?,
-            module,
-            token,
+            module: ModuleId::from_raw(module),
+            token: Token::from_raw(token),
             control: &control,
             _scope: PhantomData,
         };

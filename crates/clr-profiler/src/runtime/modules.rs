@@ -3,15 +3,15 @@
 
 //! Read-only module and metadata snapshots within an admitted callback operation.
 use super::{ModuleContext, ModuleMetadata, utf16};
-use crate::{Error, Result, error::check, sys};
+use crate::{AssemblyId, Error, ModuleId, Result, Token, error::check, sys};
 use std::ptr;
 
 /// Owned module information copied during a successful module-load callback.
 /// Addresses and identifiers are observations, not leases on the loaded module.
 #[derive(Debug, Clone)]
 pub struct ModuleInfo {
-    /// CLR module identifier; retaining this number does not prevent unloading.
-    pub module_id: usize,
+    /// CLR module identifier; retaining it does not prevent unloading.
+    pub module_id: ModuleId,
     /// Native module filename/path; dynamic modules may report an empty string.
     pub name: String,
     /// Observed image base address, or zero when unavailable (for example, dynamic modules).
@@ -19,7 +19,7 @@ pub struct ModuleInfo {
     pub base_address: usize,
     /// Parent assembly identifier if already available. The CLR does not guarantee
     /// availability until `ModuleAttachedToAssembly`, which can occur after this callback.
-    pub assembly_id: Option<usize>,
+    pub assembly_id: Option<AssemblyId>,
 }
 
 /// Owned identity information from a module's metadata scope.
@@ -33,22 +33,22 @@ pub struct MetadataScopeInfo {
     /// This is not the version of the currently executing runtime.
     pub metadata_version: String,
     /// Module-table token, meaningful only in this metadata scope.
-    pub module_token: u32,
+    pub module_token: Token,
 }
 
 /// Owned type-definition metadata without loading or resolving the managed type.
 #[derive(Debug, Clone)]
 pub struct TypeInfo {
     /// Module containing the definition; this copied ID does not prevent unloading.
-    pub module_id: usize,
+    pub module_id: ModuleId,
     /// Module-scoped TypeDef token.
-    pub token: u32,
+    pub token: Token,
     /// Name returned by `GetTypeDefProps`; enclosing names of nested types are not expanded.
     pub name: String,
     /// Raw `CorTypeAttr` bits from metadata, preserving unknown values.
     pub attributes: u32,
     /// Module-scoped base-type token, or a nil token when no base type is specified.
-    pub extends: u32,
+    pub extends: Token,
 }
 
 impl ModuleContext<'_> {
@@ -69,7 +69,7 @@ impl ModuleContext<'_> {
             // address, assembly and length are valid output slots for this call.
             check(unsafe {
                 self.runtime.info.GetModuleInfo(
-                    self.module,
+                    self.module.as_raw(),
                     &mut address,
                     capacity,
                     length,
@@ -82,7 +82,7 @@ impl ModuleContext<'_> {
             module_id: self.module,
             name,
             base_address: address as usize,
-            assembly_id: (assembly != 0).then_some(assembly),
+            assembly_id: (assembly != 0).then_some(AssemblyId::from_raw(assembly)),
         })
     }
 }
@@ -116,7 +116,7 @@ impl ModuleMetadata<'_> {
             name,
             mvid,
             metadata_version,
-            module_token,
+            module_token: Token::from_raw(module_token),
         })
     }
 
@@ -180,10 +180,10 @@ impl ModuleMetadata<'_> {
                 })?;
                 types.push(TypeInfo {
                     module_id: self.module,
-                    token,
+                    token: Token::from_raw(token),
                     name,
                     attributes,
-                    extends,
+                    extends: Token::from_raw(extends),
                 });
             }
         }

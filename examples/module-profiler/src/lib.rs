@@ -49,7 +49,7 @@ impl Profiler for ModuleProfiler {
     fn module_load_finished(&self, ctx: &ModuleContext<'_>, event: ModuleLoadFinished) -> Result {
         if event.status < 0 {
             eprintln!(
-                "SDK_MODULE_FAILED id=0x{:x} status=0x{:08x}",
+                "SDK_MODULE_FAILED id={} status=0x{:08x}",
                 event.module_id, event.status
             );
             return Ok(());
@@ -59,7 +59,7 @@ impl Profiler for ModuleProfiler {
             // Some modules have no accessible metadata. Report this observation
             // and continue receiving later load callbacks.
             eprintln!(
-                "SDK_MODULE_UNAVAILABLE id=0x{:x} error={error}",
+                "SDK_MODULE_UNAVAILABLE id={} error={error}",
                 event.module_id
             );
         }
@@ -83,18 +83,18 @@ impl ModuleProfiler {
             .and_then(|name| name.to_str())
             .unwrap_or("<unnamed>");
         println!(
-            "SDK_MODULE id=0x{:x} name={name:?} path={:?} base=0x{:x} assembly={:?}",
+            "SDK_MODULE id={} name={name:?} path={:?} base=0x{:x} assembly={:?}",
             module.module_id, module.name, module.base_address, module.assembly_id,
         );
         let metadata = ctx.metadata()?;
         let scope = metadata.scope_info()?;
         println!(
-            "SDK_METADATA module=0x{:x} name={:?} mvid={:?} metadata_version={:?} token=0x{:08x}",
+            "SDK_METADATA module={} name={:?} mvid={:?} metadata_version={:?} token={}",
             module.module_id, scope.name, scope.mvid, scope.metadata_version, scope.module_token,
         );
         if let Some(assembly) = metadata.assembly()? {
             println!(
-                "SDK_ASSEMBLY module=0x{:x} token=0x{:08x} name={:?} version={} culture={:?} public_key={:02x?} hash_algorithm=0x{:08x} flags=0x{:08x}",
+                "SDK_ASSEMBLY module={} token={} name={:?} version={} culture={:?} public_key={:02x?} hash_algorithm=0x{:08x} flags=0x{:08x}",
                 assembly.module_id,
                 assembly.token,
                 assembly.name,
@@ -105,11 +105,11 @@ impl ModuleProfiler {
                 assembly.flags.bits(),
             );
         } else {
-            println!("SDK_ASSEMBLY_NONE module=0x{:x}", module.module_id);
+            println!("SDK_ASSEMBLY_NONE module={}", module.module_id);
         }
         let references = metadata.assembly_references()?;
         println!(
-            "SDK_ASSEMBLY_REFS module=0x{:x} count={}",
+            "SDK_ASSEMBLY_REFS module={} count={}",
             module.module_id,
             references.len()
         );
@@ -120,7 +120,7 @@ impl ModuleProfiler {
                 AssemblyReferenceKey::Token(_) => "token",
             };
             println!(
-                "SDK_ASSEMBLY_REF module=0x{:x} token=0x{:08x} name={:?} version={} culture={:?} key_kind={kind} key={:02x?} hash={:02x?} flags=0x{:08x}",
+                "SDK_ASSEMBLY_REF module={} token={} name={:?} version={} culture={:?} key_kind={kind} key={:02x?} hash={:02x?} flags=0x{:08x}",
                 reference.module_id,
                 reference.token,
                 reference.name,
@@ -138,7 +138,7 @@ impl ModuleProfiler {
         {
             for definition in metadata.types()? {
                 println!(
-                    "SDK_TYPE module=0x{:x} token=0x{:08x} name={:?} attributes=0x{:08x} extends=0x{:08x}",
+                    "SDK_TYPE module={} token={} name={:?} attributes=0x{:08x} extends={}",
                     definition.module_id,
                     definition.token,
                     definition.name,
@@ -147,7 +147,7 @@ impl ModuleProfiler {
                 );
                 for method in metadata.methods(definition.token)? {
                     println!(
-                        "SDK_METHOD module=0x{:x} token=0x{:08x} type={:?} name={:?} signature={:02x?}",
+                        "SDK_METHOD module={} token={} type={:?} name={:?} signature={:02x?}",
                         method.module_id,
                         method.token,
                         method.type_name,

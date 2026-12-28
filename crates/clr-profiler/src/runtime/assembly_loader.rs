@@ -4,7 +4,7 @@
 //! Managed loading through application-executed IL, never a native callback.
 //! See docs/decisions/0004-managed-assembly-loading.md for the design.
 use super::{AssemblyMetadata, JitContext, ModuleContext, native_name, set_initial_il};
-use crate::{Error, Result, error::check, il::*, sys};
+use crate::{Error, ModuleId, Result, Token, error::check, il::*, sys};
 use std::{path::Path, ptr};
 
 /// Configuration for an application-executed managed assembly loader.
@@ -27,18 +27,18 @@ pub struct AssemblyLoaderOptions<'a> {
 /// module unload; numerical IDs can be reused. Only the emitting module may call it.
 #[derive(Debug, Clone)]
 pub struct AssemblyLoader {
-    module: usize,
-    entry: u32,
+    module: ModuleId,
+    entry: Token,
 }
 impl AssemblyLoader {
     /// Observed containing module ID; retaining it is not an ownership lease.
-    pub fn module_id(&self) -> usize {
+    pub fn module_id(&self) -> ModuleId {
         self.module
     }
     /// Token of the generated static `void TryLoad()` method in this module.
     /// Advanced rewriters can emit a call under the same obligations as
     /// [`JitContext::inject_assembly_loader`].
-    pub fn method_token(&self) -> u32 {
+    pub fn method_token(&self) -> Token {
         self.entry
     }
 }
@@ -126,7 +126,7 @@ impl ModuleContext<'_> {
             emitter.DefineTypeDef(
                 type_name.as_ptr(),
                 (sys::CorTypeAttr::tdAbstract | sys::CorTypeAttr::tdSealed).bits(),
-                object,
+                object.as_raw(),
                 ptr::null(),
                 &mut loader_type,
             )
@@ -192,18 +192,19 @@ impl ModuleContext<'_> {
         };
         let path = metadata.define_user_string(path)?;
         let bootstrap = metadata.define_user_string(options.bootstrap_type)?;
+        let [entry, load] = methods.map(Token::from_raw);
         let inner = load_body(path, bootstrap, load_from, create)?;
-        let outer = wrapper_body(flag, compare, methods[1], exception);
+        let outer = wrapper_body(Token::from_raw(flag), compare, load, exception);
         // SAFETY: both methods are fresh static void definitions with valid
         // metadata, stack budgets and EH; neither has been JIT-compiled. The
         // allocator-owned bodies and COM releases stay within the operation gate.
         unsafe {
-            set_initial_il(&self.runtime.info, self.module, methods[1], &inner)?;
-            set_initial_il(&self.runtime.info, self.module, methods[0], &outer)?;
+            set_initial_il(&self.runtime.info, self.module, load, &inner)?;
+            set_initial_il(&self.runtime.info, self.module, entry, &outer)?;
         }
         Ok(AssemblyLoader {
             module: self.module,
-            entry: methods[0],
+            entry,
         })
     }
 }
@@ -259,7 +260,7 @@ fn validate_options<'a>(options: &'a AssemblyLoaderOptions<'_>) -> Result<&'a st
     Ok(path)
 }
 
-fn load_body(path: u32, bootstrap: u32, load: u32, create: u32) -> Result<Vec<u8>> {
+fn load_body(path: Token, bootstrap: Token, load: Token, create: Token) -> Result<Vec<u8>> {
     Ok(Method::tiny(vec![
         Instruction::ldstr(path),
         Instruction::call(load),
@@ -272,11 +273,11 @@ fn load_body(path: u32, bootstrap: u32, load: u32, create: u32) -> Result<Vec<u8
     .into_bytes())
 }
 
-fn wrapper_body(flag: u32, compare: u32, load: u32, exception: u32) -> Vec<u8> {
+fn wrapper_body(flag: Token, compare: Token, load: Token, exception: Token) -> Vec<u8> {
     // 0..15: once guard; 15..22: try; 22..25: catch; 25: ret.
     // The catch consumes its exception; leave empties the evaluation stack.
     Method {
-        header: MethodHeader::fat(true, false, 3, 26, 0),
+        header: MethodHeader::fat(true, false, 3, 26, Token::NIL),
         instructions: vec![
             Instruction::ldsflda(flag),
             Instruction::ldc_i4_1(),
@@ -302,14 +303,14 @@ fn wrapper_body(flag: u32, compare: u32, load: u32, exception: u32) -> Vec<u8> {
                 try_length: 7,
                 handler_offset: 22,
                 handler_length: 3,
-                class_token_or_filter_offset: exception,
+                class_token_or_filter_offset: exception.as_raw(),
             }],
         )],
     }
     .into_bytes()
 }
 
-fn prepend_loader(body: &[u8], token: u32) -> Result<Option<Vec<u8>>> {
+fn prepend_loader(body: &[u8], token: Token) -> Result<Option<Vec<u8>>> {
     let mut editor = MethodEditor::parse(body).map_err(Error::InvalidIl)?;
     let first = editor
         .labels()
@@ -331,9 +332,19 @@ fn prepend_loader(body: &[u8], token: u32) -> Result<Option<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wrapper() -> Vec<u8> {
+        wrapper_body(
+            Token::from_raw(0x04000001),
+            Token::from_raw(0x0a000001),
+            Token::from_raw(0x06000002),
+            Token::from_raw(0x01000001),
+        )
+    }
+
     #[test]
     fn wrapper_keeps_load_jit_inside_catch_and_guard_outside() {
-        let bytes = wrapper_body(0x04000001, 0x0a000001, 0x06000002, 0x01000001);
+        let bytes = wrapper();
         let parsed = Method::new(&bytes).unwrap();
         assert_eq!(parsed.header.code_size(), 26);
         assert_eq!(parsed.header.max_stack(), 3);
@@ -345,15 +356,15 @@ mod tests {
         );
         assert!(matches!(
             decoded[6].instruction.operand,
-            Operand::InlineMethod(0x06000002)
+            Operand::InlineMethod(token) if token == Token::from_raw(0x06000002)
         ));
         assert_eq!(decoded[8].instruction.opcode, POP);
     }
     #[test]
     fn insertion_preserves_original_eh_and_is_idempotent() {
-        let original = wrapper_body(0x04000001, 0x0a000001, 0x06000002, 0x01000001);
-        let bytes = prepend_loader(&original, 0x06000003).unwrap().unwrap();
-        assert!(prepend_loader(&bytes, 0x06000003).unwrap().is_none());
+        let entry = Token::from_raw(0x06000003);
+        let bytes = prepend_loader(&wrapper(), entry).unwrap().unwrap();
+        assert!(prepend_loader(&bytes, entry).unwrap().is_none());
         let parsed = Method::new(&bytes).unwrap();
         let Section::FatSection(_, clauses) = &parsed.sections[0] else {
             panic!("fat EH expected")
@@ -364,7 +375,13 @@ mod tests {
     }
     #[test]
     fn inner_body_only_refers_to_core_library_members_and_strings() {
-        let bytes = load_body(0x70000001, 0x70000002, 0x0a000001, 0x0a000002).unwrap();
+        let bytes = load_body(
+            Token::from_raw(0x70000001),
+            Token::from_raw(0x70000002),
+            Token::from_raw(0x0a000001),
+            Token::from_raw(0x0a000002),
+        )
+        .unwrap();
         let decoded = decode_instructions(&bytes).unwrap();
         assert_eq!(
             decoded

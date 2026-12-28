@@ -23,7 +23,7 @@ const SPECIAL: &[(&str, &str)] = &[
     ),
     (
         "JITCompilationFinished",
-        "object.user.jit_compilation_finished(crate::JitCompilationFinished { function_id: functionId, status: hrStatus })",
+        "object.user.jit_compilation_finished(crate::JitCompilationFinished { function_id: crate::FunctionId::from_raw(functionId), status: hrStatus })",
     ),
     (
         "ModuleLoadFinished",
@@ -45,7 +45,7 @@ const SPECIAL: &[(&str, &str)] = &[
     ),
     (
         "ReJITCompilationFinished",
-        "object.user.rejit_compilation_finished(crate::RejitCompilationFinished { function_id: functionId, rejit_id: rejitId, status: hrStatus })",
+        "object.user.rejit_compilation_finished(crate::RejitCompilationFinished { function_id: crate::FunctionId::from_raw(functionId), rejit_id: crate::RejitId::from_raw(rejitId), status: hrStatus })",
     ),
 ];
 

@@ -74,7 +74,7 @@ impl Profiler for LoaderProfiler {
                         },
                     )
                 }?;
-                println!("SDK_LOADER_DEFINED token=0x{:08x}", loader.method_token());
+                println!("SDK_LOADER_DEFINED token={}", loader.method_token());
                 self.loader.set(loader).map_err(|_| Error::InvalidState)?;
             }
             HELPER => {

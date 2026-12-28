@@ -56,7 +56,7 @@ fn switch_targets_use_end_of_complete_table_as_base() {
 
 #[test]
 fn exception_boundaries_and_leave_relocate_without_truncation() {
-    let mut body = MethodHeader::fat(true, false, 8, 6, 0).into_bytes();
+    let mut body = MethodHeader::fat(true, false, 8, 6, Token::NIL).into_bytes();
     body.extend([0x00, 0xde, 2, 0x00, 0xdc, 0x2a]); // try: nop leave.s; finally: nop endfinally; ret
     while !body.len().is_multiple_of(4) {
         body.push(0);
@@ -138,7 +138,9 @@ fn insertion_after_last_instruction_keeps_the_end_boundary_and_is_transactional(
             .is_err()
     );
     assert_eq!(editor.emit(8).unwrap(), before);
-    editor.replace(ret, Instruction::call(0x0a00_0001)).unwrap();
+    editor
+        .replace(ret, Instruction::call(Token::from_raw(0x0a00_0001)))
+        .unwrap();
     editor.insert_after(ret, [Instruction::ret()]).unwrap();
     let body = editor.emit(8).unwrap();
     let parsed = Method::new(&body).unwrap();

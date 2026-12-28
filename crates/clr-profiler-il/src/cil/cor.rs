@@ -15,8 +15,9 @@
 //   Licensed to the .NET Foundation under one or more agreements.
 //   The .NET Foundation licenses this file to you under the MIT license.
 
-use crate::ffi::{
-    BYTE, CorTokenType, ULONG, mdToken, mdTokenNil, rid_from_token, token_from_rid, type_from_token,
+use crate::{
+    Token,
+    ffi::{BYTE, CorTokenType, ULONG, mdToken, rid_from_token, token_from_rid, type_from_token},
 };
 
 const ENCODE_TOKEN: [mdToken; 4] = [
@@ -28,9 +29,9 @@ const ENCODE_TOKEN: [mdToken; 4] = [
 
 /// Compress a token.
 /// The least significant bit of the first compress byte will indicate the token type.
-pub fn compress_token(token: mdToken) -> Option<Vec<u8>> {
-    let mut rid = rid_from_token(token);
-    let typ = type_from_token(token);
+pub fn compress_token(token: Token) -> Option<Vec<u8>> {
+    let mut rid = rid_from_token(token.as_raw());
+    let typ = type_from_token(token.as_raw());
 
     if rid > 0x3FFFFFF {
         return None;
@@ -114,14 +115,14 @@ pub fn uncompress_data(data: &[u8]) -> Option<(ULONG, usize)> {
 }
 
 /// Decode a compressed metadata token and return `(token, bytes_consumed)`.
-/// Malformed or truncated input returns `(mdTokenNil, 0)`. Tokens are not resolved
+/// Malformed or truncated input returns `(Token::NIL, 0)`. Tokens are not resolved
 /// against a metadata scope; the legacy BaseType tag is also accepted.
-pub fn uncompress_token(data: &[u8]) -> (mdToken, usize) {
+pub fn uncompress_token(data: &[u8]) -> (Token, usize) {
     if let Some((uncompressed_data, len)) = uncompress_data(data) {
         let token_type = ENCODE_TOKEN[(uncompressed_data & 0x3) as usize];
         let token = token_from_rid(uncompressed_data >> 2, token_type);
-        (token, len)
+        (Token::from_raw(token), len)
     } else {
-        (mdTokenNil, 0)
+        (Token::NIL, 0)
     }
 }

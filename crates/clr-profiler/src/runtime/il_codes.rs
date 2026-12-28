@@ -78,10 +78,7 @@ impl ModuleMetadata<'_> {
                 .instructions
                 .iter()
                 .filter_map(|i| token(&i.operand))
-                .chain(
-                    (method.header.local_var_sig_tok() != 0)
-                        .then_some(method.header.local_var_sig_tok()),
-                )
+                .chain(Some(method.header.local_var_sig_tok().as_raw()).filter(|&t| t != 0))
                 .chain(
                     clauses
                         .iter()
@@ -104,6 +101,8 @@ impl ModuleMetadata<'_> {
     }
 }
 
+// The listing and resolver key names by native token value: exception clauses carry
+// a raw token-or-offset field and the metadata import reports raw parent tokens.
 fn token(operand: &Operand) -> Option<u32> {
     match operand {
         Operand::InlineMethod(t)
@@ -111,7 +110,7 @@ fn token(operand: &Operand) -> Option<u32> {
         | Operand::InlineType(t)
         | Operand::InlineString(t)
         | Operand::InlineField(t)
-        | Operand::InlineTok(t) => Some(*t),
+        | Operand::InlineTok(t) => Some(t.as_raw()),
         _ => None,
     }
 }
@@ -284,7 +283,7 @@ fn listing(
         caller.token,
         method.header.max_stack()
     );
-    let locals = method.header.local_var_sig_tok();
+    let locals = method.header.local_var_sig_tok().as_raw();
     if locals != 0 {
         // Writing to a String cannot fail.
         writeln!(output, ".locals {}", annotated(locals, names)).unwrap();
@@ -643,7 +642,7 @@ impl Resolver<'_> {
                 _ => return format!("ELEMENT_TYPE_0x{tag:02x}"),
             }
             .into(),
-            TypeSignature::Class { token, .. } => self.name(*token, depth),
+            TypeSignature::Class { token, .. } => self.name(token.as_raw(), depth),
             TypeSignature::Pointer(t) => format!("{}*", self.ty(t, depth)),
             TypeSignature::ByRef(t) => format!("{}&", self.ty(t, depth)),
             TypeSignature::Vector(t) => format!("{}[]", self.ty(t, depth)),
@@ -663,7 +662,7 @@ impl Resolver<'_> {
                 token, arguments, ..
             } => format!(
                 "{}<{}>",
-                self.name(*token, depth),
+                self.name(token.as_raw(), depth),
                 self.types(arguments, depth)
             ),
             TypeSignature::FunctionPointer(m) => format!(
@@ -679,7 +678,7 @@ impl Resolver<'_> {
                 "{} mod{}({})",
                 self.ty(element, depth),
                 if *required { "req" } else { "opt" },
-                self.name(*token, depth)
+                self.name(token.as_raw(), depth)
             ),
             TypeSignature::Pinned(t) => format!("{} pinned", self.ty(t, depth)),
         }
@@ -740,13 +739,13 @@ fn read_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Error;
     use crate::il::*;
+    use crate::{Error, ModuleId, Token};
 
     fn caller() -> MethodInfo {
         MethodInfo {
-            module_id: 1,
-            token: 0x0600_0001,
+            module_id: ModuleId::from_raw(1),
+            token: Token::from_raw(0x0600_0001),
             name: "Target".into(),
             type_name: "Example.Program".into(),
             signature: vec![0, 0, 1],
@@ -785,12 +784,12 @@ mod tests {
             (LDC_I8, Operand::InlineI8(i64::MIN)),
             (LDC_R4, Operand::ShortInlineR(1.5)),
             (LDC_R8, Operand::InlineR(-2.5)),
-            (CALL, Operand::InlineMethod(0x0a00_0001)),
-            (CALLI, Operand::InlineSig(0x1100_0001)),
-            (BOX, Operand::InlineType(0x0100_0001)),
-            (LDSTR, Operand::InlineString(0x7000_0001)),
-            (LDSFLD, Operand::InlineField(0x0400_0001)),
-            (LDTOKEN, Operand::InlineTok(0x0200_0001)),
+            (CALL, Operand::InlineMethod(Token::from_raw(0x0a00_0001))),
+            (CALLI, Operand::InlineSig(Token::from_raw(0x1100_0001))),
+            (BOX, Operand::InlineType(Token::from_raw(0x0100_0001))),
+            (LDSTR, Operand::InlineString(Token::from_raw(0x7000_0001))),
+            (LDSFLD, Operand::InlineField(Token::from_raw(0x0400_0001))),
+            (LDTOKEN, Operand::InlineTok(Token::from_raw(0x0200_0001))),
             (BR, Operand::InlineBrTarget(0)),
             (SWITCH, Operand::InlineSwitch(2, vec![0])),
         ];
@@ -824,7 +823,7 @@ mod tests {
     #[test]
     fn unrepresentable_small_and_fat_regions_retain_all_raw_clause_information() {
         let mut method = Method::new(&[6, 0x2a]).unwrap();
-        method.header = MethodHeader::fat(true, true, 3, 1, 0x1100_0001);
+        method.header = MethodHeader::fat(true, true, 3, 1, Token::from_raw(0x1100_0001));
         let flags = [0, 1, 2, 4, 8];
         method.sections.push(Section::SmallSection(
             SmallSectionHeader {
