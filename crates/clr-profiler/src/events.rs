@@ -6,7 +6,10 @@
 //! The SDK creates these values, and later versions may add fields: each type is
 //! `#[non_exhaustive]`, so other crates read the fields but cannot build one with a
 //! struct expression or match it without `..`.
-use crate::{ClassId, FunctionId, ModuleId, ObjectId, RejitId};
+use crate::{
+    ClassId, FunctionId, GcGeneration, GcReason, HResult, ModuleId, ObjectId, RejitId, sys,
+};
+use std::fmt;
 
 #[derive(Debug, Clone, Copy)]
 /// A function is about to be compiled; use the accompanying [`crate::JitContext`] for metadata or IL.
@@ -23,8 +26,8 @@ pub struct JitCompilationStarted {
 pub struct JitCompilationFinished {
     /// Opaque CLR `FunctionID`; observing it does not keep the function or module alive.
     pub function_id: FunctionId,
-    /// Native HRESULT: negative values indicate failure; nonnegative values indicate success.
-    pub status: i32,
+    /// The outcome reported by the CLR; check it with [`HResult::is_ok`].
+    pub status: HResult,
 }
 #[derive(Debug, Clone, Copy)]
 /// A module load attempt has completed; inspect `status` before treating it as loaded.
@@ -32,8 +35,8 @@ pub struct JitCompilationFinished {
 pub struct ModuleLoadFinished {
     /// Opaque CLR `ModuleID`; this value does not prevent unloading.
     pub module_id: ModuleId,
-    /// Native HRESULT: negative values indicate failure; nonnegative values indicate success.
-    pub status: i32,
+    /// The outcome reported by the CLR; check it with [`HResult::is_ok`].
+    pub status: HResult,
 }
 #[derive(Debug, Clone, Copy)]
 /// An allocation observed by the CLR allocation callback.
@@ -59,15 +62,123 @@ pub struct RejitCompilationFinished {
     pub function_id: FunctionId,
     /// CLR `ReJITID` identifying this recompilation of the function.
     pub rejit_id: RejitId,
-    /// Native HRESULT: negative values indicate failure; nonnegative values indicate success.
-    pub status: i32,
+    /// The outcome reported by the CLR; check it with [`HResult::is_ok`].
+    pub status: HResult,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 /// The generations and reason reported at the start of a garbage collection.
 #[non_exhaustive]
 pub struct GarbageCollectionStarted<'a> {
-    /// Borrowed native BOOL array indexed by generation; nonzero entries identify collected generations.
-    pub generations: &'a [i32],
-    /// Native `COR_PRF_GC_REASON` value, retained as an integer for forward compatibility.
-    pub reason: u32,
+    /// The generations being collected, borrowed from the CLR for this callback.
+    pub generations: CollectedGenerations<'a>,
+    /// Why the collection started.
+    pub reason: GcReason,
+}
+
+/// The generations a garbage collection covers.
+///
+/// This borrows the flags the CLR reports for the duration of the callback, one per
+/// generation or heap that the runtime knows about.
+///
+/// ```
+/// use clr_profiler::{GarbageCollectionStarted, GcGeneration};
+///
+/// fn is_full_collection(event: &GarbageCollectionStarted<'_>) -> bool {
+///     event.generations.contains(GcGeneration::GEN_2)
+/// }
+///
+/// fn collected(event: &GarbageCollectionStarted<'_>) -> Vec<GcGeneration> {
+///     event.generations.iter().collect()
+/// }
+/// ```
+#[derive(Clone, Copy)]
+pub struct CollectedGenerations<'a> {
+    flags: &'a [sys::BOOL],
+}
+
+impl<'a> CollectedGenerations<'a> {
+    /// Wrap the native flags, one per generation, where nonzero means collected.
+    pub(crate) const fn new(flags: &'a [sys::BOOL]) -> Self {
+        Self { flags }
+    }
+
+    /// Whether `generation` is being collected.
+    ///
+    /// A generation the runtime did not report on is not being collected.
+    #[must_use]
+    pub fn contains(&self, generation: GcGeneration) -> bool {
+        usize::try_from(generation.as_raw())
+            .ok()
+            .and_then(|index| self.flags.get(index))
+            .is_some_and(|&flag| flag != 0)
+    }
+
+    /// The generations being collected, youngest first.
+    pub fn iter(&self) -> impl Iterator<Item = GcGeneration> + use<'a> {
+        self.flags
+            .iter()
+            .zip(0u32..)
+            .filter(|&(&flag, _)| flag != 0)
+            .map(|(_, index)| GcGeneration::from_raw(index))
+    }
+
+    /// How many generations and heaps the runtime reported on, collected or not.
+    #[must_use]
+    pub fn reported(&self) -> usize {
+        self.flags.len()
+    }
+}
+
+/// Formats the collected generations as a list, such as `[GEN_0, GEN_1]`.
+impl fmt::Debug for CollectedGenerations<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collected_generations_follow_the_native_flags() {
+        // Generations 0 and 1 and the pinned object heap; any nonzero flag counts.
+        let generations = CollectedGenerations::new(&[1, -1, 0, 0, 7]);
+        assert!(generations.contains(GcGeneration::GEN_0));
+        assert!(generations.contains(GcGeneration::GEN_1));
+        assert!(!generations.contains(GcGeneration::GEN_2));
+        assert!(!generations.contains(GcGeneration::LARGE_OBJECT_HEAP));
+        assert!(generations.contains(GcGeneration::PINNED_OBJECT_HEAP));
+        assert_eq!(
+            generations.iter().collect::<Vec<_>>(),
+            [
+                GcGeneration::GEN_0,
+                GcGeneration::GEN_1,
+                GcGeneration::PINNED_OBJECT_HEAP
+            ]
+        );
+        assert_eq!(generations.reported(), 5);
+        assert_eq!(
+            format!("{generations:?}"),
+            "[GEN_0, GEN_1, PINNED_OBJECT_HEAP]"
+        );
+    }
+
+    #[test]
+    fn generations_the_runtime_did_not_report_are_not_collected() {
+        let older_runtime = CollectedGenerations::new(&[1, 1, 1, 1]);
+        assert!(!older_runtime.contains(GcGeneration::PINNED_OBJECT_HEAP));
+        assert!(!older_runtime.contains(GcGeneration::from_raw(u32::MAX)));
+        let none = CollectedGenerations::new(&[]);
+        assert_eq!(none.reported(), 0);
+        assert_eq!(none.iter().count(), 0);
+        assert_eq!(format!("{none:?}"), "[]");
+        // A later runtime can report a generation this SDK version has no constant for.
+        let newer_runtime = CollectedGenerations::new(&[0, 0, 0, 0, 0, 1]);
+        assert!(newer_runtime.contains(GcGeneration::from_raw(5)));
+        assert_eq!(
+            newer_runtime.iter().collect::<Vec<_>>(),
+            [GcGeneration::from_raw(5)]
+        );
+    }
 }

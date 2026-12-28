@@ -53,7 +53,7 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     ) -> Result {
         Ok(())
     }
-    /// Observe a completed JIT attempt. Inspect the HRESULT; repeated compilation of a function is possible.
+    /// Observe a completed JIT attempt. Inspect its status; repeated compilation of a function is possible.
     fn jit_compilation_finished(&self, event: crate::JitCompilationFinished) -> Result {
         Ok(())
     }
@@ -81,7 +81,7 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     ) -> Result {
         Ok(())
     }
-    /// Observe collection start. Generation flags borrow CLR storage only for this callback.
+    /// Observe collection start. The collected generations borrow CLR storage only for this callback.
     fn garbage_collection_started(&self, event: crate::GarbageCollectionStarted<'_>) -> Result {
         Ok(())
     }
@@ -93,7 +93,7 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     fn get_rejit_parameters(&self, context: &crate::RejitContext<'_>) -> Result {
         Ok(())
     }
-    /// Observe a completed ReJIT attempt; inspect the HRESULT to determine success.
+    /// Observe a completed ReJIT attempt; inspect its status to determine success.
     fn rejit_compilation_finished(&self, event: crate::RejitCompilationFinished) -> Result {
         Ok(())
     }

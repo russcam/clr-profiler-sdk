@@ -140,7 +140,7 @@ impl ModuleMetadata<'_> {
         let emitter = self
             .emitter()?
             .query_interface::<sys::IMetaDataAssemblyEmit>()
-            .map_err(Error::HResult)?;
+            .map_err(Error::native)?;
         let mut token = 0;
         // SAFETY: the callback protects the destination scope; all input buffers
         // outlive this call. Caller owns identity validity. Native emission copies
@@ -185,7 +185,7 @@ impl ModuleMetadata<'_> {
         let import = self
             .import
             .query_interface::<sys::IMetaDataAssemblyImport>()
-            .map_err(Error::HResult)?;
+            .map_err(Error::native)?;
         let mut token = 0;
         // SAFETY: the callback protects this scope and token is writable mdAssembly storage.
         let status = unsafe { import.GetAssemblyFromScope(&mut token) };
@@ -234,7 +234,7 @@ impl ModuleMetadata<'_> {
         let import = self
             .import
             .query_interface::<sys::IMetaDataAssemblyImport>()
-            .map_err(Error::HResult)?;
+            .map_err(Error::native)?;
         struct Enumeration<'a> {
             import: &'a sys::IMetaDataAssemblyImport,
             handle: sys::HCORENUM,
@@ -431,7 +431,7 @@ fn resize(buffer: &mut Vec<u16>, length: usize) -> Result {
     if length > buffer.len() {
         buffer
             .try_reserve_exact(length - buffer.len())
-            .map_err(|_| Error::HResult(sys::E_OUTOFMEMORY))?;
+            .map_err(|_| Error::native(sys::E_OUTOFMEMORY))?;
         buffer.resize(length, 0);
     }
     Ok(())
@@ -450,7 +450,7 @@ unsafe fn copy_blob(pointer: *mut c_void, length: u32) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(length as usize)
-        .map_err(|_| Error::HResult(sys::E_OUTOFMEMORY))?;
+        .map_err(|_| Error::native(sys::E_OUTOFMEMORY))?;
     // SAFETY: length is bounded and the caller guarantees readable native storage.
     bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(pointer.cast(), length as usize) });
     Ok(bytes)
@@ -540,7 +540,10 @@ mod tests {
     fn failures_and_inconsistent_truncation_are_not_partial_success() {
         // SAFETY: no outputs or borrowed pointers are supplied.
         let failed = unsafe { read_properties(|_| sys::E_FAIL) };
-        assert!(matches!(failed, Err(Error::HResult(sys::E_FAIL))));
+        assert!(matches!(
+            failed,
+            Err(Error::HResult(crate::HResult::E_FAIL))
+        ));
         // SAFETY: no outputs or borrowed pointers are supplied.
         let truncated = unsafe { read_properties(|_| 0x0013_1106) };
         assert!(matches!(truncated, Err(Error::InvalidState)));
@@ -563,7 +566,7 @@ mod tests {
         assert_eq!(manifest_token(sys::CLDB_E_RECORD_NOTFOUND, 0), Ok(None));
         assert_eq!(
             manifest_token(sys::E_FAIL, 0),
-            Err(Error::HResult(sys::E_FAIL))
+            Err(Error::native(sys::E_FAIL))
         );
         assert_eq!(manifest_token(0, 0), Err(Error::InvalidState));
         assert_eq!(manifest_token(0, 0x2000_0000), Err(Error::InvalidState));

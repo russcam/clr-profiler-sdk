@@ -212,7 +212,7 @@ fn read_utf16(mut query: impl FnMut(*mut u16, u32, *mut u32) -> Result) -> Resul
         }
         buffer
             .try_reserve_exact(needed - buffer.len())
-            .map_err(|_| Error::HResult(sys::E_OUTOFMEMORY))?;
+            .map_err(|_| Error::native(sys::E_OUTOFMEMORY))?;
         buffer.resize(needed, 0);
     }
     Err(Error::InvalidState)
@@ -259,8 +259,8 @@ mod tests {
         );
         assert_eq!(calls, 2);
         assert_eq!(
-            read_utf16(|_, _, _| Err(Error::HResult(-1))),
-            Err(Error::HResult(-1))
+            read_utf16(|_, _, _| Err(Error::native(-1))),
+            Err(Error::native(-1))
         );
         assert_eq!(read_utf16(|_, _, _| Ok(())), Ok(String::new()));
     }

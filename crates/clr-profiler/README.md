@@ -99,6 +99,8 @@ Contexts borrow runtime state for the duration of one callback and cannot be sto
 Snapshots such as `MethodInfo`, `ModuleInfo` and `AssemblyMetadata` own their data.
 Runtime identifiers (`ModuleId`, `FunctionId`, `ClassId`, `ObjectId`, `AssemblyId` and `RejitId`) and metadata `Token`s are distinct types, so one kind cannot be passed where another is expected.
 They are observations rather than leases: holding one does not keep a module, type or object alive.
+Other native values are typed too: a status is an `HResult` with `is_ok` and `is_err`, and `RuntimeKind`, `GcReason` and `GcGeneration` name the values the runtime reports.
+Those three are open types with associated constants rather than enums, so a value added by a newer runtime stays representable: match the constants and add a wildcard arm.
 
 Less common callbacks are exposed as `unsafe` `raw_*` trait methods with the native parameters, and the complete native interfaces are available through `clr_profiler::sys`.
 
@@ -113,6 +115,7 @@ Enabling events has a runtime cost of its own, so select only what the profiler 
 ## Errors, panics and shutdown
 
 Callbacks return `Result`, and errors are reported to the runtime as failing `HRESULT`s.
+A failure reported by the runtime is kept verbatim in `Error::HResult`; `HResult::ok` turns a status from the raw interfaces into a `Result` for `?`.
 With the `il` feature, `il::Error` converts into `Error::InvalidIl`, so `?` propagates parser and editor errors from a callback.
 `Error`, the callback event types and the snapshot types are `#[non_exhaustive]`, so later versions can add variants and fields: match `Error` with a wildcard arm.
 A panic in a callback is caught at the native boundary and disables further user callbacks, so the host process keeps running.
