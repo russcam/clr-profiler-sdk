@@ -6,8 +6,7 @@
 use clr_profiler::{
     AssemblyMetadata, Error, Result, Token,
     il::{
-        DecodedInstruction, Instruction, JMP, Method, MethodEditor, Operand, RET, TAILCALL,
-        decode_instructions,
+        DecodedInstruction, Instruction, Method, MethodEditor, Opcode, Operand, decode_instructions,
     },
     prelude::*,
 };
@@ -157,7 +156,7 @@ fn rewrite(original: &[u8], enter: Token, exit: Token) -> Result<Option<(Vec<u8>
     let labels: Vec<_> = editor.labels().collect();
     let first = *labels.first().ok_or(Error::InvalidInput("empty method"))?;
     if editor.instruction(first).is_some_and(|instruction| {
-        instruction.opcode == clr_profiler::il::CALL
+        instruction.opcode == Opcode::CALL
             && matches!(instruction.operand, Operand::InlineMethod(token) if token == enter)
     }) {
         return Ok(None);
@@ -167,10 +166,10 @@ fn rewrite(original: &[u8], enter: Token, exit: Token) -> Result<Option<(Vec<u8>
         let instruction = editor
             .instruction(label)
             .ok_or(Error::InvalidInput("label has no instruction"))?;
-        if instruction.opcode == TAILCALL || instruction.opcode == JMP {
+        if instruction.opcode == Opcode::TAILCALL || instruction.opcode == Opcode::JMP {
             return Err(Error::Unsupported("tail calls and jmp in this example"));
         }
-        if instruction.opcode == RET {
+        if instruction.opcode == Opcode::RET {
             // Keep the old ret's label on the call, so incoming branches/leaves
             // run Exit too. Merely inserting BEFORE ret would let them skip it.
             editor.replace(label, Instruction::call(exit))?;
@@ -196,7 +195,6 @@ export_profiler!(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clr_profiler::il::CALL;
 
     const ENTER: Token = Token::from_raw(0x0a00_0001);
     const EXIT: Token = Token::from_raw(0x0a00_0002);
@@ -209,7 +207,7 @@ mod tests {
         assert_eq!(count, 1);
         let parsed = Method::parse(&body).unwrap();
         assert_eq!(parsed.instructions.len(), 5);
-        assert_eq!(parsed.instructions[0].opcode, CALL);
+        assert_eq!(parsed.instructions[0].opcode, Opcode::CALL);
         assert!(matches!(
             parsed.instructions[2].operand,
             Operand::ShortInlineBrTarget(0)
@@ -218,7 +216,7 @@ mod tests {
             parsed.instructions[3].operand,
             Operand::InlineMethod(EXIT)
         ));
-        assert_eq!(parsed.instructions[4].opcode, RET);
+        assert_eq!(parsed.instructions[4].opcode, Opcode::RET);
         assert!(rewrite(&body, ENTER, EXIT).unwrap().is_none());
     }
 
@@ -232,7 +230,7 @@ mod tests {
         let calls: Vec<_> = parsed
             .instructions
             .iter()
-            .filter(|i| i.opcode == CALL)
+            .filter(|i| i.opcode == Opcode::CALL)
             .collect();
         assert_eq!(calls.len(), 3);
         assert!(matches!(

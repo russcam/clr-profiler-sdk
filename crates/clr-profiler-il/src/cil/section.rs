@@ -31,8 +31,6 @@
 //   DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 //   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-#![allow(non_upper_case_globals)]
-
 use crate::{
     cil::{check_flag, il_u8, il_u16, il_u32},
     error::Error,

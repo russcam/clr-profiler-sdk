@@ -201,6 +201,17 @@ pub enum ControlFlow {
 #[derive(Debug, Eq, PartialEq, Copy, Clone)]
 /// Opcode table metadata, separate from an instruction's operand.
 ///
+/// Each table entry is an associated constant, such as [`Opcode::CALL`], so an opcode can
+/// be compared and matched by name:
+///
+/// ```
+/// use clr_profiler_il::{Instruction, Opcode};
+///
+/// let instruction = Instruction::ret();
+/// assert_eq!(instruction.opcode, Opcode::RET);
+/// assert!(matches!(instruction.opcode, Opcode::RET | Opcode::THROW));
+/// ```
+///
 /// Reserved entries are retained to match the source table; a lookup is not IL validation.
 pub struct Opcode {
     /// Textual IL mnemonic, including a trailing dot for instruction prefixes.
@@ -254,303 +265,303 @@ impl Opcode {
     /// This is not instruction validation; `0xFE` requires [`Self::from_byte_pair`].
     pub fn from_byte(byte: u8) -> Self {
         match byte {
-            0x00 => NOP,
-            0x01 => BREAK,
-            0x02 => LDARG_0,
-            0x03 => LDARG_1,
-            0x04 => LDARG_2,
-            0x05 => LDARG_3,
-            0x06 => LDLOC_0,
-            0x07 => LDLOC_1,
-            0x08 => LDLOC_2,
-            0x09 => LDLOC_3,
-            0x0A => STLOC_0,
-            0x0B => STLOC_1,
-            0x0C => STLOC_2,
-            0x0D => STLOC_3,
-            0x0E => LDARG_S,
-            0x0F => LDARGA_S,
-            0x10 => STARG_S,
-            0x11 => LDLOC_S,
-            0x12 => LDLOCA_S,
-            0x13 => STLOC_S,
-            0x14 => LDNULL,
-            0x15 => LDC_I4_M1,
-            0x16 => LDC_I4_0,
-            0x17 => LDC_I4_1,
-            0x18 => LDC_I4_2,
-            0x19 => LDC_I4_3,
-            0x1A => LDC_I4_4,
-            0x1B => LDC_I4_5,
-            0x1C => LDC_I4_6,
-            0x1D => LDC_I4_7,
-            0x1E => LDC_I4_8,
-            0x1F => LDC_I4_S,
-            0x20 => LDC_I4,
-            0x21 => LDC_I8,
-            0x22 => LDC_R4,
-            0x23 => LDC_R8,
-            0x24 => UNUSED49,
-            0x25 => DUP,
-            0x26 => POP,
-            0x27 => JMP,
-            0x28 => CALL,
-            0x29 => CALLI,
-            0x2A => RET,
-            0x2B => BR_S,
-            0x2C => BRFALSE_S,
-            0x2D => BRTRUE_S,
-            0x2E => BEQ_S,
-            0x2F => BGE_S,
-            0x30 => BGT_S,
-            0x31 => BLE_S,
-            0x32 => BLT_S,
-            0x33 => BNE_UN_S,
-            0x34 => BGE_UN_S,
-            0x35 => BGT_UN_S,
-            0x36 => BLE_UN_S,
-            0x37 => BLT_UN_S,
-            0x38 => BR,
-            0x39 => BRFALSE,
-            0x3A => BRTRUE,
-            0x3B => BEQ,
-            0x3C => BGE,
-            0x3D => BGT,
-            0x3E => BLE,
-            0x3F => BLT,
-            0x40 => BNE_UN,
-            0x41 => BGE_UN,
-            0x42 => BGT_UN,
-            0x43 => BLE_UN,
-            0x44 => BLT_UN,
-            0x45 => SWITCH,
-            0x46 => LDIND_I1,
-            0x47 => LDIND_U1,
-            0x48 => LDIND_I2,
-            0x49 => LDIND_U2,
-            0x4A => LDIND_I4,
-            0x4B => LDIND_U4,
-            0x4C => LDIND_I8,
-            0x4D => LDIND_I,
-            0x4E => LDIND_R4,
-            0x4F => LDIND_R8,
-            0x50 => LDIND_REF,
-            0x51 => STIND_REF,
-            0x52 => STIND_I1,
-            0x53 => STIND_I2,
-            0x54 => STIND_I4,
-            0x55 => STIND_I8,
-            0x56 => STIND_R4,
-            0x57 => STIND_R8,
-            0x58 => ADD,
-            0x59 => SUB,
-            0x5A => MUL,
-            0x5B => DIV,
-            0x5C => DIV_UN,
-            0x5D => REM,
-            0x5E => REM_UN,
-            0x5F => AND,
-            0x60 => OR,
-            0x61 => XOR,
-            0x62 => SHL,
-            0x63 => SHR,
-            0x64 => SHR_UN,
-            0x65 => NEG,
-            0x66 => NOT,
-            0x67 => CONV_I1,
-            0x68 => CONV_I2,
-            0x69 => CONV_I4,
-            0x6A => CONV_I8,
-            0x6B => CONV_R4,
-            0x6C => CONV_R8,
-            0x6D => CONV_U4,
-            0x6E => CONV_U8,
-            0x6F => CALLVIRT,
-            0x70 => CPOBJ,
-            0x71 => LDOBJ,
-            0x72 => LDSTR,
-            0x73 => NEWOBJ,
-            0x74 => CASTCLASS,
-            0x75 => ISINST,
-            0x76 => CONV_R_UN,
-            0x77 => UNUSED58,
-            0x78 => UNUSED1,
-            0x79 => UNBOX,
-            0x7A => THROW,
-            0x7B => LDFLD,
-            0x7C => LDFLDA,
-            0x7D => STFLD,
-            0x7E => LDSFLD,
-            0x7F => LDSFLDA,
-            0x80 => STSFLD,
-            0x81 => STOBJ,
-            0x82 => CONV_OVF_I1_UN,
-            0x83 => CONV_OVF_I2_UN,
-            0x84 => CONV_OVF_I4_UN,
-            0x85 => CONV_OVF_I8_UN,
-            0x86 => CONV_OVF_U1_UN,
-            0x87 => CONV_OVF_U2_UN,
-            0x88 => CONV_OVF_U4_UN,
-            0x89 => CONV_OVF_U8_UN,
-            0x8A => CONV_OVF_I_UN,
-            0x8B => CONV_OVF_U_UN,
-            0x8C => BOX,
-            0x8D => NEWARR,
-            0x8E => LDLEN,
-            0x8F => LDELEMA,
-            0x90 => LDELEM_I1,
-            0x91 => LDELEM_U1,
-            0x92 => LDELEM_I2,
-            0x93 => LDELEM_U2,
-            0x94 => LDELEM_I4,
-            0x95 => LDELEM_U4,
-            0x96 => LDELEM_I8,
-            0x97 => LDELEM_I,
-            0x98 => LDELEM_R4,
-            0x99 => LDELEM_R8,
-            0x9A => LDELEM_REF,
-            0x9B => STELEM_I,
-            0x9C => STELEM_I1,
-            0x9D => STELEM_I2,
-            0x9E => STELEM_I4,
-            0x9F => STELEM_I8,
-            0xA0 => STELEM_R4,
-            0xA1 => STELEM_R8,
-            0xA2 => STELEM_REF,
-            0xA3 => LDELEM,
-            0xA4 => STELEM,
-            0xA5 => UNBOX_ANY,
-            0xA6 => UNUSED5,
-            0xA7 => UNUSED6,
-            0xA8 => UNUSED7,
-            0xA9 => UNUSED8,
-            0xAA => UNUSED9,
-            0xAB => UNUSED10,
-            0xAC => UNUSED11,
-            0xAD => UNUSED12,
-            0xAE => UNUSED13,
-            0xAF => UNUSED14,
-            0xB0 => UNUSED15,
-            0xB1 => UNUSED16,
-            0xB2 => UNUSED17,
-            0xB3 => CONV_OVF_I1,
-            0xB4 => CONV_OVF_U1,
-            0xB5 => CONV_OVF_I2,
-            0xB6 => CONV_OVF_U2,
-            0xB7 => CONV_OVF_I4,
-            0xB8 => CONV_OVF_U4,
-            0xB9 => CONV_OVF_I8,
-            0xBA => CONV_OVF_U8,
-            0xBB => UNUSED50,
-            0xBC => UNUSED18,
-            0xBD => UNUSED19,
-            0xBE => UNUSED20,
-            0xBF => UNUSED21,
-            0xC0 => UNUSED22,
-            0xC1 => UNUSED23,
-            0xC2 => REFANYVAL,
-            0xC3 => CKFINITE,
-            0xC4 => UNUSED24,
-            0xC5 => UNUSED25,
-            0xC6 => MKREFANY,
-            0xC7 => UNUSED59,
-            0xC8 => UNUSED60,
-            0xC9 => UNUSED61,
-            0xCA => UNUSED62,
-            0xCB => UNUSED63,
-            0xCC => UNUSED64,
-            0xCD => UNUSED65,
-            0xCE => UNUSED66,
-            0xCF => UNUSED67,
-            0xD0 => LDTOKEN,
-            0xD1 => CONV_U2,
-            0xD2 => CONV_U1,
-            0xD3 => CONV_I,
-            0xD4 => CONV_OVF_I,
-            0xD5 => CONV_OVF_U,
-            0xD6 => ADD_OVF,
-            0xD7 => ADD_OVF_UN,
-            0xD8 => MUL_OVF,
-            0xD9 => MUL_OVF_UN,
-            0xDA => SUB_OVF,
-            0xDB => SUB_OVF_UN,
-            0xDC => ENDFINALLY,
-            0xDD => LEAVE,
-            0xDE => LEAVE_S,
-            0xDF => STIND_I,
-            0xE0 => CONV_U,
-            0xE1 => UNUSED26,
-            0xE2 => UNUSED27,
-            0xE3 => UNUSED28,
-            0xE4 => UNUSED29,
-            0xE5 => UNUSED30,
-            0xE6 => UNUSED31,
-            0xE7 => UNUSED32,
-            0xE8 => UNUSED33,
-            0xE9 => UNUSED34,
-            0xEA => UNUSED35,
-            0xEB => UNUSED36,
-            0xEC => UNUSED37,
-            0xED => UNUSED38,
-            0xEE => UNUSED39,
-            0xEF => UNUSED40,
-            0xF0 => UNUSED41,
-            0xF1 => UNUSED42,
-            0xF2 => UNUSED43,
-            0xF3 => UNUSED44,
-            0xF4 => UNUSED45,
-            0xF5 => UNUSED46,
-            0xF6 => UNUSED47,
-            0xF7 => UNUSED48,
-            0xF8 => PREFIX7,
-            0xF9 => PREFIX6,
-            0xFA => PREFIX5,
-            0xFB => PREFIX4,
-            0xFC => PREFIX3,
-            0xFD => PREFIX2,
-            0xFE => PREFIX1,
-            0xFF => PREFIXREF,
+            0x00 => Self::NOP,
+            0x01 => Self::BREAK,
+            0x02 => Self::LDARG_0,
+            0x03 => Self::LDARG_1,
+            0x04 => Self::LDARG_2,
+            0x05 => Self::LDARG_3,
+            0x06 => Self::LDLOC_0,
+            0x07 => Self::LDLOC_1,
+            0x08 => Self::LDLOC_2,
+            0x09 => Self::LDLOC_3,
+            0x0A => Self::STLOC_0,
+            0x0B => Self::STLOC_1,
+            0x0C => Self::STLOC_2,
+            0x0D => Self::STLOC_3,
+            0x0E => Self::LDARG_S,
+            0x0F => Self::LDARGA_S,
+            0x10 => Self::STARG_S,
+            0x11 => Self::LDLOC_S,
+            0x12 => Self::LDLOCA_S,
+            0x13 => Self::STLOC_S,
+            0x14 => Self::LDNULL,
+            0x15 => Self::LDC_I4_M1,
+            0x16 => Self::LDC_I4_0,
+            0x17 => Self::LDC_I4_1,
+            0x18 => Self::LDC_I4_2,
+            0x19 => Self::LDC_I4_3,
+            0x1A => Self::LDC_I4_4,
+            0x1B => Self::LDC_I4_5,
+            0x1C => Self::LDC_I4_6,
+            0x1D => Self::LDC_I4_7,
+            0x1E => Self::LDC_I4_8,
+            0x1F => Self::LDC_I4_S,
+            0x20 => Self::LDC_I4,
+            0x21 => Self::LDC_I8,
+            0x22 => Self::LDC_R4,
+            0x23 => Self::LDC_R8,
+            0x24 => Self::UNUSED49,
+            0x25 => Self::DUP,
+            0x26 => Self::POP,
+            0x27 => Self::JMP,
+            0x28 => Self::CALL,
+            0x29 => Self::CALLI,
+            0x2A => Self::RET,
+            0x2B => Self::BR_S,
+            0x2C => Self::BRFALSE_S,
+            0x2D => Self::BRTRUE_S,
+            0x2E => Self::BEQ_S,
+            0x2F => Self::BGE_S,
+            0x30 => Self::BGT_S,
+            0x31 => Self::BLE_S,
+            0x32 => Self::BLT_S,
+            0x33 => Self::BNE_UN_S,
+            0x34 => Self::BGE_UN_S,
+            0x35 => Self::BGT_UN_S,
+            0x36 => Self::BLE_UN_S,
+            0x37 => Self::BLT_UN_S,
+            0x38 => Self::BR,
+            0x39 => Self::BRFALSE,
+            0x3A => Self::BRTRUE,
+            0x3B => Self::BEQ,
+            0x3C => Self::BGE,
+            0x3D => Self::BGT,
+            0x3E => Self::BLE,
+            0x3F => Self::BLT,
+            0x40 => Self::BNE_UN,
+            0x41 => Self::BGE_UN,
+            0x42 => Self::BGT_UN,
+            0x43 => Self::BLE_UN,
+            0x44 => Self::BLT_UN,
+            0x45 => Self::SWITCH,
+            0x46 => Self::LDIND_I1,
+            0x47 => Self::LDIND_U1,
+            0x48 => Self::LDIND_I2,
+            0x49 => Self::LDIND_U2,
+            0x4A => Self::LDIND_I4,
+            0x4B => Self::LDIND_U4,
+            0x4C => Self::LDIND_I8,
+            0x4D => Self::LDIND_I,
+            0x4E => Self::LDIND_R4,
+            0x4F => Self::LDIND_R8,
+            0x50 => Self::LDIND_REF,
+            0x51 => Self::STIND_REF,
+            0x52 => Self::STIND_I1,
+            0x53 => Self::STIND_I2,
+            0x54 => Self::STIND_I4,
+            0x55 => Self::STIND_I8,
+            0x56 => Self::STIND_R4,
+            0x57 => Self::STIND_R8,
+            0x58 => Self::ADD,
+            0x59 => Self::SUB,
+            0x5A => Self::MUL,
+            0x5B => Self::DIV,
+            0x5C => Self::DIV_UN,
+            0x5D => Self::REM,
+            0x5E => Self::REM_UN,
+            0x5F => Self::AND,
+            0x60 => Self::OR,
+            0x61 => Self::XOR,
+            0x62 => Self::SHL,
+            0x63 => Self::SHR,
+            0x64 => Self::SHR_UN,
+            0x65 => Self::NEG,
+            0x66 => Self::NOT,
+            0x67 => Self::CONV_I1,
+            0x68 => Self::CONV_I2,
+            0x69 => Self::CONV_I4,
+            0x6A => Self::CONV_I8,
+            0x6B => Self::CONV_R4,
+            0x6C => Self::CONV_R8,
+            0x6D => Self::CONV_U4,
+            0x6E => Self::CONV_U8,
+            0x6F => Self::CALLVIRT,
+            0x70 => Self::CPOBJ,
+            0x71 => Self::LDOBJ,
+            0x72 => Self::LDSTR,
+            0x73 => Self::NEWOBJ,
+            0x74 => Self::CASTCLASS,
+            0x75 => Self::ISINST,
+            0x76 => Self::CONV_R_UN,
+            0x77 => Self::UNUSED58,
+            0x78 => Self::UNUSED1,
+            0x79 => Self::UNBOX,
+            0x7A => Self::THROW,
+            0x7B => Self::LDFLD,
+            0x7C => Self::LDFLDA,
+            0x7D => Self::STFLD,
+            0x7E => Self::LDSFLD,
+            0x7F => Self::LDSFLDA,
+            0x80 => Self::STSFLD,
+            0x81 => Self::STOBJ,
+            0x82 => Self::CONV_OVF_I1_UN,
+            0x83 => Self::CONV_OVF_I2_UN,
+            0x84 => Self::CONV_OVF_I4_UN,
+            0x85 => Self::CONV_OVF_I8_UN,
+            0x86 => Self::CONV_OVF_U1_UN,
+            0x87 => Self::CONV_OVF_U2_UN,
+            0x88 => Self::CONV_OVF_U4_UN,
+            0x89 => Self::CONV_OVF_U8_UN,
+            0x8A => Self::CONV_OVF_I_UN,
+            0x8B => Self::CONV_OVF_U_UN,
+            0x8C => Self::BOX,
+            0x8D => Self::NEWARR,
+            0x8E => Self::LDLEN,
+            0x8F => Self::LDELEMA,
+            0x90 => Self::LDELEM_I1,
+            0x91 => Self::LDELEM_U1,
+            0x92 => Self::LDELEM_I2,
+            0x93 => Self::LDELEM_U2,
+            0x94 => Self::LDELEM_I4,
+            0x95 => Self::LDELEM_U4,
+            0x96 => Self::LDELEM_I8,
+            0x97 => Self::LDELEM_I,
+            0x98 => Self::LDELEM_R4,
+            0x99 => Self::LDELEM_R8,
+            0x9A => Self::LDELEM_REF,
+            0x9B => Self::STELEM_I,
+            0x9C => Self::STELEM_I1,
+            0x9D => Self::STELEM_I2,
+            0x9E => Self::STELEM_I4,
+            0x9F => Self::STELEM_I8,
+            0xA0 => Self::STELEM_R4,
+            0xA1 => Self::STELEM_R8,
+            0xA2 => Self::STELEM_REF,
+            0xA3 => Self::LDELEM,
+            0xA4 => Self::STELEM,
+            0xA5 => Self::UNBOX_ANY,
+            0xA6 => Self::UNUSED5,
+            0xA7 => Self::UNUSED6,
+            0xA8 => Self::UNUSED7,
+            0xA9 => Self::UNUSED8,
+            0xAA => Self::UNUSED9,
+            0xAB => Self::UNUSED10,
+            0xAC => Self::UNUSED11,
+            0xAD => Self::UNUSED12,
+            0xAE => Self::UNUSED13,
+            0xAF => Self::UNUSED14,
+            0xB0 => Self::UNUSED15,
+            0xB1 => Self::UNUSED16,
+            0xB2 => Self::UNUSED17,
+            0xB3 => Self::CONV_OVF_I1,
+            0xB4 => Self::CONV_OVF_U1,
+            0xB5 => Self::CONV_OVF_I2,
+            0xB6 => Self::CONV_OVF_U2,
+            0xB7 => Self::CONV_OVF_I4,
+            0xB8 => Self::CONV_OVF_U4,
+            0xB9 => Self::CONV_OVF_I8,
+            0xBA => Self::CONV_OVF_U8,
+            0xBB => Self::UNUSED50,
+            0xBC => Self::UNUSED18,
+            0xBD => Self::UNUSED19,
+            0xBE => Self::UNUSED20,
+            0xBF => Self::UNUSED21,
+            0xC0 => Self::UNUSED22,
+            0xC1 => Self::UNUSED23,
+            0xC2 => Self::REFANYVAL,
+            0xC3 => Self::CKFINITE,
+            0xC4 => Self::UNUSED24,
+            0xC5 => Self::UNUSED25,
+            0xC6 => Self::MKREFANY,
+            0xC7 => Self::UNUSED59,
+            0xC8 => Self::UNUSED60,
+            0xC9 => Self::UNUSED61,
+            0xCA => Self::UNUSED62,
+            0xCB => Self::UNUSED63,
+            0xCC => Self::UNUSED64,
+            0xCD => Self::UNUSED65,
+            0xCE => Self::UNUSED66,
+            0xCF => Self::UNUSED67,
+            0xD0 => Self::LDTOKEN,
+            0xD1 => Self::CONV_U2,
+            0xD2 => Self::CONV_U1,
+            0xD3 => Self::CONV_I,
+            0xD4 => Self::CONV_OVF_I,
+            0xD5 => Self::CONV_OVF_U,
+            0xD6 => Self::ADD_OVF,
+            0xD7 => Self::ADD_OVF_UN,
+            0xD8 => Self::MUL_OVF,
+            0xD9 => Self::MUL_OVF_UN,
+            0xDA => Self::SUB_OVF,
+            0xDB => Self::SUB_OVF_UN,
+            0xDC => Self::ENDFINALLY,
+            0xDD => Self::LEAVE,
+            0xDE => Self::LEAVE_S,
+            0xDF => Self::STIND_I,
+            0xE0 => Self::CONV_U,
+            0xE1 => Self::UNUSED26,
+            0xE2 => Self::UNUSED27,
+            0xE3 => Self::UNUSED28,
+            0xE4 => Self::UNUSED29,
+            0xE5 => Self::UNUSED30,
+            0xE6 => Self::UNUSED31,
+            0xE7 => Self::UNUSED32,
+            0xE8 => Self::UNUSED33,
+            0xE9 => Self::UNUSED34,
+            0xEA => Self::UNUSED35,
+            0xEB => Self::UNUSED36,
+            0xEC => Self::UNUSED37,
+            0xED => Self::UNUSED38,
+            0xEE => Self::UNUSED39,
+            0xEF => Self::UNUSED40,
+            0xF0 => Self::UNUSED41,
+            0xF1 => Self::UNUSED42,
+            0xF2 => Self::UNUSED43,
+            0xF3 => Self::UNUSED44,
+            0xF4 => Self::UNUSED45,
+            0xF5 => Self::UNUSED46,
+            0xF6 => Self::UNUSED47,
+            0xF7 => Self::UNUSED48,
+            0xF8 => Self::PREFIX7,
+            0xF9 => Self::PREFIX6,
+            0xFA => Self::PREFIX5,
+            0xFB => Self::PREFIX4,
+            0xFC => Self::PREFIX3,
+            0xFD => Self::PREFIX2,
+            0xFE => Self::PREFIX1,
+            0xFF => Self::PREFIXREF,
         }
     }
     /// Look up a two-byte entry, including reserved encodings in the table.
     /// Returns [`Error::InvalidCilOpcode`] for pairs absent from the table.
     pub fn from_byte_pair(pair: (u8, u8)) -> Result<Self, Error> {
         match pair {
-            (0xFE, 0x00) => Ok(ARGLIST),
-            (0xFE, 0x01) => Ok(CEQ),
-            (0xFE, 0x02) => Ok(CGT),
-            (0xFE, 0x03) => Ok(CGT_UN),
-            (0xFE, 0x04) => Ok(CLT),
-            (0xFE, 0x05) => Ok(CLT_UN),
-            (0xFE, 0x06) => Ok(LDFTN),
-            (0xFE, 0x07) => Ok(LDVIRTFTN),
-            (0xFE, 0x08) => Ok(UNUSED56),
-            (0xFE, 0x09) => Ok(LDARG),
-            (0xFE, 0x0A) => Ok(LDARGA),
-            (0xFE, 0x0B) => Ok(STARG),
-            (0xFE, 0x0C) => Ok(LDLOC),
-            (0xFE, 0x0D) => Ok(LDLOCA),
-            (0xFE, 0x0E) => Ok(STLOC),
-            (0xFE, 0x0F) => Ok(LOCALLOC),
-            (0xFE, 0x10) => Ok(UNUSED57),
-            (0xFE, 0x11) => Ok(ENDFILTER),
-            (0xFE, 0x12) => Ok(UNALIGNED),
-            (0xFE, 0x13) => Ok(VOLATILE),
-            (0xFE, 0x14) => Ok(TAILCALL),
-            (0xFE, 0x15) => Ok(INITOBJ),
-            (0xFE, 0x16) => Ok(CONSTRAINED),
-            (0xFE, 0x17) => Ok(CPBLK),
-            (0xFE, 0x18) => Ok(INITBLK),
-            (0xFE, 0x19) => Ok(UNUSED69),
-            (0xFE, 0x1A) => Ok(RETHROW),
-            (0xFE, 0x1B) => Ok(UNUSED51),
-            (0xFE, 0x1C) => Ok(SIZEOF),
-            (0xFE, 0x1D) => Ok(REFANYTYPE),
-            (0xFE, 0x1E) => Ok(READONLY),
-            (0xFE, 0x1F) => Ok(UNUSED53),
-            (0xFE, 0x20) => Ok(UNUSED54),
-            (0xFE, 0x21) => Ok(UNUSED55),
-            (0xFE, 0x22) => Ok(UNUSED70),
+            (0xFE, 0x00) => Ok(Self::ARGLIST),
+            (0xFE, 0x01) => Ok(Self::CEQ),
+            (0xFE, 0x02) => Ok(Self::CGT),
+            (0xFE, 0x03) => Ok(Self::CGT_UN),
+            (0xFE, 0x04) => Ok(Self::CLT),
+            (0xFE, 0x05) => Ok(Self::CLT_UN),
+            (0xFE, 0x06) => Ok(Self::LDFTN),
+            (0xFE, 0x07) => Ok(Self::LDVIRTFTN),
+            (0xFE, 0x08) => Ok(Self::UNUSED56),
+            (0xFE, 0x09) => Ok(Self::LDARG),
+            (0xFE, 0x0A) => Ok(Self::LDARGA),
+            (0xFE, 0x0B) => Ok(Self::STARG),
+            (0xFE, 0x0C) => Ok(Self::LDLOC),
+            (0xFE, 0x0D) => Ok(Self::LDLOCA),
+            (0xFE, 0x0E) => Ok(Self::STLOC),
+            (0xFE, 0x0F) => Ok(Self::LOCALLOC),
+            (0xFE, 0x10) => Ok(Self::UNUSED57),
+            (0xFE, 0x11) => Ok(Self::ENDFILTER),
+            (0xFE, 0x12) => Ok(Self::UNALIGNED),
+            (0xFE, 0x13) => Ok(Self::VOLATILE),
+            (0xFE, 0x14) => Ok(Self::TAILCALL),
+            (0xFE, 0x15) => Ok(Self::INITOBJ),
+            (0xFE, 0x16) => Ok(Self::CONSTRAINED),
+            (0xFE, 0x17) => Ok(Self::CPBLK),
+            (0xFE, 0x18) => Ok(Self::INITBLK),
+            (0xFE, 0x19) => Ok(Self::UNUSED69),
+            (0xFE, 0x1A) => Ok(Self::RETHROW),
+            (0xFE, 0x1B) => Ok(Self::UNUSED51),
+            (0xFE, 0x1C) => Ok(Self::SIZEOF),
+            (0xFE, 0x1D) => Ok(Self::REFANYTYPE),
+            (0xFE, 0x1E) => Ok(Self::READONLY),
+            (0xFE, 0x1F) => Ok(Self::UNUSED53),
+            (0xFE, 0x20) => Ok(Self::UNUSED54),
+            (0xFE, 0x21) => Ok(Self::UNUSED55),
+            (0xFE, 0x22) => Ok(Self::UNUSED70),
             _ => Err(Error::InvalidCilOpcode),
         }
     }
@@ -559,19 +570,19 @@ impl Opcode {
     /// `leave.s` is not widened here; [`crate::MethodEditor`] relocates it separately.
     pub fn short_to_long_form(opcode: Opcode) -> Opcode {
         match opcode {
-            BRFALSE_S => BRFALSE,
-            BRTRUE_S => BRTRUE,
-            BEQ_S => BEQ,
-            BGE_S => BGE,
-            BGT_S => BGT,
-            BLE_S => BLE,
-            BLT_S => BLT,
-            BR_S => BR,
-            BGE_UN_S => BGE_UN,
-            BGT_UN_S => BGT_UN,
-            BLE_UN_S => BLE_UN,
-            BLT_UN_S => BLT_UN,
-            BNE_UN_S => BNE_UN,
+            Self::BRFALSE_S => Self::BRFALSE,
+            Self::BRTRUE_S => Self::BRTRUE,
+            Self::BEQ_S => Self::BEQ,
+            Self::BGE_S => Self::BGE,
+            Self::BGT_S => Self::BGT,
+            Self::BLE_S => Self::BLE,
+            Self::BLT_S => Self::BLT,
+            Self::BR_S => Self::BR,
+            Self::BGE_UN_S => Self::BGE_UN,
+            Self::BGT_UN_S => Self::BGT_UN,
+            Self::BLE_UN_S => Self::BLE_UN,
+            Self::BLT_UN_S => Self::BLT_UN,
+            Self::BNE_UN_S => Self::BNE_UN,
             _ => opcode,
         }
     }
@@ -581,2112 +592,2118 @@ use self::{
     ControlFlow::*, OpcodeKind::*, OperandParams::*, StackBehaviorPop::*, StackBehaviorPush::*,
 };
 
-/// `nop` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const NOP: Opcode = Opcode::new(
-    "nop", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0x00, Next,
-);
-/// `break` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const BREAK: Opcode = Opcode::new(
-    "break", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0x01, Break,
-);
-/// `ldarg.0` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDARG_0: Opcode = Opcode::new(
-    "ldarg.0", Pop0, Push1, InlineNone, Macro, 1, 0xFF, 0x02, Next,
-);
-/// `ldarg.1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDARG_1: Opcode = Opcode::new(
-    "ldarg.1", Pop0, Push1, InlineNone, Macro, 1, 0xFF, 0x03, Next,
-);
-/// `ldarg.2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDARG_2: Opcode = Opcode::new(
-    "ldarg.2", Pop0, Push1, InlineNone, Macro, 1, 0xFF, 0x04, Next,
-);
-/// `ldarg.3` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDARG_3: Opcode = Opcode::new(
-    "ldarg.3", Pop0, Push1, InlineNone, Macro, 1, 0xFF, 0x05, Next,
-);
-/// `ldloc.0` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDLOC_0: Opcode = Opcode::new(
-    "ldloc.0", Pop0, Push1, InlineNone, Macro, 1, 0xFF, 0x06, Next,
-);
-/// `ldloc.1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDLOC_1: Opcode = Opcode::new(
-    "ldloc.1", Pop0, Push1, InlineNone, Macro, 1, 0xFF, 0x07, Next,
-);
-/// `ldloc.2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDLOC_2: Opcode = Opcode::new(
-    "ldloc.2", Pop0, Push1, InlineNone, Macro, 1, 0xFF, 0x08, Next,
-);
-/// `ldloc.3` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDLOC_3: Opcode = Opcode::new(
-    "ldloc.3", Pop0, Push1, InlineNone, Macro, 1, 0xFF, 0x09, Next,
-);
-/// `stloc.0` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STLOC_0: Opcode = Opcode::new(
-    "stloc.0", Pop1, Push0, InlineNone, Macro, 1, 0xFF, 0x0A, Next,
-);
-/// `stloc.1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STLOC_1: Opcode = Opcode::new(
-    "stloc.1", Pop1, Push0, InlineNone, Macro, 1, 0xFF, 0x0B, Next,
-);
-/// `stloc.2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STLOC_2: Opcode = Opcode::new(
-    "stloc.2", Pop1, Push0, InlineNone, Macro, 1, 0xFF, 0x0C, Next,
-);
-/// `stloc.3` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STLOC_3: Opcode = Opcode::new(
-    "stloc.3", Pop1, Push0, InlineNone, Macro, 1, 0xFF, 0x0D, Next,
-);
-/// `ldarg.s` opcode with a [`OperandParams::ShortInlineVar`] operand, from the pinned `opcode.def` table.
-pub const LDARG_S: Opcode = Opcode::new(
-    "ldarg.s",
-    Pop0,
-    Push1,
-    ShortInlineVar,
-    Macro,
-    1,
-    0xFF,
-    0x0E,
-    Next,
-);
-/// `ldarga.s` opcode with a [`OperandParams::ShortInlineVar`] operand, from the pinned `opcode.def` table.
-pub const LDARGA_S: Opcode = Opcode::new(
-    "ldarga.s",
-    Pop0,
-    PushI,
-    ShortInlineVar,
-    Macro,
-    1,
-    0xFF,
-    0x0F,
-    Next,
-);
-/// `starg.s` opcode with a [`OperandParams::ShortInlineVar`] operand, from the pinned `opcode.def` table.
-pub const STARG_S: Opcode = Opcode::new(
-    "starg.s",
-    Pop1,
-    Push0,
-    ShortInlineVar,
-    Macro,
-    1,
-    0xFF,
-    0x10,
-    Next,
-);
-/// `ldloc.s` opcode with a [`OperandParams::ShortInlineVar`] operand, from the pinned `opcode.def` table.
-pub const LDLOC_S: Opcode = Opcode::new(
-    "ldloc.s",
-    Pop0,
-    Push1,
-    ShortInlineVar,
-    Macro,
-    1,
-    0xFF,
-    0x11,
-    Next,
-);
-/// `ldloca.s` opcode with a [`OperandParams::ShortInlineVar`] operand, from the pinned `opcode.def` table.
-pub const LDLOCA_S: Opcode = Opcode::new(
-    "ldloca.s",
-    Pop0,
-    PushI,
-    ShortInlineVar,
-    Macro,
-    1,
-    0xFF,
-    0x12,
-    Next,
-);
-/// `stloc.s` opcode with a [`OperandParams::ShortInlineVar`] operand, from the pinned `opcode.def` table.
-pub const STLOC_S: Opcode = Opcode::new(
-    "stloc.s",
-    Pop1,
-    Push0,
-    ShortInlineVar,
-    Macro,
-    1,
-    0xFF,
-    0x13,
-    Next,
-);
-/// `ldnull` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDNULL: Opcode = Opcode::new(
-    "ldnull", Pop0, PushRef, InlineNone, Primitive, 1, 0xFF, 0x14, Next,
-);
-/// `ldc.i4.m1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDC_I4_M1: Opcode = Opcode::new(
-    "ldc.i4.m1",
-    Pop0,
-    PushI,
-    InlineNone,
-    Macro,
-    1,
-    0xFF,
-    0x15,
-    Next,
-);
-/// `ldc.i4.0` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDC_I4_0: Opcode = Opcode::new(
-    "ldc.i4.0", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x16, Next,
-);
-/// `ldc.i4.1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDC_I4_1: Opcode = Opcode::new(
-    "ldc.i4.1", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x17, Next,
-);
-/// `ldc.i4.2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDC_I4_2: Opcode = Opcode::new(
-    "ldc.i4.2", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x18, Next,
-);
-/// `ldc.i4.3` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDC_I4_3: Opcode = Opcode::new(
-    "ldc.i4.3", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x19, Next,
-);
-/// `ldc.i4.4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDC_I4_4: Opcode = Opcode::new(
-    "ldc.i4.4", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x1A, Next,
-);
-/// `ldc.i4.5` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDC_I4_5: Opcode = Opcode::new(
-    "ldc.i4.5", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x1B, Next,
-);
-/// `ldc.i4.6` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDC_I4_6: Opcode = Opcode::new(
-    "ldc.i4.6", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x1C, Next,
-);
-/// `ldc.i4.7` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDC_I4_7: Opcode = Opcode::new(
-    "ldc.i4.7", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x1D, Next,
-);
-/// `ldc.i4.8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDC_I4_8: Opcode = Opcode::new(
-    "ldc.i4.8", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x1E, Next,
-);
-/// `ldc.i4.s` opcode with a [`OperandParams::ShortInlineI`] operand, from the pinned `opcode.def` table.
-pub const LDC_I4_S: Opcode = Opcode::new(
-    "ldc.i4.s",
-    Pop0,
-    PushI,
-    ShortInlineI,
-    Macro,
-    1,
-    0xFF,
-    0x1F,
-    Next,
-);
-/// `ldc.i4` opcode with a [`OperandParams::InlineI`] operand, from the pinned `opcode.def` table.
-pub const LDC_I4: Opcode = Opcode::new(
-    "ldc.i4", Pop0, PushI, InlineI, Primitive, 1, 0xFF, 0x20, Next,
-);
-/// `ldc.i8` opcode with a [`OperandParams::InlineI8`] operand, from the pinned `opcode.def` table.
-pub const LDC_I8: Opcode = Opcode::new(
-    "ldc.i8", Pop0, PushI8, InlineI8, Primitive, 1, 0xFF, 0x21, Next,
-);
-/// `ldc.r4` opcode with a [`OperandParams::ShortInlineR`] operand, from the pinned `opcode.def` table.
-pub const LDC_R4: Opcode = Opcode::new(
-    "ldc.r4",
-    Pop0,
-    PushR4,
-    ShortInlineR,
-    Primitive,
-    1,
-    0xFF,
-    0x22,
-    Next,
-);
-/// `ldc.r8` opcode with a [`OperandParams::InlineR`] operand, from the pinned `opcode.def` table.
-pub const LDC_R8: Opcode = Opcode::new(
-    "ldc.r8", Pop0, PushR8, InlineR, Primitive, 1, 0xFF, 0x23, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED49: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0x24, Next,
-);
-/// `dup` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const DUP: Opcode = Opcode::new(
-    "dup", Pop1, Push1Push1, InlineNone, Primitive, 1, 0xFF, 0x25, Next,
-);
-/// `pop` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const POP: Opcode = Opcode::new(
-    "pop", Pop1, Push0, InlineNone, Primitive, 1, 0xFF, 0x26, Next,
-);
-/// `jmp` opcode with a [`OperandParams::InlineMethod`] operand, from the pinned `opcode.def` table.
-pub const JMP: Opcode = Opcode::new(
-    "jmp",
-    Pop0,
-    Push0,
-    InlineMethod,
-    Primitive,
-    1,
-    0xFF,
-    0x27,
-    Call,
-);
-/// `call` opcode with a [`OperandParams::InlineMethod`] operand, from the pinned `opcode.def` table.
-pub const CALL: Opcode = Opcode::new(
-    "call",
-    VarPop,
-    VarPush,
-    InlineMethod,
-    Primitive,
-    1,
-    0xFF,
-    0x28,
-    Call,
-);
-/// `calli` opcode with a [`OperandParams::InlineSig`] operand, from the pinned `opcode.def` table.
-pub const CALLI: Opcode = Opcode::new(
-    "calli", VarPop, VarPush, InlineSig, Primitive, 1, 0xFF, 0x29, Call,
-);
-/// `ret` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const RET: Opcode = Opcode::new(
-    "ret", VarPop, Push0, InlineNone, Primitive, 1, 0xFF, 0x2A, Return,
-);
-/// `br.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BR_S: Opcode = Opcode::new(
-    "br.s",
-    Pop0,
-    Push0,
-    ShortInlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x2B,
-    Branch,
-);
-/// `brfalse.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BRFALSE_S: Opcode = Opcode::new(
-    "brfalse.s",
-    PopI,
-    Push0,
-    ShortInlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x2C,
-    CondBranch,
-);
-/// `brtrue.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BRTRUE_S: Opcode = Opcode::new(
-    "brtrue.s",
-    PopI,
-    Push0,
-    ShortInlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x2D,
-    CondBranch,
-);
-/// `beq.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BEQ_S: Opcode = Opcode::new(
-    "beq.s",
-    Pop1Pop1,
-    Push0,
-    ShortInlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x2E,
-    CondBranch,
-);
-/// `bge.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BGE_S: Opcode = Opcode::new(
-    "bge.s",
-    Pop1Pop1,
-    Push0,
-    ShortInlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x2F,
-    CondBranch,
-);
-/// `bgt.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BGT_S: Opcode = Opcode::new(
-    "bgt.s",
-    Pop1Pop1,
-    Push0,
-    ShortInlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x30,
-    CondBranch,
-);
-/// `ble.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BLE_S: Opcode = Opcode::new(
-    "ble.s",
-    Pop1Pop1,
-    Push0,
-    ShortInlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x31,
-    CondBranch,
-);
-/// `blt.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BLT_S: Opcode = Opcode::new(
-    "blt.s",
-    Pop1Pop1,
-    Push0,
-    ShortInlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x32,
-    CondBranch,
-);
-/// `bne.un.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BNE_UN_S: Opcode = Opcode::new(
-    "bne.un.s",
-    Pop1Pop1,
-    Push0,
-    ShortInlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x33,
-    CondBranch,
-);
-/// `bge.un.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BGE_UN_S: Opcode = Opcode::new(
-    "bge.un.s",
-    Pop1Pop1,
-    Push0,
-    ShortInlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x34,
-    CondBranch,
-);
-/// `bgt.un.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BGT_UN_S: Opcode = Opcode::new(
-    "bgt.un.s",
-    Pop1Pop1,
-    Push0,
-    ShortInlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x35,
-    CondBranch,
-);
-/// `ble.un.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BLE_UN_S: Opcode = Opcode::new(
-    "ble.un.s",
-    Pop1Pop1,
-    Push0,
-    ShortInlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x36,
-    CondBranch,
-);
-/// `blt.un.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BLT_UN_S: Opcode = Opcode::new(
-    "blt.un.s",
-    Pop1Pop1,
-    Push0,
-    ShortInlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x37,
-    CondBranch,
-);
-/// `br` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BR: Opcode = Opcode::new(
-    "br",
-    Pop0,
-    Push0,
-    InlineBrTarget,
-    Primitive,
-    1,
-    0xFF,
-    0x38,
-    Branch,
-);
-/// `brfalse` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BRFALSE: Opcode = Opcode::new(
-    "brfalse",
-    PopI,
-    Push0,
-    InlineBrTarget,
-    Primitive,
-    1,
-    0xFF,
-    0x39,
-    CondBranch,
-);
-/// `brtrue` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BRTRUE: Opcode = Opcode::new(
-    "brtrue",
-    PopI,
-    Push0,
-    InlineBrTarget,
-    Primitive,
-    1,
-    0xFF,
-    0x3A,
-    CondBranch,
-);
-/// `beq` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BEQ: Opcode = Opcode::new(
-    "beq",
-    Pop1Pop1,
-    Push0,
-    InlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x3B,
-    CondBranch,
-);
-/// `bge` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BGE: Opcode = Opcode::new(
-    "bge",
-    Pop1Pop1,
-    Push0,
-    InlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x3C,
-    CondBranch,
-);
-/// `bgt` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BGT: Opcode = Opcode::new(
-    "bgt",
-    Pop1Pop1,
-    Push0,
-    InlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x3D,
-    CondBranch,
-);
-/// `ble` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BLE: Opcode = Opcode::new(
-    "ble",
-    Pop1Pop1,
-    Push0,
-    InlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x3E,
-    CondBranch,
-);
-/// `blt` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BLT: Opcode = Opcode::new(
-    "blt",
-    Pop1Pop1,
-    Push0,
-    InlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x3F,
-    CondBranch,
-);
-/// `bne.un` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BNE_UN: Opcode = Opcode::new(
-    "bne.un",
-    Pop1Pop1,
-    Push0,
-    InlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x40,
-    CondBranch,
-);
-/// `bge.un` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BGE_UN: Opcode = Opcode::new(
-    "bge.un",
-    Pop1Pop1,
-    Push0,
-    InlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x41,
-    CondBranch,
-);
-/// `bgt.un` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BGT_UN: Opcode = Opcode::new(
-    "bgt.un",
-    Pop1Pop1,
-    Push0,
-    InlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x42,
-    CondBranch,
-);
-/// `ble.un` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BLE_UN: Opcode = Opcode::new(
-    "ble.un",
-    Pop1Pop1,
-    Push0,
-    InlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x43,
-    CondBranch,
-);
-/// `blt.un` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const BLT_UN: Opcode = Opcode::new(
-    "blt.un",
-    Pop1Pop1,
-    Push0,
-    InlineBrTarget,
-    Macro,
-    1,
-    0xFF,
-    0x44,
-    CondBranch,
-);
-/// `switch` opcode with a [`OperandParams::InlineSwitch`] operand, from the pinned `opcode.def` table.
-pub const SWITCH: Opcode = Opcode::new(
-    "switch",
-    PopI,
-    Push0,
-    InlineSwitch,
-    Primitive,
-    1,
-    0xFF,
-    0x45,
-    CondBranch,
-);
-/// `ldind.i1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDIND_I1: Opcode = Opcode::new(
-    "ldind.i1", PopI, PushI, InlineNone, Primitive, 1, 0xFF, 0x46, Next,
-);
-/// `ldind.u1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDIND_U1: Opcode = Opcode::new(
-    "ldind.u1", PopI, PushI, InlineNone, Primitive, 1, 0xFF, 0x47, Next,
-);
-/// `ldind.i2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDIND_I2: Opcode = Opcode::new(
-    "ldind.i2", PopI, PushI, InlineNone, Primitive, 1, 0xFF, 0x48, Next,
-);
-/// `ldind.u2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDIND_U2: Opcode = Opcode::new(
-    "ldind.u2", PopI, PushI, InlineNone, Primitive, 1, 0xFF, 0x49, Next,
-);
-/// `ldind.i4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDIND_I4: Opcode = Opcode::new(
-    "ldind.i4", PopI, PushI, InlineNone, Primitive, 1, 0xFF, 0x4A, Next,
-);
-/// `ldind.u4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDIND_U4: Opcode = Opcode::new(
-    "ldind.u4", PopI, PushI, InlineNone, Primitive, 1, 0xFF, 0x4B, Next,
-);
-/// `ldind.i8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDIND_I8: Opcode = Opcode::new(
-    "ldind.i8", PopI, PushI8, InlineNone, Primitive, 1, 0xFF, 0x4C, Next,
-);
-/// `ldind.i` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDIND_I: Opcode = Opcode::new(
-    "ldind.i", PopI, PushI, InlineNone, Primitive, 1, 0xFF, 0x4D, Next,
-);
-/// `ldind.r4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDIND_R4: Opcode = Opcode::new(
-    "ldind.r4", PopI, PushR4, InlineNone, Primitive, 1, 0xFF, 0x4E, Next,
-);
-/// `ldind.r8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDIND_R8: Opcode = Opcode::new(
-    "ldind.r8", PopI, PushR8, InlineNone, Primitive, 1, 0xFF, 0x4F, Next,
-);
-/// `ldind.ref` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDIND_REF: Opcode = Opcode::new(
-    "ldind.ref",
-    PopI,
-    PushRef,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0x50,
-    Next,
-);
-/// `stind.ref` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STIND_REF: Opcode = Opcode::new(
-    "stind.ref",
-    PopIPopI,
-    Push0,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0x51,
-    Next,
-);
-/// `stind.i1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STIND_I1: Opcode = Opcode::new(
-    "stind.i1", PopIPopI, Push0, InlineNone, Primitive, 1, 0xFF, 0x52, Next,
-);
-/// `stind.i2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STIND_I2: Opcode = Opcode::new(
-    "stind.i2", PopIPopI, Push0, InlineNone, Primitive, 1, 0xFF, 0x53, Next,
-);
-/// `stind.i4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STIND_I4: Opcode = Opcode::new(
-    "stind.i4", PopIPopI, Push0, InlineNone, Primitive, 1, 0xFF, 0x54, Next,
-);
-/// `stind.i8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STIND_I8: Opcode = Opcode::new(
-    "stind.i8", PopIPopI8, Push0, InlineNone, Primitive, 1, 0xFF, 0x55, Next,
-);
-/// `stind.r4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STIND_R4: Opcode = Opcode::new(
-    "stind.r4", PopIPopR4, Push0, InlineNone, Primitive, 1, 0xFF, 0x56, Next,
-);
-/// `stind.r8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STIND_R8: Opcode = Opcode::new(
-    "stind.r8", PopIPopR8, Push0, InlineNone, Primitive, 1, 0xFF, 0x57, Next,
-);
-/// `add` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const ADD: Opcode = Opcode::new(
-    "add", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x58, Next,
-);
-/// `sub` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const SUB: Opcode = Opcode::new(
-    "sub", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x59, Next,
-);
-/// `mul` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const MUL: Opcode = Opcode::new(
-    "mul", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x5A, Next,
-);
-/// `div` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const DIV: Opcode = Opcode::new(
-    "div", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x5B, Next,
-);
-/// `div.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const DIV_UN: Opcode = Opcode::new(
-    "div.un", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x5C, Next,
-);
-/// `rem` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const REM: Opcode = Opcode::new(
-    "rem", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x5D, Next,
-);
-/// `rem.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const REM_UN: Opcode = Opcode::new(
-    "rem.un", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x5E, Next,
-);
-/// `and` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const AND: Opcode = Opcode::new(
-    "and", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x5F, Next,
-);
-/// `or` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const OR: Opcode = Opcode::new(
-    "or", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x60, Next,
-);
-/// `xor` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const XOR: Opcode = Opcode::new(
-    "xor", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x61, Next,
-);
-/// `shl` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const SHL: Opcode = Opcode::new(
-    "shl", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x62, Next,
-);
-/// `shr` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const SHR: Opcode = Opcode::new(
-    "shr", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x63, Next,
-);
-/// `shr.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const SHR_UN: Opcode = Opcode::new(
-    "shr.un", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x64, Next,
-);
-/// `neg` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const NEG: Opcode = Opcode::new(
-    "neg", Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x65, Next,
-);
-/// `not` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const NOT: Opcode = Opcode::new(
-    "not", Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x66, Next,
-);
-/// `conv.i1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_I1: Opcode = Opcode::new(
-    "conv.i1", Pop1, PushI, InlineNone, Primitive, 1, 0xFF, 0x67, Next,
-);
-/// `conv.i2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_I2: Opcode = Opcode::new(
-    "conv.i2", Pop1, PushI, InlineNone, Primitive, 1, 0xFF, 0x68, Next,
-);
-/// `conv.i4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_I4: Opcode = Opcode::new(
-    "conv.i4", Pop1, PushI, InlineNone, Primitive, 1, 0xFF, 0x69, Next,
-);
-/// `conv.i8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_I8: Opcode = Opcode::new(
-    "conv.i8", Pop1, PushI8, InlineNone, Primitive, 1, 0xFF, 0x6A, Next,
-);
-/// `conv.r4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_R4: Opcode = Opcode::new(
-    "conv.r4", Pop1, PushR4, InlineNone, Primitive, 1, 0xFF, 0x6B, Next,
-);
-/// `conv.r8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_R8: Opcode = Opcode::new(
-    "conv.r8", Pop1, PushR8, InlineNone, Primitive, 1, 0xFF, 0x6C, Next,
-);
-/// `conv.u4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_U4: Opcode = Opcode::new(
-    "conv.u4", Pop1, PushI, InlineNone, Primitive, 1, 0xFF, 0x6D, Next,
-);
-/// `conv.u8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_U8: Opcode = Opcode::new(
-    "conv.u8", Pop1, PushI8, InlineNone, Primitive, 1, 0xFF, 0x6E, Next,
-);
-/// `callvirt` opcode with a [`OperandParams::InlineMethod`] operand, from the pinned `opcode.def` table.
-pub const CALLVIRT: Opcode = Opcode::new(
-    "callvirt",
-    VarPop,
-    VarPush,
-    InlineMethod,
-    ObjModel,
-    1,
-    0xFF,
-    0x6F,
-    Call,
-);
-/// `cpobj` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const CPOBJ: Opcode = Opcode::new(
-    "cpobj", PopIPopI, Push0, InlineType, ObjModel, 1, 0xFF, 0x70, Next,
-);
-/// `ldobj` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const LDOBJ: Opcode = Opcode::new(
-    "ldobj", PopI, Push1, InlineType, ObjModel, 1, 0xFF, 0x71, Next,
-);
-/// `ldstr` opcode with a [`OperandParams::InlineString`] operand, from the pinned `opcode.def` table.
-pub const LDSTR: Opcode = Opcode::new(
-    "ldstr",
-    Pop0,
-    PushRef,
-    InlineString,
-    ObjModel,
-    1,
-    0xFF,
-    0x72,
-    Next,
-);
-/// `newobj` opcode with a [`OperandParams::InlineMethod`] operand, from the pinned `opcode.def` table.
-pub const NEWOBJ: Opcode = Opcode::new(
-    "newobj",
-    VarPop,
-    PushRef,
-    InlineMethod,
-    ObjModel,
-    1,
-    0xFF,
-    0x73,
-    Call,
-);
-/// `castclass` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const CASTCLASS: Opcode = Opcode::new(
-    "castclass",
-    PopRef,
-    PushRef,
-    InlineType,
-    ObjModel,
-    1,
-    0xFF,
-    0x74,
-    Next,
-);
-/// `isinst` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const ISINST: Opcode = Opcode::new(
-    "isinst", PopRef, PushI, InlineType, ObjModel, 1, 0xFF, 0x75, Next,
-);
-/// `conv.r.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_R_UN: Opcode = Opcode::new(
-    "conv.r.un",
-    Pop1,
-    PushR8,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0x76,
-    Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED58: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0x77, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED1: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0x78, Next,
-);
-/// `unbox` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const UNBOX: Opcode = Opcode::new(
-    "unbox", PopRef, PushI, InlineType, Primitive, 1, 0xFF, 0x79, Next,
-);
-/// `throw` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const THROW: Opcode = Opcode::new(
-    "throw", PopRef, Push0, InlineNone, ObjModel, 1, 0xFF, 0x7A, Throw,
-);
-/// `ldfld` opcode with a [`OperandParams::InlineField`] operand, from the pinned `opcode.def` table.
-pub const LDFLD: Opcode = Opcode::new(
-    "ldfld",
-    PopRef,
-    Push1,
-    InlineField,
-    ObjModel,
-    1,
-    0xFF,
-    0x7B,
-    Next,
-);
-/// `ldflda` opcode with a [`OperandParams::InlineField`] operand, from the pinned `opcode.def` table.
-pub const LDFLDA: Opcode = Opcode::new(
-    "ldflda",
-    PopRef,
-    PushI,
-    InlineField,
-    ObjModel,
-    1,
-    0xFF,
-    0x7C,
-    Next,
-);
-/// `stfld` opcode with a [`OperandParams::InlineField`] operand, from the pinned `opcode.def` table.
-pub const STFLD: Opcode = Opcode::new(
-    "stfld",
-    PopRefPop1,
-    Push0,
-    InlineField,
-    ObjModel,
-    1,
-    0xFF,
-    0x7D,
-    Next,
-);
-/// `ldsfld` opcode with a [`OperandParams::InlineField`] operand, from the pinned `opcode.def` table.
-pub const LDSFLD: Opcode = Opcode::new(
-    "ldsfld",
-    Pop0,
-    Push1,
-    InlineField,
-    ObjModel,
-    1,
-    0xFF,
-    0x7E,
-    Next,
-);
-/// `ldsflda` opcode with a [`OperandParams::InlineField`] operand, from the pinned `opcode.def` table.
-pub const LDSFLDA: Opcode = Opcode::new(
-    "ldsflda",
-    Pop0,
-    PushI,
-    InlineField,
-    ObjModel,
-    1,
-    0xFF,
-    0x7F,
-    Next,
-);
-/// `stsfld` opcode with a [`OperandParams::InlineField`] operand, from the pinned `opcode.def` table.
-pub const STSFLD: Opcode = Opcode::new(
-    "stsfld",
-    Pop1,
-    Push0,
-    InlineField,
-    ObjModel,
-    1,
-    0xFF,
-    0x80,
-    Next,
-);
-/// `stobj` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const STOBJ: Opcode = Opcode::new(
-    "stobj", PopIPop1, Push0, InlineType, Primitive, 1, 0xFF, 0x81, Next,
-);
-/// `conv.ovf.i1.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_I1_UN: Opcode = Opcode::new(
-    "conv.ovf.i1.un",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0x82,
-    Next,
-);
-/// `conv.ovf.i2.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_I2_UN: Opcode = Opcode::new(
-    "conv.ovf.i2.un",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0x83,
-    Next,
-);
-/// `conv.ovf.i4.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_I4_UN: Opcode = Opcode::new(
-    "conv.ovf.i4.un",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0x84,
-    Next,
-);
-/// `conv.ovf.i8.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_I8_UN: Opcode = Opcode::new(
-    "conv.ovf.i8.un",
-    Pop1,
-    PushI8,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0x85,
-    Next,
-);
-/// `conv.ovf.u1.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_U1_UN: Opcode = Opcode::new(
-    "conv.ovf.u1.un",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0x86,
-    Next,
-);
-/// `conv.ovf.u2.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_U2_UN: Opcode = Opcode::new(
-    "conv.ovf.u2.un",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0x87,
-    Next,
-);
-/// `conv.ovf.u4.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_U4_UN: Opcode = Opcode::new(
-    "conv.ovf.u4.un",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0x88,
-    Next,
-);
-/// `conv.ovf.u8.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_U8_UN: Opcode = Opcode::new(
-    "conv.ovf.u8.un",
-    Pop1,
-    PushI8,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0x89,
-    Next,
-);
-/// `conv.ovf.i.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_I_UN: Opcode = Opcode::new(
-    "conv.ovf.i.un",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0x8A,
-    Next,
-);
-/// `conv.ovf.u.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_U_UN: Opcode = Opcode::new(
-    "conv.ovf.u.un",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0x8B,
-    Next,
-);
-/// `box` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const BOX: Opcode = Opcode::new(
-    "box", Pop1, PushRef, InlineType, Primitive, 1, 0xFF, 0x8C, Next,
-);
-/// `newarr` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const NEWARR: Opcode = Opcode::new(
-    "newarr", PopI, PushRef, InlineType, ObjModel, 1, 0xFF, 0x8D, Next,
-);
-/// `ldlen` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDLEN: Opcode = Opcode::new(
-    "ldlen", PopRef, PushI, InlineNone, ObjModel, 1, 0xFF, 0x8E, Next,
-);
-/// `ldelema` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const LDELEMA: Opcode = Opcode::new(
-    "ldelema", PopRefPopI, PushI, InlineType, ObjModel, 1, 0xFF, 0x8F, Next,
-);
-/// `ldelem.i1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDELEM_I1: Opcode = Opcode::new(
-    "ldelem.i1",
-    PopRefPopI,
-    PushI,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0x90,
-    Next,
-);
-/// `ldelem.u1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDELEM_U1: Opcode = Opcode::new(
-    "ldelem.u1",
-    PopRefPopI,
-    PushI,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0x91,
-    Next,
-);
-/// `ldelem.i2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDELEM_I2: Opcode = Opcode::new(
-    "ldelem.i2",
-    PopRefPopI,
-    PushI,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0x92,
-    Next,
-);
-/// `ldelem.u2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDELEM_U2: Opcode = Opcode::new(
-    "ldelem.u2",
-    PopRefPopI,
-    PushI,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0x93,
-    Next,
-);
-/// `ldelem.i4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDELEM_I4: Opcode = Opcode::new(
-    "ldelem.i4",
-    PopRefPopI,
-    PushI,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0x94,
-    Next,
-);
-/// `ldelem.u4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDELEM_U4: Opcode = Opcode::new(
-    "ldelem.u4",
-    PopRefPopI,
-    PushI,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0x95,
-    Next,
-);
-/// `ldelem.i8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDELEM_I8: Opcode = Opcode::new(
-    "ldelem.i8",
-    PopRefPopI,
-    PushI8,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0x96,
-    Next,
-);
-/// `ldelem.i` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDELEM_I: Opcode = Opcode::new(
-    "ldelem.i", PopRefPopI, PushI, InlineNone, ObjModel, 1, 0xFF, 0x97, Next,
-);
-/// `ldelem.r4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDELEM_R4: Opcode = Opcode::new(
-    "ldelem.r4",
-    PopRefPopI,
-    PushR4,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0x98,
-    Next,
-);
-/// `ldelem.r8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDELEM_R8: Opcode = Opcode::new(
-    "ldelem.r8",
-    PopRefPopI,
-    PushR8,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0x99,
-    Next,
-);
-/// `ldelem.ref` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LDELEM_REF: Opcode = Opcode::new(
-    "ldelem.ref",
-    PopRefPopI,
-    PushRef,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0x9A,
-    Next,
-);
-/// `stelem.i` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STELEM_I: Opcode = Opcode::new(
-    "stelem.i",
-    PopRefPopIPopI,
-    Push0,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0x9B,
-    Next,
-);
-/// `stelem.i1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STELEM_I1: Opcode = Opcode::new(
-    "stelem.i1",
-    PopRefPopIPopI,
-    Push0,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0x9C,
-    Next,
-);
-/// `stelem.i2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STELEM_I2: Opcode = Opcode::new(
-    "stelem.i2",
-    PopRefPopIPopI,
-    Push0,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0x9D,
-    Next,
-);
-/// `stelem.i4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STELEM_I4: Opcode = Opcode::new(
-    "stelem.i4",
-    PopRefPopIPopI,
-    Push0,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0x9E,
-    Next,
-);
-/// `stelem.i8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STELEM_I8: Opcode = Opcode::new(
-    "stelem.i8",
-    PopRefPopIPopI8,
-    Push0,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0x9F,
-    Next,
-);
-/// `stelem.r4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STELEM_R4: Opcode = Opcode::new(
-    "stelem.r4",
-    PopRefPopIPopR4,
-    Push0,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0xA0,
-    Next,
-);
-/// `stelem.r8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STELEM_R8: Opcode = Opcode::new(
-    "stelem.r8",
-    PopRefPopIPopR8,
-    Push0,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0xA1,
-    Next,
-);
-/// `stelem.ref` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STELEM_REF: Opcode = Opcode::new(
-    "stelem.ref",
-    PopRefPopIPopRef,
-    Push0,
-    InlineNone,
-    ObjModel,
-    1,
-    0xFF,
-    0xA2,
-    Next,
-);
-/// `ldelem` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const LDELEM: Opcode = Opcode::new(
-    "ldelem", PopRefPopI, Push1, InlineType, ObjModel, 1, 0xFF, 0xA3, Next,
-);
-/// `stelem` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const STELEM: Opcode = Opcode::new(
-    "stelem",
-    PopRefPopIPop1,
-    Push0,
-    InlineType,
-    ObjModel,
-    1,
-    0xFF,
-    0xA4,
-    Next,
-);
-/// `unbox.any` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const UNBOX_ANY: Opcode = Opcode::new(
-    "unbox.any",
-    PopRef,
-    Push1,
-    InlineType,
-    ObjModel,
-    1,
-    0xFF,
-    0xA5,
-    Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED5: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xA6, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED6: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xA7, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED7: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xA8, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED8: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xA9, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED9: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xAA, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED10: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xAB, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED11: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xAC, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED12: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xAD, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED13: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xAE, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED14: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xAF, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED15: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xB0, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED16: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xB1, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED17: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xB2, Next,
-);
-/// `conv.ovf.i1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_I1: Opcode = Opcode::new(
-    "conv.ovf.i1",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0xB3,
-    Next,
-);
-/// `conv.ovf.u1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_U1: Opcode = Opcode::new(
-    "conv.ovf.u1",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0xB4,
-    Next,
-);
-/// `conv.ovf.i2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_I2: Opcode = Opcode::new(
-    "conv.ovf.i2",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0xB5,
-    Next,
-);
-/// `conv.ovf.u2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_U2: Opcode = Opcode::new(
-    "conv.ovf.u2",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0xB6,
-    Next,
-);
-/// `conv.ovf.i4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_I4: Opcode = Opcode::new(
-    "conv.ovf.i4",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0xB7,
-    Next,
-);
-/// `conv.ovf.u4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_U4: Opcode = Opcode::new(
-    "conv.ovf.u4",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0xB8,
-    Next,
-);
-/// `conv.ovf.i8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_I8: Opcode = Opcode::new(
-    "conv.ovf.i8",
-    Pop1,
-    PushI8,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0xB9,
-    Next,
-);
-/// `conv.ovf.u8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_U8: Opcode = Opcode::new(
-    "conv.ovf.u8",
-    Pop1,
-    PushI8,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0xBA,
-    Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED50: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xBB, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED18: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xBC, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED19: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xBD, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED20: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xBE, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED21: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xBF, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED22: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xC0, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED23: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xC1, Next,
-);
-/// `refanyval` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const REFANYVAL: Opcode = Opcode::new(
-    "refanyval",
-    Pop1,
-    PushI,
-    InlineType,
-    Primitive,
-    1,
-    0xFF,
-    0xC2,
-    Next,
-);
-/// `ckfinite` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CKFINITE: Opcode = Opcode::new(
-    "ckfinite", Pop1, PushR8, InlineNone, Primitive, 1, 0xFF, 0xC3, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED24: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xC4, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED25: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xC5, Next,
-);
-/// `mkrefany` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const MKREFANY: Opcode = Opcode::new(
-    "mkrefany", PopI, Push1, InlineType, Primitive, 1, 0xFF, 0xC6, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED59: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xC7, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED60: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xC8, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED61: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xC9, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED62: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xCA, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED63: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xCB, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED64: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xCC, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED65: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xCD, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED66: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xCE, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED67: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xCF, Next,
-);
-/// `ldtoken` opcode with a [`OperandParams::InlineTok`] operand, from the pinned `opcode.def` table.
-pub const LDTOKEN: Opcode = Opcode::new(
-    "ldtoken", Pop0, PushI, InlineTok, Primitive, 1, 0xFF, 0xD0, Next,
-);
-/// `conv.u2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_U2: Opcode = Opcode::new(
-    "conv.u2", Pop1, PushI, InlineNone, Primitive, 1, 0xFF, 0xD1, Next,
-);
-/// `conv.u1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_U1: Opcode = Opcode::new(
-    "conv.u1", Pop1, PushI, InlineNone, Primitive, 1, 0xFF, 0xD2, Next,
-);
-/// `conv.i` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_I: Opcode = Opcode::new(
-    "conv.i", Pop1, PushI, InlineNone, Primitive, 1, 0xFF, 0xD3, Next,
-);
-/// `conv.ovf.i` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_I: Opcode = Opcode::new(
-    "conv.ovf.i",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0xD4,
-    Next,
-);
-/// `conv.ovf.u` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_OVF_U: Opcode = Opcode::new(
-    "conv.ovf.u",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0xD5,
-    Next,
-);
-/// `add.ovf` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const ADD_OVF: Opcode = Opcode::new(
-    "add.ovf", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0xD6, Next,
-);
-/// `add.ovf.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const ADD_OVF_UN: Opcode = Opcode::new(
-    "add.ovf.un",
-    Pop1Pop1,
-    Push1,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0xD7,
-    Next,
-);
-/// `mul.ovf` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const MUL_OVF: Opcode = Opcode::new(
-    "mul.ovf", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0xD8, Next,
-);
-/// `mul.ovf.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const MUL_OVF_UN: Opcode = Opcode::new(
-    "mul.ovf.un",
-    Pop1Pop1,
-    Push1,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0xD9,
-    Next,
-);
-/// `sub.ovf` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const SUB_OVF: Opcode = Opcode::new(
-    "sub.ovf", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0xDA, Next,
-);
-/// `sub.ovf.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const SUB_OVF_UN: Opcode = Opcode::new(
-    "sub.ovf.un",
-    Pop1Pop1,
-    Push1,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0xDB,
-    Next,
-);
-/// `endfinally` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const ENDFINALLY: Opcode = Opcode::new(
-    "endfinally",
-    Pop0,
-    Push0,
-    InlineNone,
-    Primitive,
-    1,
-    0xFF,
-    0xDC,
-    Return,
-);
-/// `leave` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const LEAVE: Opcode = Opcode::new(
-    "leave",
-    Pop0,
-    Push0,
-    InlineBrTarget,
-    Primitive,
-    1,
-    0xFF,
-    0xDD,
-    Branch,
-);
-/// `leave.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
-pub const LEAVE_S: Opcode = Opcode::new(
-    "leave.s",
-    Pop0,
-    Push0,
-    ShortInlineBrTarget,
-    Primitive,
-    1,
-    0xFF,
-    0xDE,
-    Branch,
-);
-/// `stind.i` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const STIND_I: Opcode = Opcode::new(
-    "stind.i", PopIPopI, Push0, InlineNone, Primitive, 1, 0xFF, 0xDF, Next,
-);
-/// `conv.u` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CONV_U: Opcode = Opcode::new(
-    "conv.u", Pop1, PushI, InlineNone, Primitive, 1, 0xFF, 0xE0, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED26: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE1, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED27: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE2, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED28: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE3, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED29: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE4, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED30: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE5, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED31: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE6, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED32: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE7, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED33: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE8, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED34: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE9, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED35: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xEA, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED36: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xEB, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED37: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xEC, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED38: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xED, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED39: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xEE, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED40: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xEF, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED41: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xF0, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED42: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xF1, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED43: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xF2, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED44: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xF3, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED45: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xF4, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED46: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xF5, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED47: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xF6, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED48: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xF7, Next,
-);
-/// `prefix7` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const PREFIX7: Opcode = Opcode::new(
-    "prefix7", Pop0, Push0, InlineNone, Internal, 1, 0xFF, 0xF8, Meta,
-);
-/// `prefix6` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const PREFIX6: Opcode = Opcode::new(
-    "prefix6", Pop0, Push0, InlineNone, Internal, 1, 0xFF, 0xF9, Meta,
-);
-/// `prefix5` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const PREFIX5: Opcode = Opcode::new(
-    "prefix5", Pop0, Push0, InlineNone, Internal, 1, 0xFF, 0xFA, Meta,
-);
-/// `prefix4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const PREFIX4: Opcode = Opcode::new(
-    "prefix4", Pop0, Push0, InlineNone, Internal, 1, 0xFF, 0xFB, Meta,
-);
-/// `prefix3` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const PREFIX3: Opcode = Opcode::new(
-    "prefix3", Pop0, Push0, InlineNone, Internal, 1, 0xFF, 0xFC, Meta,
-);
-/// `prefix2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const PREFIX2: Opcode = Opcode::new(
-    "prefix2", Pop0, Push0, InlineNone, Internal, 1, 0xFF, 0xFD, Meta,
-);
-/// `prefix1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const PREFIX1: Opcode = Opcode::new(
-    "prefix1", Pop0, Push0, InlineNone, Internal, 1, 0xFF, 0xFE, Meta,
-);
-/// `prefixref` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const PREFIXREF: Opcode = Opcode::new(
-    "prefixref",
-    Pop0,
-    Push0,
-    InlineNone,
-    Internal,
-    1,
-    0xFF,
-    0xFF,
-    Meta,
-);
-/// `arglist` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const ARGLIST: Opcode = Opcode::new(
-    "arglist", Pop0, PushI, InlineNone, Primitive, 2, 0xFE, 0x00, Next,
-);
-/// `ceq` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CEQ: Opcode = Opcode::new(
-    "ceq", Pop1Pop1, PushI, InlineNone, Primitive, 2, 0xFE, 0x01, Next,
-);
-/// `cgt` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CGT: Opcode = Opcode::new(
-    "cgt", Pop1Pop1, PushI, InlineNone, Primitive, 2, 0xFE, 0x02, Next,
-);
-/// `cgt.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CGT_UN: Opcode = Opcode::new(
-    "cgt.un", Pop1Pop1, PushI, InlineNone, Primitive, 2, 0xFE, 0x03, Next,
-);
-/// `clt` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CLT: Opcode = Opcode::new(
-    "clt", Pop1Pop1, PushI, InlineNone, Primitive, 2, 0xFE, 0x04, Next,
-);
-/// `clt.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CLT_UN: Opcode = Opcode::new(
-    "clt.un", Pop1Pop1, PushI, InlineNone, Primitive, 2, 0xFE, 0x05, Next,
-);
-/// `ldftn` opcode with a [`OperandParams::InlineMethod`] operand, from the pinned `opcode.def` table.
-pub const LDFTN: Opcode = Opcode::new(
-    "ldftn",
-    Pop0,
-    PushI,
-    InlineMethod,
-    Primitive,
-    2,
-    0xFE,
-    0x06,
-    Next,
-);
-/// `ldvirtftn` opcode with a [`OperandParams::InlineMethod`] operand, from the pinned `opcode.def` table.
-pub const LDVIRTFTN: Opcode = Opcode::new(
-    "ldvirtftn",
-    PopRef,
-    PushI,
-    InlineMethod,
-    Primitive,
-    2,
-    0xFE,
-    0x07,
-    Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED56: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 2, 0xFE, 0x08, Next,
-);
-/// `ldarg` opcode with a [`OperandParams::InlineVar`] operand, from the pinned `opcode.def` table.
-pub const LDARG: Opcode = Opcode::new(
-    "ldarg", Pop0, Push1, InlineVar, Primitive, 2, 0xFE, 0x09, Next,
-);
-/// `ldarga` opcode with a [`OperandParams::InlineVar`] operand, from the pinned `opcode.def` table.
-pub const LDARGA: Opcode = Opcode::new(
-    "ldarga", Pop0, PushI, InlineVar, Primitive, 2, 0xFE, 0x0A, Next,
-);
-/// `starg` opcode with a [`OperandParams::InlineVar`] operand, from the pinned `opcode.def` table.
-pub const STARG: Opcode = Opcode::new(
-    "starg", Pop1, Push0, InlineVar, Primitive, 2, 0xFE, 0x0B, Next,
-);
-/// `ldloc` opcode with a [`OperandParams::InlineVar`] operand, from the pinned `opcode.def` table.
-pub const LDLOC: Opcode = Opcode::new(
-    "ldloc", Pop0, Push1, InlineVar, Primitive, 2, 0xFE, 0x0C, Next,
-);
-/// `ldloca` opcode with a [`OperandParams::InlineVar`] operand, from the pinned `opcode.def` table.
-pub const LDLOCA: Opcode = Opcode::new(
-    "ldloca", Pop0, PushI, InlineVar, Primitive, 2, 0xFE, 0x0D, Next,
-);
-/// `stloc` opcode with a [`OperandParams::InlineVar`] operand, from the pinned `opcode.def` table.
-pub const STLOC: Opcode = Opcode::new(
-    "stloc", Pop1, Push0, InlineVar, Primitive, 2, 0xFE, 0x0E, Next,
-);
-/// `localloc` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const LOCALLOC: Opcode = Opcode::new(
-    "localloc", PopI, PushI, InlineNone, Primitive, 2, 0xFE, 0x0F, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED57: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 2, 0xFE, 0x10, Next,
-);
-/// `endfilter` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const ENDFILTER: Opcode = Opcode::new(
-    "endfilter",
-    PopI,
-    Push0,
-    InlineNone,
-    Primitive,
-    2,
-    0xFE,
-    0x11,
-    Return,
-);
-/// `unaligned.` opcode with a [`OperandParams::ShortInlineI`] operand, from the pinned `opcode.def` table.
-pub const UNALIGNED: Opcode = Opcode::new(
-    "unaligned.",
-    Pop0,
-    Push0,
-    ShortInlineI,
-    Prefix,
-    2,
-    0xFE,
-    0x12,
-    Meta,
-);
-/// `volatile.` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const VOLATILE: Opcode = Opcode::new(
-    "volatile.",
-    Pop0,
-    Push0,
-    InlineNone,
-    Prefix,
-    2,
-    0xFE,
-    0x13,
-    Meta,
-);
-/// `tail.` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const TAILCALL: Opcode = Opcode::new(
-    "tail.", Pop0, Push0, InlineNone, Prefix, 2, 0xFE, 0x14, Meta,
-);
-/// `initobj` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const INITOBJ: Opcode = Opcode::new(
-    "initobj", PopI, Push0, InlineType, ObjModel, 2, 0xFE, 0x15, Next,
-);
-/// `constrained.` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const CONSTRAINED: Opcode = Opcode::new(
-    "constrained.",
-    Pop0,
-    Push0,
-    InlineType,
-    Prefix,
-    2,
-    0xFE,
-    0x16,
-    Meta,
-);
-/// `cpblk` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const CPBLK: Opcode = Opcode::new(
-    "cpblk",
-    PopIPopIPopI,
-    Push0,
-    InlineNone,
-    Primitive,
-    2,
-    0xFE,
-    0x17,
-    Next,
-);
-/// `initblk` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const INITBLK: Opcode = Opcode::new(
-    "initblk",
-    PopIPopIPopI,
-    Push0,
-    InlineNone,
-    Primitive,
-    2,
-    0xFE,
-    0x18,
-    Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED69: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 2, 0xFE, 0x19, Next,
-);
-/// `rethrow` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const RETHROW: Opcode = Opcode::new(
-    "rethrow", Pop0, Push0, InlineNone, ObjModel, 2, 0xFE, 0x1A, Throw,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED51: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 2, 0xFE, 0x1B, Next,
-);
-/// `sizeof` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
-pub const SIZEOF: Opcode = Opcode::new(
-    "sizeof", Pop0, PushI, InlineType, Primitive, 2, 0xFE, 0x1C, Next,
-);
-/// `refanytype` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const REFANYTYPE: Opcode = Opcode::new(
-    "refanytype",
-    Pop1,
-    PushI,
-    InlineNone,
-    Primitive,
-    2,
-    0xFE,
-    0x1D,
-    Next,
-);
-/// `readonly.` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-pub const READONLY: Opcode = Opcode::new(
-    "readonly.",
-    Pop0,
-    Push0,
-    InlineNone,
-    Prefix,
-    2,
-    0xFE,
-    0x1E,
-    Meta,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED53: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 2, 0xFE, 0x1F, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED54: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 2, 0xFE, 0x20, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED55: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 2, 0xFE, 0x21, Next,
-);
-/// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
-/// Reserved/internal table entry; its presence does not make it valid executable IL.
-pub const UNUSED70: Opcode = Opcode::new(
-    "unused", Pop0, Push0, InlineNone, Primitive, 2, 0xFE, 0x22, Next,
-);
+/// The opcode table of the pinned `opcode.def`, with one constant for each entry.
+///
+/// Reserved and internal entries are retained to match the source table; their presence
+/// does not make them valid executable IL.
+impl Opcode {
+    /// `nop` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const NOP: Self = Self::new(
+        "nop", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0x00, Next,
+    );
+    /// `break` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const BREAK: Self = Self::new(
+        "break", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0x01, Break,
+    );
+    /// `ldarg.0` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDARG_0: Self = Self::new(
+        "ldarg.0", Pop0, Push1, InlineNone, Macro, 1, 0xFF, 0x02, Next,
+    );
+    /// `ldarg.1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDARG_1: Self = Self::new(
+        "ldarg.1", Pop0, Push1, InlineNone, Macro, 1, 0xFF, 0x03, Next,
+    );
+    /// `ldarg.2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDARG_2: Self = Self::new(
+        "ldarg.2", Pop0, Push1, InlineNone, Macro, 1, 0xFF, 0x04, Next,
+    );
+    /// `ldarg.3` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDARG_3: Self = Self::new(
+        "ldarg.3", Pop0, Push1, InlineNone, Macro, 1, 0xFF, 0x05, Next,
+    );
+    /// `ldloc.0` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDLOC_0: Self = Self::new(
+        "ldloc.0", Pop0, Push1, InlineNone, Macro, 1, 0xFF, 0x06, Next,
+    );
+    /// `ldloc.1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDLOC_1: Self = Self::new(
+        "ldloc.1", Pop0, Push1, InlineNone, Macro, 1, 0xFF, 0x07, Next,
+    );
+    /// `ldloc.2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDLOC_2: Self = Self::new(
+        "ldloc.2", Pop0, Push1, InlineNone, Macro, 1, 0xFF, 0x08, Next,
+    );
+    /// `ldloc.3` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDLOC_3: Self = Self::new(
+        "ldloc.3", Pop0, Push1, InlineNone, Macro, 1, 0xFF, 0x09, Next,
+    );
+    /// `stloc.0` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STLOC_0: Self = Self::new(
+        "stloc.0", Pop1, Push0, InlineNone, Macro, 1, 0xFF, 0x0A, Next,
+    );
+    /// `stloc.1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STLOC_1: Self = Self::new(
+        "stloc.1", Pop1, Push0, InlineNone, Macro, 1, 0xFF, 0x0B, Next,
+    );
+    /// `stloc.2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STLOC_2: Self = Self::new(
+        "stloc.2", Pop1, Push0, InlineNone, Macro, 1, 0xFF, 0x0C, Next,
+    );
+    /// `stloc.3` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STLOC_3: Self = Self::new(
+        "stloc.3", Pop1, Push0, InlineNone, Macro, 1, 0xFF, 0x0D, Next,
+    );
+    /// `ldarg.s` opcode with a [`OperandParams::ShortInlineVar`] operand, from the pinned `opcode.def` table.
+    pub const LDARG_S: Self = Self::new(
+        "ldarg.s",
+        Pop0,
+        Push1,
+        ShortInlineVar,
+        Macro,
+        1,
+        0xFF,
+        0x0E,
+        Next,
+    );
+    /// `ldarga.s` opcode with a [`OperandParams::ShortInlineVar`] operand, from the pinned `opcode.def` table.
+    pub const LDARGA_S: Self = Self::new(
+        "ldarga.s",
+        Pop0,
+        PushI,
+        ShortInlineVar,
+        Macro,
+        1,
+        0xFF,
+        0x0F,
+        Next,
+    );
+    /// `starg.s` opcode with a [`OperandParams::ShortInlineVar`] operand, from the pinned `opcode.def` table.
+    pub const STARG_S: Self = Self::new(
+        "starg.s",
+        Pop1,
+        Push0,
+        ShortInlineVar,
+        Macro,
+        1,
+        0xFF,
+        0x10,
+        Next,
+    );
+    /// `ldloc.s` opcode with a [`OperandParams::ShortInlineVar`] operand, from the pinned `opcode.def` table.
+    pub const LDLOC_S: Self = Self::new(
+        "ldloc.s",
+        Pop0,
+        Push1,
+        ShortInlineVar,
+        Macro,
+        1,
+        0xFF,
+        0x11,
+        Next,
+    );
+    /// `ldloca.s` opcode with a [`OperandParams::ShortInlineVar`] operand, from the pinned `opcode.def` table.
+    pub const LDLOCA_S: Self = Self::new(
+        "ldloca.s",
+        Pop0,
+        PushI,
+        ShortInlineVar,
+        Macro,
+        1,
+        0xFF,
+        0x12,
+        Next,
+    );
+    /// `stloc.s` opcode with a [`OperandParams::ShortInlineVar`] operand, from the pinned `opcode.def` table.
+    pub const STLOC_S: Self = Self::new(
+        "stloc.s",
+        Pop1,
+        Push0,
+        ShortInlineVar,
+        Macro,
+        1,
+        0xFF,
+        0x13,
+        Next,
+    );
+    /// `ldnull` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDNULL: Self = Self::new(
+        "ldnull", Pop0, PushRef, InlineNone, Primitive, 1, 0xFF, 0x14, Next,
+    );
+    /// `ldc.i4.m1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDC_I4_M1: Self = Self::new(
+        "ldc.i4.m1",
+        Pop0,
+        PushI,
+        InlineNone,
+        Macro,
+        1,
+        0xFF,
+        0x15,
+        Next,
+    );
+    /// `ldc.i4.0` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDC_I4_0: Self = Self::new(
+        "ldc.i4.0", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x16, Next,
+    );
+    /// `ldc.i4.1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDC_I4_1: Self = Self::new(
+        "ldc.i4.1", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x17, Next,
+    );
+    /// `ldc.i4.2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDC_I4_2: Self = Self::new(
+        "ldc.i4.2", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x18, Next,
+    );
+    /// `ldc.i4.3` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDC_I4_3: Self = Self::new(
+        "ldc.i4.3", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x19, Next,
+    );
+    /// `ldc.i4.4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDC_I4_4: Self = Self::new(
+        "ldc.i4.4", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x1A, Next,
+    );
+    /// `ldc.i4.5` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDC_I4_5: Self = Self::new(
+        "ldc.i4.5", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x1B, Next,
+    );
+    /// `ldc.i4.6` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDC_I4_6: Self = Self::new(
+        "ldc.i4.6", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x1C, Next,
+    );
+    /// `ldc.i4.7` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDC_I4_7: Self = Self::new(
+        "ldc.i4.7", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x1D, Next,
+    );
+    /// `ldc.i4.8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDC_I4_8: Self = Self::new(
+        "ldc.i4.8", Pop0, PushI, InlineNone, Macro, 1, 0xFF, 0x1E, Next,
+    );
+    /// `ldc.i4.s` opcode with a [`OperandParams::ShortInlineI`] operand, from the pinned `opcode.def` table.
+    pub const LDC_I4_S: Self = Self::new(
+        "ldc.i4.s",
+        Pop0,
+        PushI,
+        ShortInlineI,
+        Macro,
+        1,
+        0xFF,
+        0x1F,
+        Next,
+    );
+    /// `ldc.i4` opcode with a [`OperandParams::InlineI`] operand, from the pinned `opcode.def` table.
+    pub const LDC_I4: Self = Self::new(
+        "ldc.i4", Pop0, PushI, InlineI, Primitive, 1, 0xFF, 0x20, Next,
+    );
+    /// `ldc.i8` opcode with a [`OperandParams::InlineI8`] operand, from the pinned `opcode.def` table.
+    pub const LDC_I8: Self = Self::new(
+        "ldc.i8", Pop0, PushI8, InlineI8, Primitive, 1, 0xFF, 0x21, Next,
+    );
+    /// `ldc.r4` opcode with a [`OperandParams::ShortInlineR`] operand, from the pinned `opcode.def` table.
+    pub const LDC_R4: Self = Self::new(
+        "ldc.r4",
+        Pop0,
+        PushR4,
+        ShortInlineR,
+        Primitive,
+        1,
+        0xFF,
+        0x22,
+        Next,
+    );
+    /// `ldc.r8` opcode with a [`OperandParams::InlineR`] operand, from the pinned `opcode.def` table.
+    pub const LDC_R8: Self = Self::new(
+        "ldc.r8", Pop0, PushR8, InlineR, Primitive, 1, 0xFF, 0x23, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED49: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0x24, Next,
+    );
+    /// `dup` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const DUP: Self = Self::new(
+        "dup", Pop1, Push1Push1, InlineNone, Primitive, 1, 0xFF, 0x25, Next,
+    );
+    /// `pop` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const POP: Self = Self::new(
+        "pop", Pop1, Push0, InlineNone, Primitive, 1, 0xFF, 0x26, Next,
+    );
+    /// `jmp` opcode with a [`OperandParams::InlineMethod`] operand, from the pinned `opcode.def` table.
+    pub const JMP: Self = Self::new(
+        "jmp",
+        Pop0,
+        Push0,
+        InlineMethod,
+        Primitive,
+        1,
+        0xFF,
+        0x27,
+        Call,
+    );
+    /// `call` opcode with a [`OperandParams::InlineMethod`] operand, from the pinned `opcode.def` table.
+    pub const CALL: Self = Self::new(
+        "call",
+        VarPop,
+        VarPush,
+        InlineMethod,
+        Primitive,
+        1,
+        0xFF,
+        0x28,
+        Call,
+    );
+    /// `calli` opcode with a [`OperandParams::InlineSig`] operand, from the pinned `opcode.def` table.
+    pub const CALLI: Self = Self::new(
+        "calli", VarPop, VarPush, InlineSig, Primitive, 1, 0xFF, 0x29, Call,
+    );
+    /// `ret` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const RET: Self = Self::new(
+        "ret", VarPop, Push0, InlineNone, Primitive, 1, 0xFF, 0x2A, Return,
+    );
+    /// `br.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BR_S: Self = Self::new(
+        "br.s",
+        Pop0,
+        Push0,
+        ShortInlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x2B,
+        Branch,
+    );
+    /// `brfalse.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BRFALSE_S: Self = Self::new(
+        "brfalse.s",
+        PopI,
+        Push0,
+        ShortInlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x2C,
+        CondBranch,
+    );
+    /// `brtrue.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BRTRUE_S: Self = Self::new(
+        "brtrue.s",
+        PopI,
+        Push0,
+        ShortInlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x2D,
+        CondBranch,
+    );
+    /// `beq.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BEQ_S: Self = Self::new(
+        "beq.s",
+        Pop1Pop1,
+        Push0,
+        ShortInlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x2E,
+        CondBranch,
+    );
+    /// `bge.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BGE_S: Self = Self::new(
+        "bge.s",
+        Pop1Pop1,
+        Push0,
+        ShortInlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x2F,
+        CondBranch,
+    );
+    /// `bgt.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BGT_S: Self = Self::new(
+        "bgt.s",
+        Pop1Pop1,
+        Push0,
+        ShortInlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x30,
+        CondBranch,
+    );
+    /// `ble.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BLE_S: Self = Self::new(
+        "ble.s",
+        Pop1Pop1,
+        Push0,
+        ShortInlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x31,
+        CondBranch,
+    );
+    /// `blt.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BLT_S: Self = Self::new(
+        "blt.s",
+        Pop1Pop1,
+        Push0,
+        ShortInlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x32,
+        CondBranch,
+    );
+    /// `bne.un.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BNE_UN_S: Self = Self::new(
+        "bne.un.s",
+        Pop1Pop1,
+        Push0,
+        ShortInlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x33,
+        CondBranch,
+    );
+    /// `bge.un.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BGE_UN_S: Self = Self::new(
+        "bge.un.s",
+        Pop1Pop1,
+        Push0,
+        ShortInlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x34,
+        CondBranch,
+    );
+    /// `bgt.un.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BGT_UN_S: Self = Self::new(
+        "bgt.un.s",
+        Pop1Pop1,
+        Push0,
+        ShortInlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x35,
+        CondBranch,
+    );
+    /// `ble.un.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BLE_UN_S: Self = Self::new(
+        "ble.un.s",
+        Pop1Pop1,
+        Push0,
+        ShortInlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x36,
+        CondBranch,
+    );
+    /// `blt.un.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BLT_UN_S: Self = Self::new(
+        "blt.un.s",
+        Pop1Pop1,
+        Push0,
+        ShortInlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x37,
+        CondBranch,
+    );
+    /// `br` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BR: Self = Self::new(
+        "br",
+        Pop0,
+        Push0,
+        InlineBrTarget,
+        Primitive,
+        1,
+        0xFF,
+        0x38,
+        Branch,
+    );
+    /// `brfalse` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BRFALSE: Self = Self::new(
+        "brfalse",
+        PopI,
+        Push0,
+        InlineBrTarget,
+        Primitive,
+        1,
+        0xFF,
+        0x39,
+        CondBranch,
+    );
+    /// `brtrue` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BRTRUE: Self = Self::new(
+        "brtrue",
+        PopI,
+        Push0,
+        InlineBrTarget,
+        Primitive,
+        1,
+        0xFF,
+        0x3A,
+        CondBranch,
+    );
+    /// `beq` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BEQ: Self = Self::new(
+        "beq",
+        Pop1Pop1,
+        Push0,
+        InlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x3B,
+        CondBranch,
+    );
+    /// `bge` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BGE: Self = Self::new(
+        "bge",
+        Pop1Pop1,
+        Push0,
+        InlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x3C,
+        CondBranch,
+    );
+    /// `bgt` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BGT: Self = Self::new(
+        "bgt",
+        Pop1Pop1,
+        Push0,
+        InlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x3D,
+        CondBranch,
+    );
+    /// `ble` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BLE: Self = Self::new(
+        "ble",
+        Pop1Pop1,
+        Push0,
+        InlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x3E,
+        CondBranch,
+    );
+    /// `blt` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BLT: Self = Self::new(
+        "blt",
+        Pop1Pop1,
+        Push0,
+        InlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x3F,
+        CondBranch,
+    );
+    /// `bne.un` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BNE_UN: Self = Self::new(
+        "bne.un",
+        Pop1Pop1,
+        Push0,
+        InlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x40,
+        CondBranch,
+    );
+    /// `bge.un` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BGE_UN: Self = Self::new(
+        "bge.un",
+        Pop1Pop1,
+        Push0,
+        InlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x41,
+        CondBranch,
+    );
+    /// `bgt.un` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BGT_UN: Self = Self::new(
+        "bgt.un",
+        Pop1Pop1,
+        Push0,
+        InlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x42,
+        CondBranch,
+    );
+    /// `ble.un` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BLE_UN: Self = Self::new(
+        "ble.un",
+        Pop1Pop1,
+        Push0,
+        InlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x43,
+        CondBranch,
+    );
+    /// `blt.un` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const BLT_UN: Self = Self::new(
+        "blt.un",
+        Pop1Pop1,
+        Push0,
+        InlineBrTarget,
+        Macro,
+        1,
+        0xFF,
+        0x44,
+        CondBranch,
+    );
+    /// `switch` opcode with a [`OperandParams::InlineSwitch`] operand, from the pinned `opcode.def` table.
+    pub const SWITCH: Self = Self::new(
+        "switch",
+        PopI,
+        Push0,
+        InlineSwitch,
+        Primitive,
+        1,
+        0xFF,
+        0x45,
+        CondBranch,
+    );
+    /// `ldind.i1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDIND_I1: Self = Self::new(
+        "ldind.i1", PopI, PushI, InlineNone, Primitive, 1, 0xFF, 0x46, Next,
+    );
+    /// `ldind.u1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDIND_U1: Self = Self::new(
+        "ldind.u1", PopI, PushI, InlineNone, Primitive, 1, 0xFF, 0x47, Next,
+    );
+    /// `ldind.i2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDIND_I2: Self = Self::new(
+        "ldind.i2", PopI, PushI, InlineNone, Primitive, 1, 0xFF, 0x48, Next,
+    );
+    /// `ldind.u2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDIND_U2: Self = Self::new(
+        "ldind.u2", PopI, PushI, InlineNone, Primitive, 1, 0xFF, 0x49, Next,
+    );
+    /// `ldind.i4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDIND_I4: Self = Self::new(
+        "ldind.i4", PopI, PushI, InlineNone, Primitive, 1, 0xFF, 0x4A, Next,
+    );
+    /// `ldind.u4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDIND_U4: Self = Self::new(
+        "ldind.u4", PopI, PushI, InlineNone, Primitive, 1, 0xFF, 0x4B, Next,
+    );
+    /// `ldind.i8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDIND_I8: Self = Self::new(
+        "ldind.i8", PopI, PushI8, InlineNone, Primitive, 1, 0xFF, 0x4C, Next,
+    );
+    /// `ldind.i` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDIND_I: Self = Self::new(
+        "ldind.i", PopI, PushI, InlineNone, Primitive, 1, 0xFF, 0x4D, Next,
+    );
+    /// `ldind.r4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDIND_R4: Self = Self::new(
+        "ldind.r4", PopI, PushR4, InlineNone, Primitive, 1, 0xFF, 0x4E, Next,
+    );
+    /// `ldind.r8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDIND_R8: Self = Self::new(
+        "ldind.r8", PopI, PushR8, InlineNone, Primitive, 1, 0xFF, 0x4F, Next,
+    );
+    /// `ldind.ref` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDIND_REF: Self = Self::new(
+        "ldind.ref",
+        PopI,
+        PushRef,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0x50,
+        Next,
+    );
+    /// `stind.ref` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STIND_REF: Self = Self::new(
+        "stind.ref",
+        PopIPopI,
+        Push0,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0x51,
+        Next,
+    );
+    /// `stind.i1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STIND_I1: Self = Self::new(
+        "stind.i1", PopIPopI, Push0, InlineNone, Primitive, 1, 0xFF, 0x52, Next,
+    );
+    /// `stind.i2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STIND_I2: Self = Self::new(
+        "stind.i2", PopIPopI, Push0, InlineNone, Primitive, 1, 0xFF, 0x53, Next,
+    );
+    /// `stind.i4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STIND_I4: Self = Self::new(
+        "stind.i4", PopIPopI, Push0, InlineNone, Primitive, 1, 0xFF, 0x54, Next,
+    );
+    /// `stind.i8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STIND_I8: Self = Self::new(
+        "stind.i8", PopIPopI8, Push0, InlineNone, Primitive, 1, 0xFF, 0x55, Next,
+    );
+    /// `stind.r4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STIND_R4: Self = Self::new(
+        "stind.r4", PopIPopR4, Push0, InlineNone, Primitive, 1, 0xFF, 0x56, Next,
+    );
+    /// `stind.r8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STIND_R8: Self = Self::new(
+        "stind.r8", PopIPopR8, Push0, InlineNone, Primitive, 1, 0xFF, 0x57, Next,
+    );
+    /// `add` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const ADD: Self = Self::new(
+        "add", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x58, Next,
+    );
+    /// `sub` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const SUB: Self = Self::new(
+        "sub", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x59, Next,
+    );
+    /// `mul` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const MUL: Self = Self::new(
+        "mul", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x5A, Next,
+    );
+    /// `div` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const DIV: Self = Self::new(
+        "div", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x5B, Next,
+    );
+    /// `div.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const DIV_UN: Self = Self::new(
+        "div.un", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x5C, Next,
+    );
+    /// `rem` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const REM: Self = Self::new(
+        "rem", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x5D, Next,
+    );
+    /// `rem.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const REM_UN: Self = Self::new(
+        "rem.un", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x5E, Next,
+    );
+    /// `and` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const AND: Self = Self::new(
+        "and", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x5F, Next,
+    );
+    /// `or` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const OR: Self = Self::new(
+        "or", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x60, Next,
+    );
+    /// `xor` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const XOR: Self = Self::new(
+        "xor", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x61, Next,
+    );
+    /// `shl` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const SHL: Self = Self::new(
+        "shl", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x62, Next,
+    );
+    /// `shr` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const SHR: Self = Self::new(
+        "shr", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x63, Next,
+    );
+    /// `shr.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const SHR_UN: Self = Self::new(
+        "shr.un", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x64, Next,
+    );
+    /// `neg` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const NEG: Self = Self::new(
+        "neg", Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x65, Next,
+    );
+    /// `not` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const NOT: Self = Self::new(
+        "not", Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0x66, Next,
+    );
+    /// `conv.i1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_I1: Self = Self::new(
+        "conv.i1", Pop1, PushI, InlineNone, Primitive, 1, 0xFF, 0x67, Next,
+    );
+    /// `conv.i2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_I2: Self = Self::new(
+        "conv.i2", Pop1, PushI, InlineNone, Primitive, 1, 0xFF, 0x68, Next,
+    );
+    /// `conv.i4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_I4: Self = Self::new(
+        "conv.i4", Pop1, PushI, InlineNone, Primitive, 1, 0xFF, 0x69, Next,
+    );
+    /// `conv.i8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_I8: Self = Self::new(
+        "conv.i8", Pop1, PushI8, InlineNone, Primitive, 1, 0xFF, 0x6A, Next,
+    );
+    /// `conv.r4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_R4: Self = Self::new(
+        "conv.r4", Pop1, PushR4, InlineNone, Primitive, 1, 0xFF, 0x6B, Next,
+    );
+    /// `conv.r8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_R8: Self = Self::new(
+        "conv.r8", Pop1, PushR8, InlineNone, Primitive, 1, 0xFF, 0x6C, Next,
+    );
+    /// `conv.u4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_U4: Self = Self::new(
+        "conv.u4", Pop1, PushI, InlineNone, Primitive, 1, 0xFF, 0x6D, Next,
+    );
+    /// `conv.u8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_U8: Self = Self::new(
+        "conv.u8", Pop1, PushI8, InlineNone, Primitive, 1, 0xFF, 0x6E, Next,
+    );
+    /// `callvirt` opcode with a [`OperandParams::InlineMethod`] operand, from the pinned `opcode.def` table.
+    pub const CALLVIRT: Self = Self::new(
+        "callvirt",
+        VarPop,
+        VarPush,
+        InlineMethod,
+        ObjModel,
+        1,
+        0xFF,
+        0x6F,
+        Call,
+    );
+    /// `cpobj` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const CPOBJ: Self = Self::new(
+        "cpobj", PopIPopI, Push0, InlineType, ObjModel, 1, 0xFF, 0x70, Next,
+    );
+    /// `ldobj` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const LDOBJ: Self = Self::new(
+        "ldobj", PopI, Push1, InlineType, ObjModel, 1, 0xFF, 0x71, Next,
+    );
+    /// `ldstr` opcode with a [`OperandParams::InlineString`] operand, from the pinned `opcode.def` table.
+    pub const LDSTR: Self = Self::new(
+        "ldstr",
+        Pop0,
+        PushRef,
+        InlineString,
+        ObjModel,
+        1,
+        0xFF,
+        0x72,
+        Next,
+    );
+    /// `newobj` opcode with a [`OperandParams::InlineMethod`] operand, from the pinned `opcode.def` table.
+    pub const NEWOBJ: Self = Self::new(
+        "newobj",
+        VarPop,
+        PushRef,
+        InlineMethod,
+        ObjModel,
+        1,
+        0xFF,
+        0x73,
+        Call,
+    );
+    /// `castclass` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const CASTCLASS: Self = Self::new(
+        "castclass",
+        PopRef,
+        PushRef,
+        InlineType,
+        ObjModel,
+        1,
+        0xFF,
+        0x74,
+        Next,
+    );
+    /// `isinst` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const ISINST: Self = Self::new(
+        "isinst", PopRef, PushI, InlineType, ObjModel, 1, 0xFF, 0x75, Next,
+    );
+    /// `conv.r.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_R_UN: Self = Self::new(
+        "conv.r.un",
+        Pop1,
+        PushR8,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0x76,
+        Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED58: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0x77, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED1: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0x78, Next,
+    );
+    /// `unbox` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const UNBOX: Self = Self::new(
+        "unbox", PopRef, PushI, InlineType, Primitive, 1, 0xFF, 0x79, Next,
+    );
+    /// `throw` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const THROW: Self = Self::new(
+        "throw", PopRef, Push0, InlineNone, ObjModel, 1, 0xFF, 0x7A, Throw,
+    );
+    /// `ldfld` opcode with a [`OperandParams::InlineField`] operand, from the pinned `opcode.def` table.
+    pub const LDFLD: Self = Self::new(
+        "ldfld",
+        PopRef,
+        Push1,
+        InlineField,
+        ObjModel,
+        1,
+        0xFF,
+        0x7B,
+        Next,
+    );
+    /// `ldflda` opcode with a [`OperandParams::InlineField`] operand, from the pinned `opcode.def` table.
+    pub const LDFLDA: Self = Self::new(
+        "ldflda",
+        PopRef,
+        PushI,
+        InlineField,
+        ObjModel,
+        1,
+        0xFF,
+        0x7C,
+        Next,
+    );
+    /// `stfld` opcode with a [`OperandParams::InlineField`] operand, from the pinned `opcode.def` table.
+    pub const STFLD: Self = Self::new(
+        "stfld",
+        PopRefPop1,
+        Push0,
+        InlineField,
+        ObjModel,
+        1,
+        0xFF,
+        0x7D,
+        Next,
+    );
+    /// `ldsfld` opcode with a [`OperandParams::InlineField`] operand, from the pinned `opcode.def` table.
+    pub const LDSFLD: Self = Self::new(
+        "ldsfld",
+        Pop0,
+        Push1,
+        InlineField,
+        ObjModel,
+        1,
+        0xFF,
+        0x7E,
+        Next,
+    );
+    /// `ldsflda` opcode with a [`OperandParams::InlineField`] operand, from the pinned `opcode.def` table.
+    pub const LDSFLDA: Self = Self::new(
+        "ldsflda",
+        Pop0,
+        PushI,
+        InlineField,
+        ObjModel,
+        1,
+        0xFF,
+        0x7F,
+        Next,
+    );
+    /// `stsfld` opcode with a [`OperandParams::InlineField`] operand, from the pinned `opcode.def` table.
+    pub const STSFLD: Self = Self::new(
+        "stsfld",
+        Pop1,
+        Push0,
+        InlineField,
+        ObjModel,
+        1,
+        0xFF,
+        0x80,
+        Next,
+    );
+    /// `stobj` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const STOBJ: Self = Self::new(
+        "stobj", PopIPop1, Push0, InlineType, Primitive, 1, 0xFF, 0x81, Next,
+    );
+    /// `conv.ovf.i1.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_I1_UN: Self = Self::new(
+        "conv.ovf.i1.un",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0x82,
+        Next,
+    );
+    /// `conv.ovf.i2.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_I2_UN: Self = Self::new(
+        "conv.ovf.i2.un",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0x83,
+        Next,
+    );
+    /// `conv.ovf.i4.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_I4_UN: Self = Self::new(
+        "conv.ovf.i4.un",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0x84,
+        Next,
+    );
+    /// `conv.ovf.i8.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_I8_UN: Self = Self::new(
+        "conv.ovf.i8.un",
+        Pop1,
+        PushI8,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0x85,
+        Next,
+    );
+    /// `conv.ovf.u1.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_U1_UN: Self = Self::new(
+        "conv.ovf.u1.un",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0x86,
+        Next,
+    );
+    /// `conv.ovf.u2.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_U2_UN: Self = Self::new(
+        "conv.ovf.u2.un",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0x87,
+        Next,
+    );
+    /// `conv.ovf.u4.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_U4_UN: Self = Self::new(
+        "conv.ovf.u4.un",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0x88,
+        Next,
+    );
+    /// `conv.ovf.u8.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_U8_UN: Self = Self::new(
+        "conv.ovf.u8.un",
+        Pop1,
+        PushI8,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0x89,
+        Next,
+    );
+    /// `conv.ovf.i.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_I_UN: Self = Self::new(
+        "conv.ovf.i.un",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0x8A,
+        Next,
+    );
+    /// `conv.ovf.u.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_U_UN: Self = Self::new(
+        "conv.ovf.u.un",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0x8B,
+        Next,
+    );
+    /// `box` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const BOX: Self = Self::new(
+        "box", Pop1, PushRef, InlineType, Primitive, 1, 0xFF, 0x8C, Next,
+    );
+    /// `newarr` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const NEWARR: Self = Self::new(
+        "newarr", PopI, PushRef, InlineType, ObjModel, 1, 0xFF, 0x8D, Next,
+    );
+    /// `ldlen` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDLEN: Self = Self::new(
+        "ldlen", PopRef, PushI, InlineNone, ObjModel, 1, 0xFF, 0x8E, Next,
+    );
+    /// `ldelema` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const LDELEMA: Self = Self::new(
+        "ldelema", PopRefPopI, PushI, InlineType, ObjModel, 1, 0xFF, 0x8F, Next,
+    );
+    /// `ldelem.i1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDELEM_I1: Self = Self::new(
+        "ldelem.i1",
+        PopRefPopI,
+        PushI,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0x90,
+        Next,
+    );
+    /// `ldelem.u1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDELEM_U1: Self = Self::new(
+        "ldelem.u1",
+        PopRefPopI,
+        PushI,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0x91,
+        Next,
+    );
+    /// `ldelem.i2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDELEM_I2: Self = Self::new(
+        "ldelem.i2",
+        PopRefPopI,
+        PushI,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0x92,
+        Next,
+    );
+    /// `ldelem.u2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDELEM_U2: Self = Self::new(
+        "ldelem.u2",
+        PopRefPopI,
+        PushI,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0x93,
+        Next,
+    );
+    /// `ldelem.i4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDELEM_I4: Self = Self::new(
+        "ldelem.i4",
+        PopRefPopI,
+        PushI,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0x94,
+        Next,
+    );
+    /// `ldelem.u4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDELEM_U4: Self = Self::new(
+        "ldelem.u4",
+        PopRefPopI,
+        PushI,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0x95,
+        Next,
+    );
+    /// `ldelem.i8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDELEM_I8: Self = Self::new(
+        "ldelem.i8",
+        PopRefPopI,
+        PushI8,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0x96,
+        Next,
+    );
+    /// `ldelem.i` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDELEM_I: Self = Self::new(
+        "ldelem.i", PopRefPopI, PushI, InlineNone, ObjModel, 1, 0xFF, 0x97, Next,
+    );
+    /// `ldelem.r4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDELEM_R4: Self = Self::new(
+        "ldelem.r4",
+        PopRefPopI,
+        PushR4,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0x98,
+        Next,
+    );
+    /// `ldelem.r8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDELEM_R8: Self = Self::new(
+        "ldelem.r8",
+        PopRefPopI,
+        PushR8,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0x99,
+        Next,
+    );
+    /// `ldelem.ref` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LDELEM_REF: Self = Self::new(
+        "ldelem.ref",
+        PopRefPopI,
+        PushRef,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0x9A,
+        Next,
+    );
+    /// `stelem.i` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STELEM_I: Self = Self::new(
+        "stelem.i",
+        PopRefPopIPopI,
+        Push0,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0x9B,
+        Next,
+    );
+    /// `stelem.i1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STELEM_I1: Self = Self::new(
+        "stelem.i1",
+        PopRefPopIPopI,
+        Push0,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0x9C,
+        Next,
+    );
+    /// `stelem.i2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STELEM_I2: Self = Self::new(
+        "stelem.i2",
+        PopRefPopIPopI,
+        Push0,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0x9D,
+        Next,
+    );
+    /// `stelem.i4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STELEM_I4: Self = Self::new(
+        "stelem.i4",
+        PopRefPopIPopI,
+        Push0,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0x9E,
+        Next,
+    );
+    /// `stelem.i8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STELEM_I8: Self = Self::new(
+        "stelem.i8",
+        PopRefPopIPopI8,
+        Push0,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0x9F,
+        Next,
+    );
+    /// `stelem.r4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STELEM_R4: Self = Self::new(
+        "stelem.r4",
+        PopRefPopIPopR4,
+        Push0,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0xA0,
+        Next,
+    );
+    /// `stelem.r8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STELEM_R8: Self = Self::new(
+        "stelem.r8",
+        PopRefPopIPopR8,
+        Push0,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0xA1,
+        Next,
+    );
+    /// `stelem.ref` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STELEM_REF: Self = Self::new(
+        "stelem.ref",
+        PopRefPopIPopRef,
+        Push0,
+        InlineNone,
+        ObjModel,
+        1,
+        0xFF,
+        0xA2,
+        Next,
+    );
+    /// `ldelem` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const LDELEM: Self = Self::new(
+        "ldelem", PopRefPopI, Push1, InlineType, ObjModel, 1, 0xFF, 0xA3, Next,
+    );
+    /// `stelem` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const STELEM: Self = Self::new(
+        "stelem",
+        PopRefPopIPop1,
+        Push0,
+        InlineType,
+        ObjModel,
+        1,
+        0xFF,
+        0xA4,
+        Next,
+    );
+    /// `unbox.any` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const UNBOX_ANY: Self = Self::new(
+        "unbox.any",
+        PopRef,
+        Push1,
+        InlineType,
+        ObjModel,
+        1,
+        0xFF,
+        0xA5,
+        Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED5: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xA6, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED6: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xA7, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED7: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xA8, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED8: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xA9, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED9: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xAA, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED10: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xAB, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED11: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xAC, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED12: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xAD, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED13: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xAE, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED14: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xAF, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED15: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xB0, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED16: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xB1, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED17: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xB2, Next,
+    );
+    /// `conv.ovf.i1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_I1: Self = Self::new(
+        "conv.ovf.i1",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0xB3,
+        Next,
+    );
+    /// `conv.ovf.u1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_U1: Self = Self::new(
+        "conv.ovf.u1",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0xB4,
+        Next,
+    );
+    /// `conv.ovf.i2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_I2: Self = Self::new(
+        "conv.ovf.i2",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0xB5,
+        Next,
+    );
+    /// `conv.ovf.u2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_U2: Self = Self::new(
+        "conv.ovf.u2",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0xB6,
+        Next,
+    );
+    /// `conv.ovf.i4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_I4: Self = Self::new(
+        "conv.ovf.i4",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0xB7,
+        Next,
+    );
+    /// `conv.ovf.u4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_U4: Self = Self::new(
+        "conv.ovf.u4",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0xB8,
+        Next,
+    );
+    /// `conv.ovf.i8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_I8: Self = Self::new(
+        "conv.ovf.i8",
+        Pop1,
+        PushI8,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0xB9,
+        Next,
+    );
+    /// `conv.ovf.u8` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_U8: Self = Self::new(
+        "conv.ovf.u8",
+        Pop1,
+        PushI8,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0xBA,
+        Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED50: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xBB, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED18: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xBC, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED19: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xBD, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED20: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xBE, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED21: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xBF, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED22: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xC0, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED23: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xC1, Next,
+    );
+    /// `refanyval` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const REFANYVAL: Self = Self::new(
+        "refanyval",
+        Pop1,
+        PushI,
+        InlineType,
+        Primitive,
+        1,
+        0xFF,
+        0xC2,
+        Next,
+    );
+    /// `ckfinite` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CKFINITE: Self = Self::new(
+        "ckfinite", Pop1, PushR8, InlineNone, Primitive, 1, 0xFF, 0xC3, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED24: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xC4, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED25: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xC5, Next,
+    );
+    /// `mkrefany` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const MKREFANY: Self = Self::new(
+        "mkrefany", PopI, Push1, InlineType, Primitive, 1, 0xFF, 0xC6, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED59: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xC7, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED60: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xC8, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED61: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xC9, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED62: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xCA, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED63: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xCB, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED64: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xCC, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED65: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xCD, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED66: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xCE, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED67: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xCF, Next,
+    );
+    /// `ldtoken` opcode with a [`OperandParams::InlineTok`] operand, from the pinned `opcode.def` table.
+    pub const LDTOKEN: Self = Self::new(
+        "ldtoken", Pop0, PushI, InlineTok, Primitive, 1, 0xFF, 0xD0, Next,
+    );
+    /// `conv.u2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_U2: Self = Self::new(
+        "conv.u2", Pop1, PushI, InlineNone, Primitive, 1, 0xFF, 0xD1, Next,
+    );
+    /// `conv.u1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_U1: Self = Self::new(
+        "conv.u1", Pop1, PushI, InlineNone, Primitive, 1, 0xFF, 0xD2, Next,
+    );
+    /// `conv.i` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_I: Self = Self::new(
+        "conv.i", Pop1, PushI, InlineNone, Primitive, 1, 0xFF, 0xD3, Next,
+    );
+    /// `conv.ovf.i` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_I: Self = Self::new(
+        "conv.ovf.i",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0xD4,
+        Next,
+    );
+    /// `conv.ovf.u` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_OVF_U: Self = Self::new(
+        "conv.ovf.u",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0xD5,
+        Next,
+    );
+    /// `add.ovf` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const ADD_OVF: Self = Self::new(
+        "add.ovf", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0xD6, Next,
+    );
+    /// `add.ovf.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const ADD_OVF_UN: Self = Self::new(
+        "add.ovf.un",
+        Pop1Pop1,
+        Push1,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0xD7,
+        Next,
+    );
+    /// `mul.ovf` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const MUL_OVF: Self = Self::new(
+        "mul.ovf", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0xD8, Next,
+    );
+    /// `mul.ovf.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const MUL_OVF_UN: Self = Self::new(
+        "mul.ovf.un",
+        Pop1Pop1,
+        Push1,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0xD9,
+        Next,
+    );
+    /// `sub.ovf` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const SUB_OVF: Self = Self::new(
+        "sub.ovf", Pop1Pop1, Push1, InlineNone, Primitive, 1, 0xFF, 0xDA, Next,
+    );
+    /// `sub.ovf.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const SUB_OVF_UN: Self = Self::new(
+        "sub.ovf.un",
+        Pop1Pop1,
+        Push1,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0xDB,
+        Next,
+    );
+    /// `endfinally` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const ENDFINALLY: Self = Self::new(
+        "endfinally",
+        Pop0,
+        Push0,
+        InlineNone,
+        Primitive,
+        1,
+        0xFF,
+        0xDC,
+        Return,
+    );
+    /// `leave` opcode with a [`OperandParams::InlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const LEAVE: Self = Self::new(
+        "leave",
+        Pop0,
+        Push0,
+        InlineBrTarget,
+        Primitive,
+        1,
+        0xFF,
+        0xDD,
+        Branch,
+    );
+    /// `leave.s` opcode with a [`OperandParams::ShortInlineBrTarget`] operand, from the pinned `opcode.def` table.
+    pub const LEAVE_S: Self = Self::new(
+        "leave.s",
+        Pop0,
+        Push0,
+        ShortInlineBrTarget,
+        Primitive,
+        1,
+        0xFF,
+        0xDE,
+        Branch,
+    );
+    /// `stind.i` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const STIND_I: Self = Self::new(
+        "stind.i", PopIPopI, Push0, InlineNone, Primitive, 1, 0xFF, 0xDF, Next,
+    );
+    /// `conv.u` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CONV_U: Self = Self::new(
+        "conv.u", Pop1, PushI, InlineNone, Primitive, 1, 0xFF, 0xE0, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED26: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE1, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED27: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE2, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED28: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE3, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED29: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE4, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED30: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE5, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED31: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE6, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED32: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE7, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED33: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE8, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED34: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xE9, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED35: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xEA, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED36: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xEB, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED37: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xEC, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED38: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xED, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED39: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xEE, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED40: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xEF, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED41: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xF0, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED42: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xF1, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED43: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xF2, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED44: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xF3, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED45: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xF4, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED46: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xF5, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED47: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xF6, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED48: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 1, 0xFF, 0xF7, Next,
+    );
+    /// `prefix7` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const PREFIX7: Self = Self::new(
+        "prefix7", Pop0, Push0, InlineNone, Internal, 1, 0xFF, 0xF8, Meta,
+    );
+    /// `prefix6` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const PREFIX6: Self = Self::new(
+        "prefix6", Pop0, Push0, InlineNone, Internal, 1, 0xFF, 0xF9, Meta,
+    );
+    /// `prefix5` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const PREFIX5: Self = Self::new(
+        "prefix5", Pop0, Push0, InlineNone, Internal, 1, 0xFF, 0xFA, Meta,
+    );
+    /// `prefix4` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const PREFIX4: Self = Self::new(
+        "prefix4", Pop0, Push0, InlineNone, Internal, 1, 0xFF, 0xFB, Meta,
+    );
+    /// `prefix3` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const PREFIX3: Self = Self::new(
+        "prefix3", Pop0, Push0, InlineNone, Internal, 1, 0xFF, 0xFC, Meta,
+    );
+    /// `prefix2` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const PREFIX2: Self = Self::new(
+        "prefix2", Pop0, Push0, InlineNone, Internal, 1, 0xFF, 0xFD, Meta,
+    );
+    /// `prefix1` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const PREFIX1: Self = Self::new(
+        "prefix1", Pop0, Push0, InlineNone, Internal, 1, 0xFF, 0xFE, Meta,
+    );
+    /// `prefixref` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const PREFIXREF: Self = Self::new(
+        "prefixref",
+        Pop0,
+        Push0,
+        InlineNone,
+        Internal,
+        1,
+        0xFF,
+        0xFF,
+        Meta,
+    );
+    /// `arglist` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const ARGLIST: Self = Self::new(
+        "arglist", Pop0, PushI, InlineNone, Primitive, 2, 0xFE, 0x00, Next,
+    );
+    /// `ceq` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CEQ: Self = Self::new(
+        "ceq", Pop1Pop1, PushI, InlineNone, Primitive, 2, 0xFE, 0x01, Next,
+    );
+    /// `cgt` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CGT: Self = Self::new(
+        "cgt", Pop1Pop1, PushI, InlineNone, Primitive, 2, 0xFE, 0x02, Next,
+    );
+    /// `cgt.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CGT_UN: Self = Self::new(
+        "cgt.un", Pop1Pop1, PushI, InlineNone, Primitive, 2, 0xFE, 0x03, Next,
+    );
+    /// `clt` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CLT: Self = Self::new(
+        "clt", Pop1Pop1, PushI, InlineNone, Primitive, 2, 0xFE, 0x04, Next,
+    );
+    /// `clt.un` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CLT_UN: Self = Self::new(
+        "clt.un", Pop1Pop1, PushI, InlineNone, Primitive, 2, 0xFE, 0x05, Next,
+    );
+    /// `ldftn` opcode with a [`OperandParams::InlineMethod`] operand, from the pinned `opcode.def` table.
+    pub const LDFTN: Self = Self::new(
+        "ldftn",
+        Pop0,
+        PushI,
+        InlineMethod,
+        Primitive,
+        2,
+        0xFE,
+        0x06,
+        Next,
+    );
+    /// `ldvirtftn` opcode with a [`OperandParams::InlineMethod`] operand, from the pinned `opcode.def` table.
+    pub const LDVIRTFTN: Self = Self::new(
+        "ldvirtftn",
+        PopRef,
+        PushI,
+        InlineMethod,
+        Primitive,
+        2,
+        0xFE,
+        0x07,
+        Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED56: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 2, 0xFE, 0x08, Next,
+    );
+    /// `ldarg` opcode with a [`OperandParams::InlineVar`] operand, from the pinned `opcode.def` table.
+    pub const LDARG: Self = Self::new(
+        "ldarg", Pop0, Push1, InlineVar, Primitive, 2, 0xFE, 0x09, Next,
+    );
+    /// `ldarga` opcode with a [`OperandParams::InlineVar`] operand, from the pinned `opcode.def` table.
+    pub const LDARGA: Self = Self::new(
+        "ldarga", Pop0, PushI, InlineVar, Primitive, 2, 0xFE, 0x0A, Next,
+    );
+    /// `starg` opcode with a [`OperandParams::InlineVar`] operand, from the pinned `opcode.def` table.
+    pub const STARG: Self = Self::new(
+        "starg", Pop1, Push0, InlineVar, Primitive, 2, 0xFE, 0x0B, Next,
+    );
+    /// `ldloc` opcode with a [`OperandParams::InlineVar`] operand, from the pinned `opcode.def` table.
+    pub const LDLOC: Self = Self::new(
+        "ldloc", Pop0, Push1, InlineVar, Primitive, 2, 0xFE, 0x0C, Next,
+    );
+    /// `ldloca` opcode with a [`OperandParams::InlineVar`] operand, from the pinned `opcode.def` table.
+    pub const LDLOCA: Self = Self::new(
+        "ldloca", Pop0, PushI, InlineVar, Primitive, 2, 0xFE, 0x0D, Next,
+    );
+    /// `stloc` opcode with a [`OperandParams::InlineVar`] operand, from the pinned `opcode.def` table.
+    pub const STLOC: Self = Self::new(
+        "stloc", Pop1, Push0, InlineVar, Primitive, 2, 0xFE, 0x0E, Next,
+    );
+    /// `localloc` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const LOCALLOC: Self = Self::new(
+        "localloc", PopI, PushI, InlineNone, Primitive, 2, 0xFE, 0x0F, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED57: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 2, 0xFE, 0x10, Next,
+    );
+    /// `endfilter` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const ENDFILTER: Self = Self::new(
+        "endfilter",
+        PopI,
+        Push0,
+        InlineNone,
+        Primitive,
+        2,
+        0xFE,
+        0x11,
+        Return,
+    );
+    /// `unaligned.` opcode with a [`OperandParams::ShortInlineI`] operand, from the pinned `opcode.def` table.
+    pub const UNALIGNED: Self = Self::new(
+        "unaligned.",
+        Pop0,
+        Push0,
+        ShortInlineI,
+        Prefix,
+        2,
+        0xFE,
+        0x12,
+        Meta,
+    );
+    /// `volatile.` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const VOLATILE: Self = Self::new(
+        "volatile.",
+        Pop0,
+        Push0,
+        InlineNone,
+        Prefix,
+        2,
+        0xFE,
+        0x13,
+        Meta,
+    );
+    /// `tail.` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const TAILCALL: Self = Self::new(
+        "tail.", Pop0, Push0, InlineNone, Prefix, 2, 0xFE, 0x14, Meta,
+    );
+    /// `initobj` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const INITOBJ: Self = Self::new(
+        "initobj", PopI, Push0, InlineType, ObjModel, 2, 0xFE, 0x15, Next,
+    );
+    /// `constrained.` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const CONSTRAINED: Self = Self::new(
+        "constrained.",
+        Pop0,
+        Push0,
+        InlineType,
+        Prefix,
+        2,
+        0xFE,
+        0x16,
+        Meta,
+    );
+    /// `cpblk` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const CPBLK: Self = Self::new(
+        "cpblk",
+        PopIPopIPopI,
+        Push0,
+        InlineNone,
+        Primitive,
+        2,
+        0xFE,
+        0x17,
+        Next,
+    );
+    /// `initblk` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const INITBLK: Self = Self::new(
+        "initblk",
+        PopIPopIPopI,
+        Push0,
+        InlineNone,
+        Primitive,
+        2,
+        0xFE,
+        0x18,
+        Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED69: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 2, 0xFE, 0x19, Next,
+    );
+    /// `rethrow` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const RETHROW: Self = Self::new(
+        "rethrow", Pop0, Push0, InlineNone, ObjModel, 2, 0xFE, 0x1A, Throw,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED51: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 2, 0xFE, 0x1B, Next,
+    );
+    /// `sizeof` opcode with a [`OperandParams::InlineType`] operand, from the pinned `opcode.def` table.
+    pub const SIZEOF: Self = Self::new(
+        "sizeof", Pop0, PushI, InlineType, Primitive, 2, 0xFE, 0x1C, Next,
+    );
+    /// `refanytype` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const REFANYTYPE: Self = Self::new(
+        "refanytype",
+        Pop1,
+        PushI,
+        InlineNone,
+        Primitive,
+        2,
+        0xFE,
+        0x1D,
+        Next,
+    );
+    /// `readonly.` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    pub const READONLY: Self = Self::new(
+        "readonly.",
+        Pop0,
+        Push0,
+        InlineNone,
+        Prefix,
+        2,
+        0xFE,
+        0x1E,
+        Meta,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED53: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 2, 0xFE, 0x1F, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED54: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 2, 0xFE, 0x20, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED55: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 2, 0xFE, 0x21, Next,
+    );
+    /// `unused` opcode with a [`OperandParams::InlineNone`] operand, from the pinned `opcode.def` table.
+    /// Reserved/internal table entry; its presence does not make it valid executable IL.
+    pub const UNUSED70: Self = Self::new(
+        "unused", Pop0, Push0, InlineNone, Primitive, 2, 0xFE, 0x22, Next,
+    );
+}

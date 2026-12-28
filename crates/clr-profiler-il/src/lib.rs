@@ -2,7 +2,6 @@
 // Copyright Russ Cam and contributors.
 
 #![doc = include_str!("../README.md")]
-#![allow(non_upper_case_globals, non_snake_case)]
 
 mod ffi {
     pub use clr_profiler_sys::ffi::*;

@@ -367,8 +367,8 @@ impl MethodEditor {
                     let delta = offsets[target] as i64
                         - (offsets[&node.label] + node.instruction.len()) as i64;
                     if i8::try_from(delta).is_err() {
-                        node.instruction.opcode = if node.instruction.opcode == LEAVE_S {
-                            LEAVE
+                        node.instruction.opcode = if node.instruction.opcode == Opcode::LEAVE_S {
+                            Opcode::LEAVE
                         } else {
                             Opcode::short_to_long_form(node.instruction.opcode)
                         };
