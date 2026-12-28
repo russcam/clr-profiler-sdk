@@ -9,7 +9,7 @@
 //   Elasticsearch B.V licenses this file to you under the Apache 2.0 License.
 //   See the LICENSE file in the project root for more information
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 /// A failure to decode, represent or edit CIL or associated metadata.
 ///

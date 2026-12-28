@@ -13,7 +13,7 @@ const ASSEMBLY: u8 = 0x20;
 const ASSEMBLY_REF: u8 = 0x23;
 
 /// Four assembly identity version components, independent of the runtime version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AssemblyVersion {
     /// Major version component.
     pub major: u16,
@@ -41,7 +41,7 @@ impl fmt::Display for AssemblyVersion {
 /// Unlike the other snapshots, this type can be built by hand, because
 /// [`ModuleMetadata::define_assembly_ref`] accepts the identity of an assembly that
 /// no callback has delivered yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AssemblyMetadata {
     /// Observed module ID; it is not a lifetime lease.
     pub module_id: ModuleId,
@@ -61,10 +61,29 @@ pub struct AssemblyMetadata {
     pub flags: sys::CorAssemblyFlags,
 }
 
+impl Default for AssemblyMetadata {
+    /// An empty identity: no name, version 0.0.0.0, the neutral culture, no key and no flags.
+    ///
+    /// Use it with struct update syntax to fill in only what an assembly reference needs.
+    fn default() -> Self {
+        Self {
+            module_id: ModuleId::default(),
+            token: Token::NIL,
+            name: String::new(),
+            version: AssemblyVersion::default(),
+            culture: None,
+            public_key: Vec::new(),
+            hash_algorithm: 0,
+            flags: sys::CorAssemblyFlags::empty(),
+        }
+    }
+}
+
 /// Key data stored in an assembly reference; no key verification or hashing occurs.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum AssemblyReferenceKey {
     /// No key or token blob is present.
+    #[default]
     None,
     /// Full public-key blob, identified by the native `afPublicKey` flag.
     PublicKey(Vec<u8>),
@@ -83,7 +102,7 @@ impl AssemblyReferenceKey {
 }
 
 /// An owned AssemblyRef row. Reading it neither loads nor resolves that assembly.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct AssemblyReference {
     /// Module containing the reference; retaining this ID does not prevent unloading.
@@ -103,6 +122,22 @@ pub struct AssemblyReference {
     pub hash_value: Vec<u8>,
     /// Native reference flags, preserving unknown bits.
     pub flags: sys::CorAssemblyFlags,
+}
+
+impl Default for AssemblyReference {
+    /// An empty reference: no name, version 0.0.0.0, the neutral culture, no key and no flags.
+    fn default() -> Self {
+        Self {
+            module_id: ModuleId::default(),
+            token: Token::NIL,
+            name: String::new(),
+            version: AssemblyVersion::default(),
+            culture: None,
+            public_key_or_token: AssemblyReferenceKey::None,
+            hash_value: Vec::new(),
+            flags: sys::CorAssemblyFlags::empty(),
+        }
+    }
 }
 
 impl ModuleMetadata<'_> {

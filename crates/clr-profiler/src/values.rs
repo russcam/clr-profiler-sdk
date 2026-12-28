@@ -90,6 +90,13 @@ native_value! {
     }
 }
 
+impl Default for RuntimeKind {
+    /// An unspecified kind: the zero native value, which the CLR does not report.
+    fn default() -> Self {
+        Self(0)
+    }
+}
+
 native_value! {
     /// Why a garbage collection started, from `COR_PRF_GC_REASON`.
     GcReason: COR_PRF_GC_REASON {
