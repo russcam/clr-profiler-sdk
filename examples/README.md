@@ -57,8 +57,8 @@ Cargo profile and the managed Release outputs; omit it after source changes or
 the launcher's profile and target directory, including an explicit target triple.
 
 `--dump-il` enables readable IL in the entry/exit and assembly-loader examples.
-It prints the execution trace as well as the listings. cargo xtask inspect-il`nadditionally performs the full success/failure/control assertions and saves logs;
-see [inspecting IL](../docs/il-inspection.md).
+It prints the execution trace as well as the listings.
+`cargo xtask inspect-il` additionally performs the full success/failure/control assertions and saves logs; see [inspecting IL](../docs/il-inspection.md).
 
 A second `--` forwards arguments to the managed fixture. For example:
 
@@ -67,12 +67,9 @@ cargo run --example benchmark-profiler -- -- methods
 cargo run --example jit-profiler -- --runtime 11 -- --stress
 ```
 
-The launcher supplies required fixture arguments itself (`--profiled`, `--rejit`,
-`--coverage` or `--module-metadata` as appropriate). The benchmark run is a single
-demonstration, not a statistically meaningful performance result; use
-[the benchmark harness](../benchmarks/README.md) for measurements. The failure
-profiler still accepts `SDK_FAILURE_MODE`; the benchmark profiler accepts
-`SDK_BENCH_JIT` as before.
+The launcher supplies required fixture arguments itself (`--profiled`, `--rejit`, `--coverage` or `--module-metadata` as appropriate).
+The benchmark run is a single demonstration, not a statistically meaningful performance result; use [the benchmark harness](../benchmarks/README.md) for measurements.
+The failure profiler reads `SDK_FAILURE_MODE` and the benchmark profiler reads `SDK_BENCH_JIT`; the launcher passes both through from your environment.
 
 Profiler configuration is local to child processes. Inherited profiler paths
 (including architecture-specific overrides), startup hooks and helper test

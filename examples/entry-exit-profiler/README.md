@@ -112,10 +112,9 @@ assertions, displays the readable listings, and saves full output to
 `artifacts/il-codes/entry-exit-profiler-<version>.log`.
 Profiler settings are confined to child processes; your shell is unchanged.
 
-If Cargo reports access denied replacing `entry_exit_profiler.dll`, stop any
-application still using it. If an earlier build inherited profiler settings,
-run `dotnet build-server shutdown` in the account that started those builds;
-MSBuild/compiler servers can otherwise retain the DLL. Then rerun the script.
+If Cargo reports access denied replacing `entry_exit_profiler.dll`, stop any application still using it.
+If an earlier build inherited profiler settings, run `dotnet build-server shutdown` in the account that started those builds; MSBuild/compiler servers can otherwise retain the DLL.
+Then run the task again.
 
 Set `CLR_ENTRY_EXIT_DUMP_IL=1` to print metadata-aware disassemblies using
 `ModuleMetadata::il_listing`:
