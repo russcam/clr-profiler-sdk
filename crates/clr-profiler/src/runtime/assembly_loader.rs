@@ -274,7 +274,7 @@ fn load_body(path: Token, bootstrap: Token, load: Token, create: Token) -> Resul
         Instruction::pop(),
         Instruction::ret(),
     ])?
-    .into_bytes())
+    .to_bytes())
 }
 
 fn wrapper_body(flag: Token, compare: Token, load: Token, exception: Token) -> Vec<u8> {
@@ -311,7 +311,7 @@ fn wrapper_body(flag: Token, compare: Token, load: Token, exception: Token) -> V
             }],
         )],
     }
-    .into_bytes()
+    .to_bytes()
 }
 
 fn prepend_loader(body: &[u8], token: Token) -> Result<Option<Vec<u8>>> {
@@ -345,7 +345,7 @@ mod tests {
     #[test]
     fn wrapper_keeps_load_jit_inside_catch_and_guard_outside() {
         let bytes = wrapper();
-        let parsed = Method::new(&bytes).unwrap();
+        let parsed = Method::parse(&bytes).unwrap();
         assert_eq!(parsed.header.code_size(), 26);
         assert_eq!(parsed.header.max_stack(), 3);
         assert_eq!(MethodEditor::parse(&bytes).unwrap().emit(3).unwrap(), bytes);
@@ -365,7 +365,7 @@ mod tests {
         let entry = Token::from_raw(0x06000003);
         let bytes = prepend_loader(&wrapper(), entry).unwrap().unwrap();
         assert!(prepend_loader(&bytes, entry).unwrap().is_none());
-        let parsed = Method::new(&bytes).unwrap();
+        let parsed = Method::parse(&bytes).unwrap();
         let Section::FatSection(_, clauses) = &parsed.sections[0] else {
             panic!("fat EH expected")
         };

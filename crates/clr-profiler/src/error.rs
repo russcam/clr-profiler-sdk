@@ -163,7 +163,7 @@ mod tests {
     #[cfg(feature = "il")]
     fn il_errors_propagate_with_the_question_mark_operator() {
         fn parse(body: &[u8]) -> Result<crate::il::Method> {
-            Ok(crate::il::Method::new(body)?)
+            Ok(crate::il::Method::parse(body)?)
         }
         assert_eq!(
             parse(&[]).unwrap_err(),

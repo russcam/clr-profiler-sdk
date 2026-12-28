@@ -44,7 +44,7 @@ struct Region {
 /// let entry = editor.labels().next().unwrap();
 /// editor.insert_before(entry, [Instruction::nop()])?;
 /// let body = editor.emit(editor.max_stack())?;
-/// assert_eq!(Method::new(&body)?.instructions.len(), 2);
+/// assert_eq!(Method::parse(&body)?.instructions.len(), 2);
 /// # Ok::<(), clr_profiler_il::Error>(())
 /// ```
 pub struct MethodEditor {
@@ -62,7 +62,7 @@ impl MethodEditor {
     /// Rejects malformed bodies, targets outside instruction boundaries and split prefix
     /// groups. It does not resolve metadata tokens or verify stack/type semantics.
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
-        let mut method = Method::new(bytes)?;
+        let mut method = Method::parse(bytes)?;
         method.expand_small_sections_to_fat();
         let end = Label(method.instructions.len());
         let mut labels = HashMap::new();
@@ -149,7 +149,7 @@ impl MethodEditor {
             next: end.0 + 1,
             locals: method.header.local_var_sig_tok(),
             init_locals: matches!(method.header, MethodHeader::Fat(_))
-                && method.header.into_bytes()[0] & 0x10 != 0,
+                && method.header.to_bytes()[0] & 0x10 != 0,
             original_max_stack: method.header.max_stack(),
         };
         result.validate_prefixes()?;
@@ -397,7 +397,7 @@ impl MethodEditor {
                 self.locals,
             )
         };
-        let mut result = header.into_bytes();
+        let mut result = header.to_bytes();
         for node in &mut nodes {
             let base = offsets[&node.label] + node.instruction.len();
             let delta = |label: &Label| {
@@ -423,7 +423,7 @@ impl MethodEditor {
                 }
                 Target::None => (),
             }
-            result.extend(node.instruction.into_bytes());
+            result.extend(node.instruction.to_bytes());
         }
         if !self.regions.is_empty() {
             while result.len() % 4 != 0 {
@@ -441,7 +441,7 @@ impl MethodEditor {
                     more_sects: false,
                     data_size: data_size as u32,
                 }
-                .into_bytes(),
+                .to_bytes(),
             );
             for r in &self.regions {
                 result.extend(
@@ -466,7 +466,7 @@ impl MethodEditor {
                             .map(|label| offsets[&label] as u32)
                             .unwrap_or(r.token),
                     }
-                    .into_bytes(),
+                    .to_bytes(),
                 );
             }
         }
@@ -477,8 +477,8 @@ fn validate_instruction(instruction: &Instruction) -> Result<(), Error> {
     if instruction.opcode.opcode_kind == OpcodeKind::Internal {
         return Err(Error::InvalidCilOpcode);
     }
-    let bytes = instruction.into_bytes();
-    let decoded = Instruction::from_bytes(&bytes)?;
+    let bytes = instruction.to_bytes();
+    let decoded = Instruction::parse(&bytes)?;
     if decoded.len() != bytes.len() || decoded.opcode != instruction.opcode {
         return Err(Error::InvalidCil);
     }

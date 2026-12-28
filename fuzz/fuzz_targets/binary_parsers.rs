@@ -5,9 +5,9 @@
 #![no_main]
 use clr_profiler_il::{Instruction, Method, MethodEditor, Section, Signature};
 libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
-    let _ = Instruction::from_bytes(bytes);
-    let _ = Section::from_bytes(bytes);
-    let _ = Method::new(bytes);
+    let _ = Instruction::parse(bytes);
+    let _ = Section::parse(bytes);
+    let _ = Method::parse(bytes);
     let _ = Signature::parse(bytes);
     if let Ok(mut editor) = MethodEditor::parse(bytes) {
         if let Ok(emitted) = editor.emit(editor.max_stack()) {

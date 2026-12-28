@@ -123,7 +123,7 @@ Set `CLR_ENTRY_EXIT_DUMP_IL=1` to print metadata-aware disassemblies using
 ```rust,ignore
 let caller = ctx.method()?;
 let metadata = ctx.metadata()?;
-let original = clr_profiler::il::Method::new(&ctx.il_body()?)?;
+let original = clr_profiler::il::Method::parse(&ctx.il_body()?)?;
 println!("{}", metadata.il_listing("Before", &original, &caller)?);
 // Parse the emitted replacement bytes and pass them with the same caller/scope
 // to il_listing("After", &rewritten, &caller) before installing the body.
