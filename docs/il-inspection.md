@@ -29,8 +29,7 @@ In a JIT callback that permits blocking:
 ```rust,ignore
 let caller = ctx.method()?;
 let metadata = ctx.metadata()?;
-let body = clr_profiler::il::Method::new(&ctx.il_body()?)
-    .map_err(clr_profiler::Error::InvalidIl)?;
+let body = clr_profiler::il::Method::new(&ctx.il_body()?)?;
 println!("{}", metadata.get_il_codes("Before", &body, &caller)?);
 ```
 

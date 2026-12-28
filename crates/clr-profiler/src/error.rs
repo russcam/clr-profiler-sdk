@@ -6,7 +6,10 @@ use std::fmt;
 /// An SDK error. Native status codes are retained without assuming S_OK is the only success.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// A method's IL could not be decoded; the original parser error is retained.
+    /// IL or a signature could not be parsed, edited or encoded; the original error is retained.
+    ///
+    /// [`crate::il::Error`] converts into this variant, so `?` propagates IL errors from
+    /// a callback that returns [`Result`].
     #[cfg(feature = "il")]
     InvalidIl(crate::il::Error),
     /// A failing native HRESULT, preserved verbatim for diagnosis.
@@ -24,7 +27,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             #[cfg(feature = "il")]
-            Self::InvalidIl(error) => write!(f, "cannot decode method IL: {error}"),
+            Self::InvalidIl(error) => write!(f, "invalid IL: {error}"),
             Self::HResult(hr) => write!(f, "CLR error 0x{:08x}", *hr as u32),
             Self::Unsupported(capability) => write!(f, "unsupported CLR capability: {capability}"),
             Self::InvalidInput(reason) => write!(f, "invalid input: {reason}"),
@@ -39,6 +42,12 @@ impl std::error::Error for Error {
             Self::InvalidIl(error) => Some(error),
             _ => None,
         }
+    }
+}
+#[cfg(feature = "il")]
+impl From<crate::il::Error> for Error {
+    fn from(error: crate::il::Error) -> Self {
+        Self::InvalidIl(error)
     }
 }
 pub(crate) fn check(hr: i32) -> Result {
@@ -75,5 +84,20 @@ mod tests {
             Some(&crate::il::Error::InvalidCilOpcode)
         );
         assert!(error.hresult() < 0);
+    }
+    #[test]
+    #[cfg(feature = "il")]
+    fn il_errors_propagate_with_the_question_mark_operator() {
+        fn parse(body: &[u8]) -> Result<crate::il::Method> {
+            Ok(crate::il::Method::new(body)?)
+        }
+        assert_eq!(
+            parse(&[]).unwrap_err(),
+            Error::InvalidIl(crate::il::Error::InvalidMethodHeader)
+        );
+        assert_eq!(
+            Error::from(crate::il::Error::CodeSize).to_string(),
+            format!("invalid IL: {}", crate::il::Error::CodeSize)
+        );
     }
 }

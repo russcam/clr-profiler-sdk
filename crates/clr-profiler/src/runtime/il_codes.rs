@@ -50,10 +50,10 @@ impl ModuleMetadata<'_> {
     /// [`crate::il::decode_instructions`] for structured instruction data.
     ///
     /// ```no_run
-    /// use clr_profiler::{Error, JitContext, Result, il::Method};
+    /// use clr_profiler::{JitContext, Result, il::Method};
     /// fn dump(ctx: &JitContext<'_>) -> Result {
     ///     let caller = ctx.method()?;
-    ///     let body = Method::new(&ctx.il_body()?).map_err(Error::InvalidIl)?;
+    ///     let body = Method::new(&ctx.il_body()?)?;
     ///     let listing = ctx.metadata()?.get_il_codes("Before", &body, &caller)?;
     ///     println!("{listing}");
     ///     Ok(())

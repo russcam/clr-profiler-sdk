@@ -268,8 +268,7 @@ fn load_body(path: Token, bootstrap: Token, load: Token, create: Token) -> Resul
         Instruction::callvirt(create),
         Instruction::pop(),
         Instruction::ret(),
-    ])
-    .map_err(Error::InvalidIl)?
+    ])?
     .into_bytes())
 }
 
@@ -311,7 +310,7 @@ fn wrapper_body(flag: Token, compare: Token, load: Token, exception: Token) -> V
 }
 
 fn prepend_loader(body: &[u8], token: Token) -> Result<Option<Vec<u8>>> {
-    let mut editor = MethodEditor::parse(body).map_err(Error::InvalidIl)?;
+    let mut editor = MethodEditor::parse(body)?;
     let first = editor
         .labels()
         .next()
@@ -321,12 +320,8 @@ fn prepend_loader(body: &[u8], token: Token) -> Result<Option<Vec<u8>>> {
     }) {
         return Ok(None);
     }
-    editor
-        .insert_before(first, [Instruction::call(token)])
-        .map_err(Error::InvalidIl)?;
-    Ok(Some(
-        editor.emit(editor.max_stack()).map_err(Error::InvalidIl)?,
-    ))
+    editor.insert_before(first, [Instruction::call(token)])?;
+    Ok(Some(editor.emit(editor.max_stack())?))
 }
 
 #[cfg(test)]
