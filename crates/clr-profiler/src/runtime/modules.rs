@@ -8,7 +8,7 @@ use std::ptr;
 
 /// Owned module information copied during a successful module-load callback.
 /// Addresses and identifiers are observations, not leases on the loaded module.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct ModuleInfo {
     /// CLR module identifier; retaining it does not prevent unloading.
@@ -24,7 +24,7 @@ pub struct ModuleInfo {
 }
 
 /// Owned identity information from a module's metadata scope.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct MetadataScopeInfo {
     /// Name stored in the metadata scope, distinct from its filesystem path.
@@ -38,8 +38,25 @@ pub struct MetadataScopeInfo {
     pub module_token: Token,
 }
 
+impl Default for MetadataScopeInfo {
+    /// An empty scope: empty names, the nil GUID and the nil token.
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            mvid: sys::GUID {
+                data1: 0,
+                data2: 0,
+                data3: 0,
+                data4: [0; 8],
+            },
+            metadata_version: String::new(),
+            module_token: Token::NIL,
+        }
+    }
+}
+
 /// Owned type-definition metadata without loading or resolving the managed type.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct TypeInfo {
     /// Module containing the definition; this copied ID does not prevent unloading.
