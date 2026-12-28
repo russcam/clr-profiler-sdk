@@ -20,6 +20,7 @@ targets = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
+bitflags.workspace = true
 clr-profiler-sys.workspace = true
 clr-profiler-il = { workspace = true, optional = true }
 

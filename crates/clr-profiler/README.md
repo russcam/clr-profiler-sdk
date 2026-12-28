@@ -102,6 +102,14 @@ They are observations rather than leases: holding one does not keep a module, ty
 
 Less common callbacks are exposed as `unsafe` `raw_*` trait methods with the native parameters, and the complete native interfaces are available through `clr_profiler::sys`.
 
+## Event masks
+
+`ProfilerContext::set_event_mask` selects the notifications and startup capabilities the profiler needs with an `EventMask`.
+It is a `bitflags` type covering both native words, so flags combine with `|` and the usual set operations such as `contains`, `insert` and `remove` apply.
+Each constant is the native flag without its `COR_PRF_` prefix, for example `EventMask::JIT_COMPILATION` and `EventMask::DISABLE_TIERED_COMPILATION`.
+Native flags without a constant, such as the deprecated ones, convert from `sys::COR_PRF_MONITOR` and `sys::COR_PRF_HIGH_MONITOR` and are passed to the runtime unchanged.
+Enabling events has a runtime cost of its own, so select only what the profiler uses.
+
 ## Errors, panics and shutdown
 
 Callbacks return `Result`, and errors are reported to the runtime as failing `HRESULT`s.

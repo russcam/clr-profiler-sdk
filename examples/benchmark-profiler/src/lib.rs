@@ -13,7 +13,7 @@ impl Profiler for Benchmark {
         ctx.set_event_mask(if std::env::var("SDK_BENCH_JIT").as_deref() == Ok("1") {
             EventMask::JIT_COMPILATION
         } else {
-            EventMask::NONE
+            EventMask::empty()
         })?;
         println!("BENCH_INITIALIZED");
         Ok(Self::default())
