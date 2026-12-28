@@ -21,7 +21,7 @@ fn tiny_and_fat_headers_have_the_same_instruction_offsets_and_owned_operands() {
             decoded.iter().map(|i| i.offset).collect::<Vec<_>>(),
             [0, 4, 9, 11]
         );
-        assert_eq!(decoded[0].instruction.opcode, LDARG);
+        assert_eq!(decoded[0].instruction.opcode, Opcode::LDARG);
         assert!(matches!(
             decoded[0].instruction.operand,
             Operand::InlineVar(300)
@@ -66,7 +66,7 @@ fn switch_and_prefix_lengths_are_included_in_offsets() {
         decoded.iter().map(|i| i.offset).collect::<Vec<_>>(),
         [0, 2, 7, 20]
     );
-    assert_eq!(decoded[0].instruction.opcode, VOLATILE);
+    assert_eq!(decoded[0].instruction.opcode, Opcode::VOLATILE);
     assert!(
         matches!(&decoded[2].instruction.operand, Operand::InlineSwitch(2, targets) if targets == &[0, -13])
     );

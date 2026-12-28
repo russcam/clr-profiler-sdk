@@ -105,12 +105,12 @@ fn tiny_limit_is_sixty_three_bytes_and_edits_promote() {
 #[test]
 fn load_int32_selects_the_shortest_encoding() {
     for (value, opcode, len) in [
-        (-1, LDC_I4_M1, 1),
-        (0, LDC_I4_0, 1),
-        (8, LDC_I4_8, 1),
-        (-2, LDC_I4_S, 2),
-        (127, LDC_I4_S, 2),
-        (128, LDC_I4, 5),
+        (-1, Opcode::LDC_I4_M1, 1),
+        (0, Opcode::LDC_I4_0, 1),
+        (8, Opcode::LDC_I4_8, 1),
+        (-2, Opcode::LDC_I4_S, 2),
+        (127, Opcode::LDC_I4_S, 2),
+        (128, Opcode::LDC_I4, 5),
     ] {
         let instruction = Instruction::load_int32(value);
         assert_eq!(instruction.opcode, opcode, "{value}");

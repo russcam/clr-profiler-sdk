@@ -332,23 +332,23 @@ pub fn generate(source: &str) -> Result<String, String> {
         if opcode.len == 1 {
             writeln!(
                 lookups,
-                "            0x{:02X} => {},",
+                "            0x{:02X} => Self::{},",
                 opcode.second, opcode.name
             )
             .unwrap();
         }
         writeln!(
             constants,
-            "/// `{}` opcode with a [`OperandParams::{}`] operand, from the pinned `opcode.def` table.",
+            "    /// `{}` opcode with a [`OperandParams::{}`] operand, from the pinned `opcode.def` table.",
             opcode.mnemonic, opcode.operand
         )
         .unwrap();
         if opcode.name.starts_with("UNUSED") || opcode.kind == "Internal" {
-            writeln!(constants, "/// Reserved/internal table entry; its presence does not make it valid executable IL.").unwrap();
+            writeln!(constants, "    /// Reserved/internal table entry; its presence does not make it valid executable IL.").unwrap();
         }
         // Writing to a String cannot fail; formatting errors are not input errors.
         writeln!(constants,
-            "pub const {}: Opcode = Opcode::new(\n    {:?}, {}, {}, {}, {}, {}, 0x{:02X}, 0x{:02X}, {},\n);",
+            "    pub const {}: Self = Self::new(\n        {:?}, {}, {}, {}, {}, {}, 0x{:02X}, 0x{:02X}, {},\n    );",
             opcode.name, opcode.mnemonic, opcode.pop, opcode.push, opcode.operand,
             opcode.kind, opcode.len, opcode.first, opcode.second, opcode.flow).unwrap();
     }
@@ -357,7 +357,7 @@ pub fn generate(source: &str) -> Result<String, String> {
         if opcode.len == 2 {
             writeln!(
                 lookups,
-                "            (0x{:02X}, 0x{:02X}) => Ok({}),",
+                "            (0x{:02X}, 0x{:02X}) => Ok(Self::{}),",
                 opcode.first, opcode.second, opcode.name
             )
             .unwrap();

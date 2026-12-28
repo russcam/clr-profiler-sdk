@@ -321,7 +321,7 @@ fn prepend_loader(body: &[u8], token: Token) -> Result<Option<Vec<u8>>> {
         .next()
         .ok_or(Error::InvalidInput("empty bootstrap method"))?;
     if editor.instruction(first).is_some_and(|i| {
-        i.opcode == CALL && matches!(i.operand, Operand::InlineMethod(t) if t == token)
+        i.opcode == Opcode::CALL && matches!(i.operand, Operand::InlineMethod(t) if t == token)
     }) {
         return Ok(None);
     }
@@ -358,7 +358,7 @@ mod tests {
             decoded[6].instruction.operand,
             Operand::InlineMethod(token) if token == Token::from_raw(0x06000002)
         ));
-        assert_eq!(decoded[8].instruction.opcode, POP);
+        assert_eq!(decoded[8].instruction.opcode, Opcode::POP);
     }
     #[test]
     fn insertion_preserves_original_eh_and_is_idempotent() {
@@ -388,7 +388,14 @@ mod tests {
                 .iter()
                 .map(|i| i.instruction.opcode)
                 .collect::<Vec<_>>(),
-            [LDSTR, CALL, LDSTR, CALLVIRT, POP, RET]
+            [
+                Opcode::LDSTR,
+                Opcode::CALL,
+                Opcode::LDSTR,
+                Opcode::CALLVIRT,
+                Opcode::POP,
+                Opcode::RET
+            ]
         );
     }
     #[test]

@@ -201,6 +201,17 @@ pub enum ControlFlow {
 #[derive(Debug, Eq, PartialEq, Copy, Clone)]
 /// Opcode table metadata, separate from an instruction's operand.
 ///
+/// Each table entry is an associated constant, such as [`Opcode::CALL`], so an opcode can
+/// be compared and matched by name:
+///
+/// ```
+/// use clr_profiler_il::{Instruction, Opcode};
+///
+/// let instruction = Instruction::ret();
+/// assert_eq!(instruction.opcode, Opcode::RET);
+/// assert!(matches!(instruction.opcode, Opcode::RET | Opcode::THROW));
+/// ```
+///
 /// Reserved entries are retained to match the source table; a lookup is not IL validation.
 pub struct Opcode {
     /// Textual IL mnemonic, including a trailing dot for instruction prefixes.
@@ -255,19 +266,19 @@ impl Opcode {
     /// `leave.s` is not widened here; [`crate::MethodEditor`] relocates it separately.
     pub fn short_to_long_form(opcode: Opcode) -> Opcode {
         match opcode {
-            BRFALSE_S => BRFALSE,
-            BRTRUE_S => BRTRUE,
-            BEQ_S => BEQ,
-            BGE_S => BGE,
-            BGT_S => BGT,
-            BLE_S => BLE,
-            BLT_S => BLT,
-            BR_S => BR,
-            BGE_UN_S => BGE_UN,
-            BGT_UN_S => BGT_UN,
-            BLE_UN_S => BLE_UN,
-            BLT_UN_S => BLT_UN,
-            BNE_UN_S => BNE_UN,
+            Self::BRFALSE_S => Self::BRFALSE,
+            Self::BRTRUE_S => Self::BRTRUE,
+            Self::BEQ_S => Self::BEQ,
+            Self::BGE_S => Self::BGE,
+            Self::BGT_S => Self::BGT,
+            Self::BLE_S => Self::BLE,
+            Self::BLT_S => Self::BLT,
+            Self::BR_S => Self::BR,
+            Self::BGE_UN_S => Self::BGE_UN,
+            Self::BGT_UN_S => Self::BGT_UN,
+            Self::BLE_UN_S => Self::BLE_UN,
+            Self::BLT_UN_S => Self::BLT_UN,
+            Self::BNE_UN_S => Self::BNE_UN,
             _ => opcode,
         }
     }
@@ -277,4 +288,9 @@ use self::{
     ControlFlow::*, OpcodeKind::*, OperandParams::*, StackBehaviorPop::*, StackBehaviorPush::*,
 };
 
-{{OPCODES}}
+/// The opcode table of the pinned `opcode.def`, with one constant for each entry.
+///
+/// Reserved and internal entries are retained to match the source table; their presence
+/// does not make them valid executable IL.
+impl Opcode {
+{{OPCODES}}}
