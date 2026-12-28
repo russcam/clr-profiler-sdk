@@ -38,7 +38,8 @@ impl ModuleMetadata<'_> {
     /// use it for opt-in diagnostics in callbacks permitting blocking.
     ///
     /// # Errors and limitations
-    /// Shutdown, mismatched module IDs or code offsets exceeding `u32` return errors.
+    /// Returns [`Error::Shutdown`] once shutdown begins and [`Error::InvalidInput`] for a
+    /// caller from another module or code offsets exceeding `u32`.
     /// Individual invalid/unavailable tokens remain hexadecimal with an `unresolved`
     /// annotation. Diagnostic metadata reads are limited to 64 KiB signature blobs,
     /// 64 Ki UTF-16 units per name/string and bounded recursive resolution. These
@@ -54,17 +55,12 @@ impl ModuleMetadata<'_> {
     /// fn dump(ctx: &JitContext<'_>) -> Result {
     ///     let caller = ctx.method()?;
     ///     let body = Method::new(&ctx.il_body()?)?;
-    ///     let listing = ctx.metadata()?.get_il_codes("Before", &body, &caller)?;
+    ///     let listing = ctx.metadata()?.il_listing("Before", &body, &caller)?;
     ///     println!("{listing}");
     ///     Ok(())
     /// }
     /// ```
-    pub fn get_il_codes(
-        &self,
-        title: &str,
-        method: &Method,
-        caller: &MethodInfo,
-    ) -> Result<String> {
+    pub fn il_listing(&self, title: &str, method: &Method, caller: &MethodInfo) -> Result<String> {
         if caller.module_id != self.module {
             return Err(Error::InvalidInput(
                 "method belongs to another metadata scope",
@@ -404,8 +400,14 @@ fn write_clause_ranges(
 }
 
 const MAX_METADATA: usize = 65_536;
+/// The listing reads at most `MAX_METADATA` bytes of a signature blob.
+const BLOB_TOO_LONG: Error = Error::Unsupported("metadata blob longer than the IL listing limit");
+/// The listing reads at most `MAX_METADATA` UTF-16 units of a name or string.
+const TEXT_TOO_LONG: Error = Error::Unsupported("metadata text longer than the IL listing limit");
+/// The reported text length kept growing across the bounded retries.
+const TEXT_CHANGED: Error = Error::InvalidNativeData("metadata text changed size between reads");
 
-// All native reads below are private and run only inside get_il_codes' gate.
+// All native reads below are private and run only inside the il_listing gate.
 struct Resolver<'a> {
     import: &'a sys::IMetaDataImport2,
     remaining: usize,
@@ -699,8 +701,11 @@ unsafe fn copy_blob(pointer: *const u8, length: u32) -> Result<Vec<u8>> {
     if length == 0 {
         return Ok(Vec::new());
     }
-    if pointer.is_null() || length > MAX_METADATA {
-        return Err(Error::InvalidState);
+    if pointer.is_null() {
+        return Err(Error::InvalidNativeData("metadata blob pointer is null"));
+    }
+    if length > MAX_METADATA {
+        return Err(BLOB_TOO_LONG);
     }
     // SAFETY: caller guarantees the returned metadata blob is readable for length
     // bytes through this copy. u8 has alignment 1; length is bounded above.
@@ -725,15 +730,18 @@ fn read_text(
             };
             return Ok(String::from_utf16_lossy(text));
         }
-        if attempt != 0 || length > MAX_METADATA {
-            return Err(Error::InvalidState);
+        if length > MAX_METADATA {
+            return Err(TEXT_TOO_LONG);
+        }
+        if attempt != 0 {
+            return Err(TEXT_CHANGED);
         }
         buffer
             .try_reserve_exact(length - buffer.len())
-            .map_err(|_| Error::InvalidState)?;
+            .map_err(|_| Error::native(sys::E_OUTOFMEMORY))?;
         buffer.resize(length, 0);
     }
-    Err(Error::InvalidState)
+    Err(TEXT_CHANGED)
 }
 
 #[cfg(test)]
@@ -1036,7 +1044,7 @@ mod tests {
                 }
                 Ok(())
             }),
-            Err(Error::InvalidState)
+            Err(TEXT_CHANGED)
         );
         assert_eq!(
             read_text(false, |_, _, count| {
@@ -1046,7 +1054,7 @@ mod tests {
                 }
                 Ok(())
             }),
-            Err(Error::InvalidState)
+            Err(TEXT_TOO_LONG)
         );
         assert_eq!(
             read_text(false, |_, _, _| Err(Error::native(-1))),

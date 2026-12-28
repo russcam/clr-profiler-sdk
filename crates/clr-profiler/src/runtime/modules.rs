@@ -74,12 +74,12 @@ pub struct TypeInfo {
 impl ModuleContext<'_> {
     /// Copy this module's filename/path, base address and available assembly ID.
     ///
-    /// Failed loads and operations after shutdown return [`Error::InvalidState`].
+    /// A failed load returns [`Error::InvalidState`] and an operation after shutdown begins returns [`Error::Shutdown`].
     /// Native errors are preserved. No assembly or type is loaded by this lookup.
     pub fn info(&self) -> Result<ModuleInfo> {
         let _operation = self.runtime.operations.enter()?;
         if !self.loaded {
-            return Err(Error::InvalidState);
+            return Err(super::MODULE_NOT_LOADED);
         }
         let mut address = ptr::null();
         let mut assembly = 0;
@@ -178,7 +178,11 @@ impl ModuleMetadata<'_> {
                     &mut count,
                 )
             })?;
-            let batch = tokens.get(..count as usize).ok_or(Error::InvalidState)?;
+            let batch = tokens
+                .get(..count as usize)
+                .ok_or(Error::InvalidNativeData(
+                    "EnumTypeDefs returned more tokens than requested",
+                ))?;
             if batch.is_empty() {
                 break;
             }
@@ -211,13 +215,17 @@ impl ModuleMetadata<'_> {
     }
 }
 
+/// The reported text length kept growing across the bounded retries.
+const TEXT_CHANGED: Error = Error::InvalidNativeData("metadata text changed size between reads");
+
 // Private callbacks only: callers hold an operation gate and module-protecting
 // callback scope. Native queries must respect the supplied buffer capacity.
 fn read_utf16(mut query: impl FnMut(*mut u16, u32, *mut u32) -> Result) -> Result<String> {
     let mut buffer = vec![0; 256];
     for attempt in 0..2 {
         let mut length = 0;
-        let capacity = u32::try_from(buffer.len()).map_err(|_| Error::InvalidState)?;
+        let capacity = u32::try_from(buffer.len())
+            .map_err(|_| Error::InvalidNativeData("metadata text length is out of range"))?;
         query(buffer.as_mut_ptr(), capacity, &mut length)?;
         let needed = length as usize;
         if needed <= buffer.len() {
@@ -225,14 +233,14 @@ fn read_utf16(mut query: impl FnMut(*mut u16, u32, *mut u32) -> Result) -> Resul
         }
         if attempt == 1 {
             // A changing/malformed scope must not cause unbounded buffer retries.
-            return Err(Error::InvalidState);
+            return Err(TEXT_CHANGED);
         }
         buffer
             .try_reserve_exact(needed - buffer.len())
             .map_err(|_| Error::native(sys::E_OUTOFMEMORY))?;
         buffer.resize(needed, 0);
     }
-    Err(Error::InvalidState)
+    Err(TEXT_CHANGED)
 }
 
 #[cfg(test)]
@@ -272,7 +280,7 @@ mod tests {
                 unsafe { *length = capacity + 1 };
                 Ok(())
             }),
-            Err(Error::InvalidState)
+            Err(TEXT_CHANGED)
         );
         assert_eq!(calls, 2);
         assert_eq!(

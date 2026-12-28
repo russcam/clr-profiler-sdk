@@ -115,7 +115,7 @@ fn callbacks_and_shutdown_before_initialize_do_not_reach_the_profiler() {
         );
         assert_eq!(SHUTDOWNS.load(Ordering::Relaxed), 0);
         // A callback that slips past the active check still finds no profiler to call.
-        assert_eq!((*object).user().err(), Some(Error::InvalidState));
+        assert_eq!((*object).user().err(), Some(NOT_INITIALIZED));
         assert_eq!(object_release::<Uninitialized>(unknown), 0);
     }
     assert_eq!(can_unload(), 0);
