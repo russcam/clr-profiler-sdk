@@ -12,7 +12,7 @@ fn short_forward_and_backward_branches_expand_to_long() {
         .insert_before(labels[1], vec![Instruction::nop(); 200])
         .unwrap();
     let decoded = Method::parse(&editor.emit(8).unwrap()).unwrap();
-    assert_eq!(decoded.instructions[0].opcode, BR);
+    assert_eq!(decoded.instructions[0].opcode, Opcode::BR);
     assert!(matches!(
         decoded.instructions[0].operand,
         Operand::InlineBrTarget(200)
@@ -34,7 +34,7 @@ fn switch_targets_use_end_of_complete_table_as_base() {
     let body = Method::tiny(vec![
         Instruction::ldc_i4_0(),
         Instruction {
-            opcode: SWITCH,
+            opcode: Opcode::SWITCH,
             operand: Operand::InlineSwitch(2, vec![0, 1]),
         },
         Instruction::nop(),
@@ -90,7 +90,7 @@ fn exception_boundaries_and_leave_relocate_without_truncation() {
         .unwrap();
     let emitted = editor.emit(8).unwrap();
     let decoded = Method::parse(&emitted).unwrap();
-    assert_eq!(decoded.instructions[301].opcode, LEAVE);
+    assert_eq!(decoded.instructions[301].opcode, Opcode::LEAVE);
     let Section::FatSection(_, clauses) = &decoded.sections[0] else {
         panic!("expected promoted EH");
     };
@@ -145,7 +145,7 @@ fn insertion_after_last_instruction_keeps_the_end_boundary_and_is_transactional(
     let body = editor.emit(8).unwrap();
     let parsed = Method::parse(&body).unwrap();
     assert_eq!(parsed.instructions.len(), 2);
-    assert_eq!(parsed.instructions[0].opcode, CALL);
-    assert_eq!(parsed.instructions[1].opcode, RET);
+    assert_eq!(parsed.instructions[0].opcode, Opcode::CALL);
+    assert_eq!(parsed.instructions[1].opcode, Opcode::RET);
     assert_eq!(MethodEditor::parse(&body).unwrap().emit(8).unwrap(), body);
 }

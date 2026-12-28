@@ -783,23 +783,47 @@ mod tests {
     fn all_operand_kinds_are_readable_and_missing_tokens_survive() {
         let mut method = Method::parse(&[6, 0x2a]).unwrap();
         let instructions = [
-            (NOP, Operand::InlineNone),
-            (LDARG_S, Operand::ShortInlineVar(255)),
-            (LDARG, Operand::InlineVar(300)),
-            (LDC_I4_S, Operand::ShortInlineI(SingleByte::Signed(-10))),
-            (UNALIGNED, Operand::ShortInlineI(SingleByte::Unsigned(4))),
-            (LDC_I4, Operand::InlineI(-1234)),
-            (LDC_I8, Operand::InlineI8(i64::MIN)),
-            (LDC_R4, Operand::ShortInlineR(1.5)),
-            (LDC_R8, Operand::InlineR(-2.5)),
-            (CALL, Operand::InlineMethod(Token::from_raw(0x0a00_0001))),
-            (CALLI, Operand::InlineSig(Token::from_raw(0x1100_0001))),
-            (BOX, Operand::InlineType(Token::from_raw(0x0100_0001))),
-            (LDSTR, Operand::InlineString(Token::from_raw(0x7000_0001))),
-            (LDSFLD, Operand::InlineField(Token::from_raw(0x0400_0001))),
-            (LDTOKEN, Operand::InlineTok(Token::from_raw(0x0200_0001))),
-            (BR, Operand::InlineBrTarget(0)),
-            (SWITCH, Operand::InlineSwitch(2, vec![0])),
+            (Opcode::NOP, Operand::InlineNone),
+            (Opcode::LDARG_S, Operand::ShortInlineVar(255)),
+            (Opcode::LDARG, Operand::InlineVar(300)),
+            (
+                Opcode::LDC_I4_S,
+                Operand::ShortInlineI(SingleByte::Signed(-10)),
+            ),
+            (
+                Opcode::UNALIGNED,
+                Operand::ShortInlineI(SingleByte::Unsigned(4)),
+            ),
+            (Opcode::LDC_I4, Operand::InlineI(-1234)),
+            (Opcode::LDC_I8, Operand::InlineI8(i64::MIN)),
+            (Opcode::LDC_R4, Operand::ShortInlineR(1.5)),
+            (Opcode::LDC_R8, Operand::InlineR(-2.5)),
+            (
+                Opcode::CALL,
+                Operand::InlineMethod(Token::from_raw(0x0a00_0001)),
+            ),
+            (
+                Opcode::CALLI,
+                Operand::InlineSig(Token::from_raw(0x1100_0001)),
+            ),
+            (
+                Opcode::BOX,
+                Operand::InlineType(Token::from_raw(0x0100_0001)),
+            ),
+            (
+                Opcode::LDSTR,
+                Operand::InlineString(Token::from_raw(0x7000_0001)),
+            ),
+            (
+                Opcode::LDSFLD,
+                Operand::InlineField(Token::from_raw(0x0400_0001)),
+            ),
+            (
+                Opcode::LDTOKEN,
+                Operand::InlineTok(Token::from_raw(0x0200_0001)),
+            ),
+            (Opcode::BR, Operand::InlineBrTarget(0)),
+            (Opcode::SWITCH, Operand::InlineSwitch(2, vec![0])),
         ];
         method.instructions = instructions
             .into_iter()

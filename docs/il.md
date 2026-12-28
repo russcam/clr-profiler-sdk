@@ -27,7 +27,8 @@ The caller must supply a sufficient max stack and correct call signatures, token
 There is no automatic stack inference for arbitrary calls.
 Invalid and reserved opcodes are rejected by the editor.
 
-Opcode constants and byte decoding tables are generated from the .NET runtime's `opcode.def`; see the [development guide](development.md#opcodes).
+The opcode table is a set of associated constants on `Opcode`, such as `Opcode::CALL` and `Opcode::RET`, so an instruction's opcode is compared or matched by name.
+The constants and the byte decoding tables are generated from the .NET runtime's `opcode.def`; see the [development guide](development.md#opcodes).
 
 ## Signatures
 
