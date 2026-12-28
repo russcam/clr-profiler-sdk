@@ -2,7 +2,7 @@
 // Copyright Russ Cam and contributors.
 
 //! Minimal lifecycle and runtime-information profiler using the public SDK.
-use clr_profiler::prelude::*;
+use clr_profiler::{Result, prelude::*};
 
 struct MinimalProfiler;
 

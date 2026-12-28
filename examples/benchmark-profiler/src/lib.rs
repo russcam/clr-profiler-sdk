@@ -2,7 +2,7 @@
 // Copyright Russ Cam and contributors.
 
 //! Minimal event configuration used by the process benchmark harness.
-use clr_profiler::prelude::*;
+use clr_profiler::{Result, prelude::*};
 use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Default)]
 struct Benchmark {

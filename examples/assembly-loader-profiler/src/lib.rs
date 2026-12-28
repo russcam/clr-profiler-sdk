@@ -3,7 +3,7 @@
 
 //! Load a managed helper by injecting application-executed IL, without a startup hook.
 use clr_profiler::{
-    AssemblyLoader, AssemblyLoaderOptions, AssemblyMetadata, ModuleContext, ModuleLoadFinished,
+    AssemblyLoader, AssemblyLoaderOptions, AssemblyMetadata, Error, Result,
     il::{CALL, Instruction, Method, MethodEditor, Operand, RET},
     prelude::*,
 };

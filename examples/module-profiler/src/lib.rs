@@ -5,9 +5,7 @@
 //!
 //! `CLR_MODULE_PROFILER_DETAILS=*` also lists types and methods for every module.
 //! Set it to a metadata scope name such as `RuntimeFixture.dll` to limit detail.
-use clr_profiler::{
-    AssemblyReferenceKey, ModuleContext, ModuleLoadFinished, RuntimeKind, prelude::*,
-};
+use clr_profiler::{AssemblyReferenceKey, Result, RuntimeKind, prelude::*};
 use std::{
     path::Path,
     sync::atomic::{AtomicUsize, Ordering},

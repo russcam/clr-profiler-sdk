@@ -2,7 +2,7 @@
 // Copyright Russ Cam and contributors.
 
 //! Deliberate failure injection for the real CLR containment tests.
-use clr_profiler::prelude::*;
+use clr_profiler::{Error, Result, prelude::*};
 struct Failure {
     mode: String,
 }
@@ -14,9 +14,7 @@ impl Profiler for Failure {
             panic!("intentional initialization panic");
         }
         if mode.as_str() == "initialize-error" {
-            return Err(clr_profiler::Error::Unsupported(
-                "injected initialization failure",
-            ));
+            return Err(Error::Unsupported("injected initialization failure"));
         }
         ctx.set_event_mask(EventMask::JIT_COMPILATION)?;
         Ok(Self { mode })
@@ -27,7 +25,7 @@ impl Profiler for Failure {
         }) {
             println!("FAULT_TRIGGERED");
             if self.mode == "callback-error" {
-                return Err(clr_profiler::Error::InvalidState);
+                return Err(Error::InvalidState);
             }
             panic!("intentional profiler failure");
         }

@@ -12,7 +12,7 @@ It is experimental and pre-1.0; it is tested on Windows x64 and Linux x64 with C
 ## Example
 
 ```rust
-use clr_profiler::prelude::*;
+use clr_profiler::{Result, prelude::*};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct JitCounter {
@@ -45,6 +45,9 @@ impl Profiler for JitCounter {
 // Choose a unique CLSID for your profiler.
 export_profiler!(JitCounter, clsid = "B74E3B42-182D-4E43-89C0-37E954B81820");
 ```
+
+`clr_profiler::prelude` holds what a `Profiler` implementation's signatures mention: the trait, `export_profiler!`, `EventMask` and the context and event types.
+`Result` and `Error` are imported by name, so the glob import never replaces the standard `Result` in your module.
 
 ## Building a profiler
 

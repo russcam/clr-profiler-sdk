@@ -44,7 +44,7 @@ pub use values::{GcGeneration, GcReason, RuntimeKind};
 /// mark these exports `PRIVATE` in the import library and avoid LNK4104.
 ///
 /// ```
-/// use clr_profiler::prelude::*;
+/// use clr_profiler::{Result, prelude::*};
 /// struct MyProfiler;
 /// impl Profiler for MyProfiler {
 ///     fn initialize(context: &ProfilerContext<'_>) -> Result<Self> {
@@ -82,10 +82,34 @@ macro_rules! export_profiler {
     };
 }
 
-/// Common types and registration macro for a minimal profiler.
+/// Everything needed to write a [`Profiler`] implementation, for a glob import.
+///
+/// It holds the trait, [`export_profiler!`], [`EventMask`] and every context and event
+/// type that appears in a callback signature.
+///
+/// [`Result`] and [`Error`] are deliberately left out. A glob import of an alias named
+/// `Result` would replace the standard `Result` in the importing module, so any
+/// `Result<T, E>` written there would stop compiling. Import them by name instead:
+///
+/// ```
+/// use clr_profiler::{Error, Result, prelude::*};
+/// ```
+///
+/// With the glob import alone, the standard `Result` is untouched:
+///
+/// ```
+/// use clr_profiler::prelude::*;
+///
+/// fn parse(text: &str) -> Result<u32, std::num::ParseIntError> {
+///     text.parse()
+/// }
+/// assert_eq!(parse("42"), Ok(42));
+/// ```
 pub mod prelude {
     pub use crate::{
-        Error, EventMask, JitCompilationStarted, JitContext, Profiler, ProfilerContext, Result,
+        EventMask, ExceptionThrown, GarbageCollectionStarted, JitCompilationFinished,
+        JitCompilationStarted, JitContext, ModuleContext, ModuleLoadFinished, ObjectAllocated,
+        ObjectContext, Profiler, ProfilerContext, RejitCompilationFinished, RejitContext,
         export_profiler,
     };
 }
