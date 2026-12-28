@@ -40,9 +40,9 @@ pub(crate) enum Task {
         #[arg(long)]
         fix: bool,
     },
-    /// Check generated bindings and run independent Windows x64 MSVC probes.
+    /// Check generated bindings and run independent MSVC probes (Windows x64 or ARM64).
     TestAbi,
-    /// Verify named DLL exports and PRIVATE import-library entries (Windows x64).
+    /// Verify named DLL exports and PRIVATE import-library entries (Windows x64 or ARM64).
     TestExports(ExportArgs),
     /// Build and run actual CLR integration suites, including negative controls.
     TestClr(ClrArgs),
