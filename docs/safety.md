@@ -12,103 +12,104 @@ Panic payloads are deliberately forgotten because an arbitrary payload destructo
 Each caught payload leaks; concurrently executing callbacks or separate initialization/destruction failures can produce more than one payload.
 Process-aborting panics, allocation failures, undefined behavior and native exceptions cannot be recovered by catch_unwind.
 
-Runtime information interfaces are privately shared because CLR documents their [free-threaded COM model](https://learn.microsoft.com/en-us/dotnet/framework/unmanaged-api/profiling/icorprofilerinfo-interface). This does not make every API callable on every thread. Initialization-only masks and callback-specific operation sets enforce some restrictions. Raw access and arbitrary IL replacement remain unsafe. No asynchronous executor or global callback lock is installed.
+Runtime information interfaces are privately shared because CLR documents their [free-threaded COM model](https://learn.microsoft.com/en-us/dotnet/framework/unmanaged-api/profiling/icorprofilerinfo-interface).
+This does not make every API callable on every thread.
+Initialization-only masks and callback-specific operation sets enforce some restrictions.
+Raw access and arbitrary IL replacement remain unsafe.
+No asynchronous executor or global callback lock is installed.
 
 ## Ownership and ABI
 
-`clr-profiler-sys::Interface` requires transparent, live, owned COM references with an IUnknown vtable prefix. Raw construction is unsafe and transfers exactly one reference. Clone calls AddRef; Drop calls Release. Successful QueryInterface accepts all nonnegative HRESULTs and rejects a null result. Incoming callback COM pointers are borrowed through ManuallyDrop. Runtime methods returning owned interfaces transfer those references to wrappers. No interface is Send or Sync by default. Integer enums preserve unknown native values and flag combinations without invalid Rust discriminants.
+`clr-profiler-sys::Interface` requires transparent, live, owned COM references with an IUnknown vtable prefix.
+Raw construction is unsafe and transfers exactly one reference.
+Clone calls AddRef; Drop calls Release.
+Successful QueryInterface accepts all nonnegative HRESULTs and rejects a null result.
+Incoming callback COM pointers are borrowed through ManuallyDrop.
+Runtime methods returning owned interfaces transfer those references to wrappers.
+No interface is Send or Sync by default.
+Integer enums preserve unknown native values and flag combinations without invalid Rust discriminants.
 
-The SDK does not expose safe raw-to-owned COM conversions, borrowed runtime-owned IL slices or unchecked paired ReJIT arrays. Tests check GUIDs, inheritance, slots, scalar/pointer argument classes, callback indirection and 25 structure layouts. Argument-class checks do not prove every pointee annotation. x86/ARM64 ABI behavior has not been established.
+The SDK does not expose safe raw-to-owned COM conversions, borrowed runtime-owned IL slices or unchecked paired ReJIT arrays.
+Tests check GUIDs, inheritance, slots, scalar/pointer argument classes, callback indirection and 25 structure layouts.
+Argument-class checks do not prove every pointee annotation.
+x86/ARM64 ABI behavior has not been established.
 
 ## Callback lifetime and concurrency
 
-JIT operations require a callback that is safe to block. Module operations require successful ModuleLoadFinished. Object operations use only the object delivered to ObjectAllocated or ExceptionThrown. Metadata results and IL bodies are copied; native IDs are not roots or lifetime leases. An owned COM reference does not keep an unloaded module or a shutting-down CLR alive.
+JIT operations require a callback that is safe to block.
+Module operations require successful ModuleLoadFinished.
+Object operations use only the object delivered to ObjectAllocated or ExceptionThrown.
+Metadata results and IL bodies are copied; native IDs are not roots or lifetime leases.
+An owned COM reference does not keep an unloaded module or a shutting-down CLR alive.
 
-`ModuleContext::info`, `ModuleMetadata::scope_info` and `ModuleMetadata::types`
-acquire the same operation gate before querying native module/metadata APIs.
-They copy strings, GUIDs, tokens and numeric observations; they do not resolve
-managed types, invoke user callbacks or hold user locks. Native enumeration
-handles close before the gate guard is released, including on failures.
-UTF-16 queries check returned lengths and retry at most once with a larger
-buffer; a second size increase returns an error instead of yielding truncated
-names or retrying indefinitely. Metadata enumeration may acquire native metadata
-read locks, so callers must continue to avoid holding their own locks across it.
+`ModuleContext::info`, `ModuleMetadata::scope_info` and `ModuleMetadata::types` acquire the same operation gate before querying native module/metadata APIs.
+They copy strings, GUIDs, tokens and numeric observations; they do not resolve managed types, invoke user callbacks or hold user locks.
+Native enumeration handles close before the gate guard is released, including on failures.
+UTF-16 queries check returned lengths and retry at most once with a larger buffer; a second size increase returns an error instead of yielding truncated names or retrying indefinitely.
+Metadata enumeration may acquire native metadata read locks, so callers must continue to avoid holding their own locks across it.
 The example prints only after each SDK operation returns.
 
 `ModuleMetadata::assembly` and `assembly_references` follow the same discipline.
-Each acquires the operation gate before querying `IMetaDataAssemblyImport` and
-keeps it through blob copying, `CloseEnum`, and release of the queried interface.
+Each acquires the operation gate before querying `IMetaDataAssemblyImport` and keeps it through blob copying, `CloseEnum`, and release of the queried interface.
 The module callback supplies liveness; no new `Send`/`Sync` assertion is made.
-These operations query metadata only, with no managed resolution, callbacks to
-user code, user locks, or worker waits. Native metadata read locks can still be
-acquired; callers must not hold their own locks across queries.
+These operations query metadata only, with no managed resolution, callbacks to user code, user locks, or worker waits.
+Native metadata read locks can still be acquired; callers must not hold their own locks across queries.
 
-The zero/null `ASSEMBLYMETADATA::default()` is a non-owning native buffer
-descriptor. The wrapper first probes lengths, then supplies initialized UTF-16
-name/culture storage and resets its capacities before each call. It permits one
-additional growth retry, checks both returned lengths even if HRESULT is S_OK,
-and rejects unresolved truncation. Borrowed key/hash pointers are copied while
-the scope is live; null/zero means empty, null/nonzero is rejected. Flags and
-hash-algorithm values preserve unknown bits. Legacy processor/OS arrays are not
-exposed. `CLDB_E_RECORD_NOTFOUND` from `GetAssemblyFromScope` alone maps to `None`;
-other native failures propagate. See the native
-[assembly import contracts](https://learn.microsoft.com/en-us/dotnet/core/unmanaged-api/metadata/interfaces/imetadataassemblyimport-interface)
-and pinned `cor.h`. This reads identity bytes; it does not validate signatures,
-strong names, reference binding or hash algorithms.
+The zero/null `ASSEMBLYMETADATA::default()` is a non-owning native buffer descriptor.
+The wrapper first probes lengths, then supplies initialized UTF-16 name/culture storage and resets its capacities before each call.
+It permits one additional growth retry, checks both returned lengths even if HRESULT is S_OK, and rejects unresolved truncation.
+Borrowed key/hash pointers are copied while the scope is live; null/zero means empty, null/nonzero is rejected.
+Flags and hash-algorithm values preserve unknown bits.
+Legacy processor/OS arrays are not exposed.
+`CLDB_E_RECORD_NOTFOUND` from `GetAssemblyFromScope` alone maps to `None`; other native failures propagate.
+See the native [assembly import contracts](https://learn.microsoft.com/en-us/dotnet/core/unmanaged-api/metadata/interfaces/imetadataassemblyimport-interface) and pinned `cor.h`.
+This reads identity bytes; it does not validate signatures, strong names, reference binding or hash algorithms.
 
-`define_assembly_ref` and `define_type_ref` acquire the same gate around emitter
-acquisition, native metadata writes and COM release. Native emission copies
-terminated names/cultures and bounded key buffers; it does not run the managed
-assembly resolver. The operations may take native metadata write locks. They
-remain unsafe because scope tokens and referenced identities/types must be valid;
-emission cannot prove loader resolution or the semantics of subsequently installed
-IL. The entry/exit example exercises actual resolution later, in ordinary managed
-execution, without user locks spanning CLR calls. Its managed startup hook creates
-the helper outside callbacks and retains it for the process lifetime.
-The native implementations of
-[DefineAssemblyRef](https://github.com/dotnet/runtime/blob/main/src/coreclr/md/compiler/assemblymd_emit.cpp)
-and [DefineTypeRefByName](https://github.com/dotnet/runtime/blob/main/src/coreclr/md/compiler/emit.cpp)
-take `LOCKWRITE` and update metadata rows/heaps; assembly binding occurs when the
-emitted reference is subsequently used, outside these metadata operations.
+`define_assembly_ref` and `define_type_ref` acquire the same gate around emitter acquisition, native metadata writes and COM release.
+Native emission copies terminated names/cultures and bounded key buffers; it does not run the managed assembly resolver.
+The operations may take native metadata write locks.
+They remain unsafe because scope tokens and referenced identities/types must be valid; emission cannot prove loader resolution or the semantics of subsequently installed IL.
+The entry/exit example exercises actual resolution later, in ordinary managed execution, without user locks spanning CLR calls.
+Its managed startup hook creates the helper outside callbacks and retains it for the process lifetime.
+The native implementations of [DefineAssemblyRef](https://github.com/dotnet/runtime/blob/main/src/coreclr/md/compiler/assemblymd_emit.cpp) and [DefineTypeRefByName](https://github.com/dotnet/runtime/blob/main/src/coreclr/md/compiler/emit.cpp) take `LOCKWRITE` and update metadata rows/heaps; assembly binding occurs when the emitted reference is subsequently used, outside these metadata operations.
 
-The native [module-info contract](https://learn.microsoft.com/en-us/dotnet/framework/unmanaged-api/profiling/icorprofilerinfo-getmoduleinfo-method)
-does not guarantee an assembly ID until `ModuleAttachedToAssembly` and permits
-empty names/base addresses for dynamic modules. Snapshots preserve those cases.
-Scope properties come from [GetScopeProps](https://learn.microsoft.com/en-us/dotnet/core/unmanaged-api/metadata/interfaces/imetadataimport-getscopeprops-method);
-the metadata image version is distinct from the executing runtime's identity.
+The native [module-info contract](https://learn.microsoft.com/en-us/dotnet/framework/unmanaged-api/profiling/icorprofilerinfo-getmoduleinfo-method) does not guarantee an assembly ID until `ModuleAttachedToAssembly` and permits empty names/base addresses for dynamic modules.
+Snapshots preserve those cases.
+Scope properties come from [GetScopeProps](https://learn.microsoft.com/en-us/dotnet/core/unmanaged-api/metadata/interfaces/imetadataimport-getscopeprops-method); the metadata image version is distinct from the executing runtime's identity.
 
-The runtime-info holder is privately Send/Sync: native information interfaces are free-threaded, interface fields are immutable after Initialize, operation admission is atomic, and public operations require contexts. This does not authorize every native method from every thread. ReJIT's worker handle has explicit unsafe construction/request contracts: keep modules/runtime/library live and finish the worker before shutdown. Its example enforces this with a managed completion handshake for the noncollectible main module only.
+The runtime-info holder is privately Send/Sync: native information interfaces are free-threaded, interface fields are immutable after Initialize, operation admission is atomic, and public operations require contexts.
+This does not authorize every native method from every thread.
+ReJIT's worker handle has explicit unsafe construction/request contracts: keep modules/runtime/library live and finish the worker before shutdown.
+Its example enforces this with a managed completion handshake for the noncollectible main module only.
 
-User callbacks require Send + Sync and can be concurrent or reentrant. Shutdown deactivates new user dispatch; callbacks already in flight can finish. User shutdown must coordinate its own state accordingly. Do not hold user locks while calling CLR, waiting for managed code, or waiting for a worker that may suspend the runtime.
+User callbacks require Send + Sync and can be concurrent or reentrant.
+Shutdown deactivates new user dispatch; callbacks already in flight can finish.
+User shutdown must coordinate its own state accordingly.
+Do not hold user locks while calling CLR, waiting for managed code, or waiting for a worker that may suspend the runtime.
 
-COM tests exercise concurrent and nested callbacks with balanced references. Real CLR tests exercise eight workers and 64 collectible contexts, checking that all contexts unload. These are bounded stress tests, not long-duration shutdown or unload race proofs.
+COM tests exercise concurrent and nested callbacks with balanced references.
+Real CLR tests exercise eight workers and 64 collectible contexts, checking that all contexts unload.
+These are bounded stress tests, not long-duration shutdown or unload race proofs.
 
-The [native Shutdown contract](https://learn.microsoft.com/en-us/dotnet/framework/unmanaged-api/profiling/icorprofilercallback-shutdown-method)
-prohibits profiler-info calls after Shutdown returns and permits some immutable
-callbacks afterward. The SDK suppresses subsequent user dispatch and closes an
-atomic operation gate before invoking user shutdown. Entered SDK runtime/metadata
-operations drain first; later operations return `Error::Shutdown`. The gate is held
-only across SDK operations, never whole user callbacks. Hosted and abrupt termination can
-omit orderly shutdown; consumers must not depend on shutdown to make previously
-recorded data durable. Current execution evidence covers orderly managed process
-startup and exit, not every hosting/termination path.
+The [native Shutdown contract](https://learn.microsoft.com/en-us/dotnet/framework/unmanaged-api/profiling/icorprofilercallback-shutdown-method) prohibits profiler-info calls after Shutdown returns and permits some immutable callbacks afterward.
+The SDK suppresses subsequent user dispatch and closes an atomic operation gate before invoking user shutdown.
+Entered SDK runtime/metadata operations drain first; later operations return `Error::Shutdown`.
+The gate is held only across SDK operations, never whole user callbacks.
+Hosted and abrupt termination can omit orderly shutdown; consumers must not depend on shutdown to make previously recorded data durable.
+Current execution evidence covers orderly managed process startup and exit, not every hosting/termination path.
 
-The pinned runtime's
-[EEShutDownHelper](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/ceemain.cpp)
-explicitly permits concurrent/later callbacks and retains the profiler object to
-avoid freeing it while it is in use. That retention does not authorize late
-profiler-info calls. The original active flag alone left a race; the operation
-gate linearizes entry against shutdown closure and waits for entered operations.
-RAII releases the count on errors and unwinding. Raw interface access and the
-unsafe ReJIT worker remain subject to their caller-owned shutdown obligations.
+The pinned runtime's [EEShutDownHelper](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/ceemain.cpp) explicitly permits concurrent/later callbacks and retains the profiler object to avoid freeing it while it is in use.
+That retention does not authorize late profiler-info calls.
+The original active flag alone left a race; the operation gate linearizes entry against shutdown closure and waits for entered operations.
+RAII releases the count on errors and unwinding.
+Raw interface access and the unsafe ReJIT worker remain subject to their caller-owned shutdown obligations.
 See decision 0003 for the ordering argument and regression tests.
 
-Shutdown cannot cancel a native call that has already entered. A stalled native
-call can therefore delay shutdown; no timeout may safely return while it still
-uses runtime state. The supported-operation set must remain narrow, and future
-wrappers must be reviewed for CLR lock dependencies and reentrant user callbacks.
-Long-running contention and hosted-shutdown testing remain open. A no-op
-callback does not acquire the operation counter; SDK metadata/object operations do.
+Shutdown cannot cancel a native call that has already entered.
+A stalled native call can therefore delay shutdown; no timeout may safely return while it still uses runtime state.
+The supported-operation set must remain narrow, and future wrappers must be reviewed for CLR lock dependencies and reentrant user callbacks.
+Long-running contention and hosted-shutdown testing remain open.
+A no-op callback does not acquire the operation counter; SDK metadata/object operations do.
 
 ## Metadata locking evidence
 
@@ -117,47 +118,43 @@ At pinned runtime revision `db819c2bdb5aa4c2efc4de8d935de245dd100e36`:
 1. [GetModuleMetaData](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp) checks unloading and obtains the public interface through the module.
 2. [PEAssembly::OpenEmitter](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/peassembly.cpp) converts to RW metadata and publishes the public emitter atomically.
 3. [GetMDPublicInterfaceFromInternal](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/md/enc/mdinternalrw.cpp) enables MDThreadSafetyOn; public and internal metadata share a reader/writer lock.
-4. [RegMeta::DefineUserString](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/md/compiler/emit.cpp) acquires LOCKWRITE. The SDK bounds UTF16 length to the user-string heap limit, avoiding the emitter's unchecked ULONG length multiplication.
+4. [RegMeta::DefineUserString](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/md/compiler/emit.cpp) acquires LOCKWRITE.
+   The SDK bounds UTF16 length to the user-string heap limit, avoiding the emitter's unchecked ULONG length multiplication.
 
-This applies to CLR-owned scopes used here, not arbitrary dispensers with caller-selected thread-safety options. Signature emission remains unsafe because syntax cannot prove token/type validity. Enumeration closes its native handle with RAII even on errors.
+This applies to CLR-owned scopes used here, not arbitrary dispensers with caller-selected thread-safety options.
+Signature emission remains unsafe because syntax cannot prove token/type validity.
+Enumeration closes its native handle with RAII even on errors.
 
 ## Failure policy
 
 ### Application-executed assembly loader
 
-`ModuleContext::define_assembly_loader` defines a fresh type, static field and
-two method bodies during a successful `ModuleLoadFinished`. All metadata calls,
-CLR allocations, body copies and temporary COM releases occur under the existing
-runtime operation gate. No managed code executes while that gate is held.
-`ModuleMetadata::apply_changes` queries/releases `ICorProfilerInfo7` and publishes
-later metadata additions under the same gate. The pinned runtime declares
-`ApplyMetaData` synchronous and GC-triggering (`kP2EETriggers`). These operations
-can take CLR metadata/loader locks; callers must not hold locks needed by another
-callback.
+`ModuleContext::define_assembly_loader` defines a fresh type, static field and two method bodies during a successful `ModuleLoadFinished`.
+All metadata calls, CLR allocations, body copies and temporary COM releases occur under the existing runtime operation gate.
+No managed code executes while that gate is held.
+`ModuleMetadata::apply_changes` queries/releases `ICorProfilerInfo7` and publishes later metadata additions under the same gate.
+The pinned runtime declares `ApplyMetaData` synchronous and GC-triggering (`kP2EETriggers`).
+These operations can take CLR metadata/loader locks; callers must not hold locks needed by another callback.
 Publication does not authorize mutation of existing type layouts.
 
-`JitContext::inject_assembly_loader` copies and installs IL using existing gated
-operations. Editing the owned copy happens outside the gate. Its unsafe contract
-requires the original module generation to remain live, serialized IL writers,
-a compatible helper and an appropriate bootstrap boundary. A numeric module ID
-and method token do not provide a module lease. Metadata emission is not
-transactional; an error can leave unused records.
+`JitContext::inject_assembly_loader` copies and installs IL using existing gated operations.
+Editing the owned copy happens outside the gate.
+Its unsafe contract requires the original module generation to remain live, serialized IL writers, a compatible helper and an appropriate bootstrap boundary.
+A numeric module ID and method token do not provide a module lease.
+Metadata emission is not transactional; an error can leave unused records.
 
-The application later executes `Assembly.LoadFrom` and `CreateInstance`, outside
-any profiler callback. Both generated methods prohibit inlining. An outer
-`System.Exception` handler covers loading, constructor execution and compiling
-the inner method; it cannot contain failure compiling the wrapper, native
-corruption, termination or a hung helper. The atomic guard permits one attempt,
-with no retry or waiting. Losing concurrent/reentrant calls are not proof of
-readiness. Initialization ordering and helper/probe failure policy remain the
-profiler author's responsibility. Direct helper calls must be across a separate
-non-inlineable JIT boundary so binding does not precede the loader execution.
+The application later executes `Assembly.LoadFrom` and `CreateInstance`, outside any profiler callback.
+Both generated methods prohibit inlining.
+An outer `System.Exception` handler covers loading, constructor execution and compiling the inner method; it cannot contain failure compiling the wrapper, native corruption, termination or a hung helper.
+The atomic guard permits one attempt, with no retry or waiting.
+Losing concurrent/reentrant calls are not proof of readiness.
+Initialization ordering and helper/probe failure policy remain the profiler author's responsibility.
+Direct helper calls must be across a separate non-inlineable JIT boundary so binding does not precede the loader execution.
 
-The example uses a noncollectible application module and default-context helper,
-with no custom resolver. A missing constructor type can return null; a helper
-module-load event is not proof of initialization. Failure tests keep probes
-inactive in that case. See [decision 0004](decisions/0004-managed-assembly-loading.md)
-for the native contracts and the deliberately limited supported scope.
+The example uses a noncollectible application module and default-context helper, with no custom resolver.
+A missing constructor type can return null; a helper module-load event is not proof of initialization.
+Failure tests keep probes inactive in that case.
+See [decision 0004](decisions/0004-managed-assembly-loading.md) for the native contracts and the deliberately limited supported scope.
 
 ### Native callback failures
 
@@ -172,29 +169,33 @@ for the native contracts and the deliberately limited supported scope.
 | Reference-count overflow | Aborts to avoid premature destruction |
 | Native exception, UB, aborting panic, OOM | Cannot promise recovery |
 
-The SDK does not replace the process panic hook; a hook that aborts defeats unwinding containment. Quarantine cannot cancel callbacks already executing concurrently. Actual CLR tests cover initialization error/panic and callback error/panic without changing the managed result or terminating the host. Use `panic = "unwind"` for this containment behavior.
+The SDK does not replace the process panic hook; a hook that aborts defeats unwinding containment.
+Quarantine cannot cancel callbacks already executing concurrently.
+Actual CLR tests cover initialization error/panic and callback error/panic without changing the managed result or terminating the host.
+Use `panic = "unwind"` for this containment behavior.
 
 ## IL and remaining work
 
-`JitContext::il_instructions` reuses the existing gated IL body copy. Decoding
-starts after that native operation has released its gate; no new native API,
-lock or runtime lifetime assumption is introduced. Snapshots own instructions
-and offsets, not runtime pointers. Their metadata tokens remain module-scoped
-observations. The standalone decoder uses the existing bounded method parser;
-offsets exclude headers and EH sections. It reports branch operands without
-proving target validity or resolving tokens, and it does not verify stack types.
+`JitContext::il_instructions` reuses the existing gated IL body copy.
+Decoding starts after that native operation has released its gate; no new native API, lock or runtime lifetime assumption is introduced.
+Snapshots own instructions and offsets, not runtime pointers.
+Their metadata tokens remain module-scoped observations.
+The standalone decoder uses the existing bounded method parser; offsets exclude headers and EH sections.
+It reports branch operands without proving target validity or resolving tokens, and it does not verify stack types.
 
-`ModuleMetadata::il_listing` validates token existence/table before read-only
-metadata queries. It copies names, user strings and signature blobs under the
-existing operation gate and callback lifetime; it never loads a managed type or
-invokes managed code. The private resolver has bounded depth/work and bounded
-text/blob reads; no user closure runs under the guard. Final instruction/EH text
-is assembled after releasing the guard. Native metadata reads can acquire the
-CLR metadata read lock, so callers must not hold locks that another callback
-needs. The API does not add a module lease or a COM Send/Sync implementation.
-Diagnostic limits/failures preserve token numbers with annotations. Method
-addresses are ignored; branches and EH ranges use numeric code offsets only.
+`ModuleMetadata::il_listing` validates token existence/table before read-only metadata queries.
+It copies names, user strings and signature blobs under the existing operation gate and callback lifetime; it never loads a managed type or invokes managed code.
+The private resolver has bounded depth/work and bounded text/blob reads; no user closure runs under the guard.
+Final instruction/EH text is assembled after releasing the guard.
+Native metadata reads can acquire the CLR metadata read lock, so callers must not hold locks that another callback needs.
+The API does not add a module lease or a COM Send/Sync implementation.
+Diagnostic limits/failures preserve token numbers with annotations.
+Method addresses are ignored; branches and EH ranges use numeric code offsets only.
 
-Parsers check lengths, switch counts, section sizes and signature recursion. The label editor relocates branches, switches and EH boundaries and rejects split prefix groups. Syntactic validity is distinct from executable/verifiable IL: arbitrary installation is unsafe, with max stack, signature, token and exception semantics owned by the caller. Use MethodEditor for all transformations; `Method` is a structural view. Resource exhaustion and worst-case editor complexity remain possible for adversarially large input.
+Parsers check lengths, switch counts, section sizes and signature recursion.
+The label editor relocates branches, switches and EH boundaries and rejects split prefix groups.
+Syntactic validity is distinct from executable/verifiable IL: arbitrary installation is unsafe, with max stack, signature, token and exception semantics owned by the caller.
+Use MethodEditor for all transformations; `Method` is a structural view.
+Resource exhaustion and worst-case editor complexity remain possible for adversarially large input.
 
 Independent unsafe review, full native parameter semantics, longer fuzz and stress campaigns, ThreadSanitizer or CLR sanitizer integration, and broader platform coverage remain open; see the [roadmap](roadmap.md).

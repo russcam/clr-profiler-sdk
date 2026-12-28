@@ -1,6 +1,7 @@
 # 0004: Execute managed loading from injected IL
 
-Status: Accepted. Implemented behind the `il` feature.
+Status: Accepted.
+Implemented behind the `il` feature.
 
 ## Context
 
