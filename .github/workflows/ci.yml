@@ -66,6 +66,12 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
         rust: ['1.100.1', stable]
+        include:
+          # The ARM64 lanes check the architecture, so the pinned toolchain is enough there.
+          - os: windows-11-arm
+            rust: '1.100.1'
+          - os: ubuntu-24.04-arm
+            rust: '1.100.1'
     runs-on: ${{ matrix.os }}
     env:
       # Override the pinned toolchain so the stable lane really tests the latest release.
@@ -89,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest, windows-11-arm, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

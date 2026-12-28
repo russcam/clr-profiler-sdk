@@ -2,7 +2,7 @@
 
 The `stack-profiler` example captures stacks synchronously at exception events into fixed-size stack storage.
 The SDK does not allocate or call user closures inside the native stack-walk callback.
-This path has executed successfully on Windows/Linux x64 with .NET 10/11.
+This path has executed successfully on Windows and Linux, x64 and ARM64, with .NET 10/11.
 Buffer exhaustion is reported as truncation.
 Returned function IDs/IPs are observations, not lifetime leases.
 

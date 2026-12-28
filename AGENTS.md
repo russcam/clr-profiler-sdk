@@ -58,7 +58,7 @@ These notes add the rules that are easiest to get wrong.
 - Never execute managed code from a native profiler callback.
   Managed helpers are loaded by managed startup code or by injected application IL.
 - Run `cargo xtask test-clr --runtime 10` and `--runtime 11 --skip-build`, plus `cargo xtask test-examples`, after changing runtime behavior or launchers.
-- Native ABI and export checks currently require Windows x64 with MSVC; do not claim support for other hosts without evidence.
+- Native ABI and export checks require Windows x64 or ARM64 with MSVC; do not claim support for other hosts without evidence.
 
 ## Housekeeping
 
