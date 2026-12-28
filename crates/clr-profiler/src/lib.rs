@@ -11,11 +11,13 @@ pub use clr_profiler_sys as sys;
 #[doc(hidden)]
 pub mod dispatch;
 mod error;
+mod event_mask;
 mod events;
 mod ids;
 mod raw_callbacks;
 mod runtime;
 pub use error::{Error, Result};
+pub use event_mask::EventMask;
 pub use events::*;
 pub use ids::{AssemblyId, ClassId, FunctionId, ModuleId, ObjectId, RejitId};
 pub use raw_callbacks::Profiler;
@@ -23,7 +25,7 @@ pub use raw_callbacks::Profiler;
 pub use runtime::{AssemblyLoader, AssemblyLoaderOptions};
 pub use runtime::{
     AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, AssemblyVersion, Capabilities,
-    ClassInfo, EventMask, JitContext, MetadataScopeInfo, MethodInfo, ModuleContext, ModuleInfo,
+    ClassInfo, JitContext, MetadataScopeInfo, MethodInfo, ModuleContext, ModuleInfo,
     ModuleMetadata, ObjectContext, ProfilerContext, RejitContext, RejitRequester, RuntimeInfo,
     StackFrame, StackSnapshotSummary, TypeInfo,
 };
