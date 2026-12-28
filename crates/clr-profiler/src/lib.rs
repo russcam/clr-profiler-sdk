@@ -13,12 +13,15 @@ pub mod dispatch;
 mod error;
 mod event_mask;
 mod events;
+mod hresult;
 mod ids;
 mod raw_callbacks;
 mod runtime;
+mod values;
 pub use error::{Error, Result};
 pub use event_mask::EventMask;
 pub use events::*;
+pub use hresult::HResult;
 pub use ids::{AssemblyId, ClassId, FunctionId, ModuleId, ObjectId, RejitId};
 pub use raw_callbacks::Profiler;
 #[cfg(feature = "il")]
@@ -30,6 +33,7 @@ pub use runtime::{
     StackFrame, StackSnapshotSummary, TypeInfo,
 };
 pub use sys::Token;
+pub use values::{GcGeneration, GcReason, RuntimeKind};
 
 /// Export the CLR class-factory and unload entry points for one [`Profiler`] type.
 ///

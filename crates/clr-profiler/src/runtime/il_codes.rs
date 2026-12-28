@@ -1049,8 +1049,8 @@ mod tests {
             Err(Error::InvalidState)
         );
         assert_eq!(
-            read_text(false, |_, _, _| Err(Error::HResult(-1))),
-            Err(Error::HResult(-1))
+            read_text(false, |_, _, _| Err(Error::native(-1))),
+            Err(Error::native(-1))
         );
     }
 }

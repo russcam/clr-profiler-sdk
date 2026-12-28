@@ -5,7 +5,9 @@
 //!
 //! `CLR_MODULE_PROFILER_DETAILS=*` also lists types and methods for every module.
 //! Set it to a metadata scope name such as `RuntimeFixture.dll` to limit detail.
-use clr_profiler::{AssemblyReferenceKey, ModuleContext, ModuleLoadFinished, prelude::*};
+use clr_profiler::{
+    AssemblyReferenceKey, ModuleContext, ModuleLoadFinished, RuntimeKind, prelude::*,
+};
 use std::{
     path::Path,
     sync::atomic::{AtomicUsize, Ordering},
@@ -27,10 +29,10 @@ impl Profiler for ModuleProfiler {
             runtime.minor,
             runtime.build,
             runtime.revision,
-            if runtime.desktop {
-                "DesktopCLR"
-            } else {
-                "CoreCLR"
+            match runtime.kind {
+                RuntimeKind::CORE_CLR => "CoreCLR",
+                RuntimeKind::DESKTOP_CLR => "DesktopCLR",
+                _ => "unknown",
             },
             capabilities.profiler_info_version,
             capabilities.rejit,
@@ -44,9 +46,9 @@ impl Profiler for ModuleProfiler {
     }
 
     fn module_load_finished(&self, ctx: &ModuleContext<'_>, event: ModuleLoadFinished) -> Result {
-        if event.status < 0 {
+        if event.status.is_err() {
             eprintln!(
-                "SDK_MODULE_FAILED id={} status=0x{:08x}",
+                "SDK_MODULE_FAILED id={} status={}",
                 event.module_id, event.status
             );
             return Ok(());

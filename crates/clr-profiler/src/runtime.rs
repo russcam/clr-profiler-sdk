@@ -2,7 +2,9 @@
 // Copyright Russ Cam and contributors.
 
 use crate::sys::{AbiTransferable, Interface};
-use crate::{Error, EventMask, FunctionId, ModuleId, ObjectId, Result, Token, error::check, sys};
+use crate::{
+    Error, EventMask, FunctionId, ModuleId, ObjectId, Result, RuntimeKind, Token, error::check, sys,
+};
 use std::{ffi::c_void, marker::PhantomData, mem::ManuallyDrop, ptr};
 mod assemblies;
 #[cfg(feature = "il")]
@@ -35,8 +37,8 @@ pub struct RuntimeInfo {
     pub build: u16,
     /// Runtime revision number.
     pub revision: u16,
-    /// Whether the CLR reports the desktop .NET Framework runtime kind.
-    pub desktop: bool,
+    /// The kind of runtime, such as CoreCLR or the .NET Framework CLR.
+    pub kind: RuntimeKind,
 }
 
 /// Interface availability determined by QueryInterface, not version-string guesses.
@@ -161,7 +163,7 @@ impl Runtime {
                 minor,
                 build,
                 revision,
-                desktop: matches!(kind, sys::COR_PRF_RUNTIME_TYPE::COR_PRF_DESKTOP_CLR),
+                kind: RuntimeKind::from(kind),
             },
         })
     }
@@ -718,7 +720,7 @@ pub(crate) unsafe fn set_initial_il(
     // SAFETY: the allocator is owned and live; length is the checked native allocation size.
     let memory = unsafe { allocator.Alloc(length) };
     if memory.is_null() {
-        return Err(Error::HResult(0x8007000eu32 as i32));
+        return Err(Error::native(sys::E_OUTOFMEMORY));
     }
     // SAFETY: CLR allocator returned length writable bytes; runtime takes ownership, not Rust.
     unsafe { ptr::copy_nonoverlapping(body.as_ptr(), memory.cast(), body.len()) };
@@ -798,7 +800,7 @@ impl<'a> ModuleMetadata<'a> {
             .runtime
             .info
             .query_interface::<sys::ICorProfilerInfo7>()
-            .map_err(Error::HResult)?;
+            .map_err(Error::native)?;
         // SAFETY: callback protects this module; the operation gate holds the
         // runtime through this call and release of the queried interface.
         check(unsafe { info.ApplyMetaData(self.module.as_raw()) })

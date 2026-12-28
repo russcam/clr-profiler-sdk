@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Russ Cam and contributors.
 
+use crate::{HResult, sys};
 use std::fmt;
 
 /// An SDK error. Native status codes are retained without assuming S_OK is the only success.
@@ -28,8 +29,8 @@ pub enum Error {
     /// a callback that returns [`Result`].
     #[cfg(feature = "il")]
     InvalidIl(crate::il::Error),
-    /// A failing native HRESULT, preserved verbatim for diagnosis.
-    HResult(i32),
+    /// A failing native status code, preserved verbatim for diagnosis.
+    HResult(HResult),
     /// The runtime or SDK does not provide the named capability.
     Unsupported(&'static str),
     /// An input fails the SDK checks described by this message.
@@ -44,7 +45,7 @@ impl fmt::Display for Error {
         match self {
             #[cfg(feature = "il")]
             Self::InvalidIl(error) => write!(f, "invalid IL: {error}"),
-            Self::HResult(hr) => write!(f, "CLR error 0x{:08x}", *hr as u32),
+            Self::HResult(hr) => write!(f, "CLR error {hr}"),
             Self::Unsupported(capability) => write!(f, "unsupported CLR capability: {capability}"),
             Self::InvalidInput(reason) => write!(f, "invalid input: {reason}"),
             Self::InvalidState => f.write_str("operation is not valid in this runtime state"),
@@ -66,18 +67,19 @@ impl From<crate::il::Error> for Error {
         Self::InvalidIl(error)
     }
 }
-pub(crate) fn check(hr: i32) -> Result {
-    if hr < 0 {
-        Err(Error::HResult(hr))
-    } else {
-        Ok(())
-    }
+pub(crate) fn check(hr: sys::HRESULT) -> Result {
+    HResult::from_raw(hr).ok()
 }
 impl Error {
-    pub(crate) fn hresult(self) -> i32 {
+    /// Wrap a failing native status code.
+    pub(crate) const fn native(hr: sys::HRESULT) -> Self {
+        Self::HResult(HResult::from_raw(hr))
+    }
+    /// The failing status code to return to the CLR for this error.
+    pub(crate) fn hresult(self) -> sys::HRESULT {
         match self {
-            Self::HResult(hr) if hr < 0 => hr,
-            _ => 0x80004005u32 as i32,
+            Self::HResult(hr) if hr.is_err() => hr.as_raw(),
+            _ => sys::E_FAIL,
         }
     }
 }
@@ -88,7 +90,21 @@ mod tests {
     #[test]
     fn positive_hresult_is_success() {
         assert!(check(1).is_ok());
-        assert_eq!(check(-1), Err(Error::HResult(-1)));
+        assert_eq!(check(-1), Err(Error::native(-1)));
+    }
+    #[test]
+    fn only_failing_codes_are_returned_to_the_clr_verbatim() {
+        assert_eq!(
+            Error::native(sys::E_OUTOFMEMORY).hresult(),
+            sys::E_OUTOFMEMORY
+        );
+        // A success code inside an error must still fail the callback.
+        assert_eq!(Error::HResult(HResult::S_FALSE).hresult(), sys::E_FAIL);
+        assert_eq!(Error::InvalidState.hresult(), sys::E_FAIL);
+        assert_eq!(
+            Error::native(sys::E_OUTOFMEMORY).to_string(),
+            "CLR error 0x8007000e"
+        );
     }
     #[test]
     #[cfg(feature = "il")]

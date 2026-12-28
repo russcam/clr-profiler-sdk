@@ -40,7 +40,7 @@ impl Profiler for EntryExitProfiler {
     }
 
     fn module_load_finished(&self, ctx: &ModuleContext<'_>, event: ModuleLoadFinished) -> Result {
-        if event.status < 0 {
+        if event.status.is_err() {
             return Ok(());
         }
         let Ok(metadata) = ctx.metadata() else {

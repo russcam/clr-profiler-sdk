@@ -35,7 +35,7 @@
   ],
   "rejit-profiler": [
     "SDK_REJIT_REQUESTED",
-    "SDK_REJIT_FINISHED status=0",
+    "SDK_REJIT_FINISHED status=0x00000000",
     "RUNTIME_RESULT=42"
   ],
   "stack-profiler": [

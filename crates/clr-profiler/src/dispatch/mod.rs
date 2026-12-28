@@ -193,7 +193,7 @@ impl<P: Profiler> Object<P> {
             &context,
             crate::ModuleLoadFinished {
                 module_id: module,
-                status,
+                status: crate::HResult::from_raw(status),
             },
         )
     }
@@ -214,8 +214,8 @@ impl<P: Profiler> Object<P> {
         };
         self.user()?
             .garbage_collection_started(crate::GarbageCollectionStarted {
-                generations,
-                reason: reason.0,
+                generations: crate::CollectedGenerations::new(generations),
+                reason: reason.into(),
             })
     }
     unsafe fn rejit_parameters(
