@@ -52,7 +52,7 @@ unsafe extern "system" fn app_domain_creation_started<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_app_domain_creation_started(appDomainId)
+        object.user()?.raw_app_domain_creation_started(appDomainId)
     })
 }
 unsafe extern "system" fn app_domain_creation_finished<P: Profiler>(
@@ -67,7 +67,7 @@ unsafe extern "system" fn app_domain_creation_finished<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_app_domain_creation_finished(appDomainId, hrStatus)
     })
 }
@@ -81,7 +81,7 @@ unsafe extern "system" fn app_domain_shutdown_started<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_app_domain_shutdown_started(appDomainId)
+        object.user()?.raw_app_domain_shutdown_started(appDomainId)
     })
 }
 unsafe extern "system" fn app_domain_shutdown_finished<P: Profiler>(
@@ -96,7 +96,7 @@ unsafe extern "system" fn app_domain_shutdown_finished<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_app_domain_shutdown_finished(appDomainId, hrStatus)
     })
 }
@@ -110,7 +110,7 @@ unsafe extern "system" fn assembly_load_started<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_assembly_load_started(assemblyId)
+        object.user()?.raw_assembly_load_started(assemblyId)
     })
 }
 unsafe extern "system" fn assembly_load_finished<P: Profiler>(
@@ -124,7 +124,9 @@ unsafe extern "system" fn assembly_load_finished<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_assembly_load_finished(assemblyId, hrStatus)
+        object
+            .user()?
+            .raw_assembly_load_finished(assemblyId, hrStatus)
     })
 }
 unsafe extern "system" fn assembly_unload_started<P: Profiler>(
@@ -137,7 +139,7 @@ unsafe extern "system" fn assembly_unload_started<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_assembly_unload_started(assemblyId)
+        object.user()?.raw_assembly_unload_started(assemblyId)
     })
 }
 unsafe extern "system" fn assembly_unload_finished<P: Profiler>(
@@ -152,7 +154,7 @@ unsafe extern "system" fn assembly_unload_finished<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_assembly_unload_finished(assemblyId, hrStatus)
     })
 }
@@ -166,7 +168,7 @@ unsafe extern "system" fn module_load_started<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_module_load_started(moduleId)
+        object.user()?.raw_module_load_started(moduleId)
     })
 }
 unsafe extern "system" fn module_load_finished<P: Profiler>(
@@ -189,7 +191,7 @@ unsafe extern "system" fn module_unload_started<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_module_unload_started(moduleId)
+        object.user()?.raw_module_unload_started(moduleId)
     })
 }
 unsafe extern "system" fn module_unload_finished<P: Profiler>(
@@ -203,7 +205,9 @@ unsafe extern "system" fn module_unload_finished<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_module_unload_finished(moduleId, hrStatus)
+        object
+            .user()?
+            .raw_module_unload_finished(moduleId, hrStatus)
     })
 }
 unsafe extern "system" fn module_attached_to_assembly<P: Profiler>(
@@ -218,7 +222,7 @@ unsafe extern "system" fn module_attached_to_assembly<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_module_attached_to_assembly(moduleId, AssemblyId)
     })
 }
@@ -232,7 +236,7 @@ unsafe extern "system" fn class_load_started<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_class_load_started(classId)
+        object.user()?.raw_class_load_started(classId)
     })
 }
 unsafe extern "system" fn class_load_finished<P: Profiler>(
@@ -246,7 +250,7 @@ unsafe extern "system" fn class_load_finished<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_class_load_finished(classId, hrStatus)
+        object.user()?.raw_class_load_finished(classId, hrStatus)
     })
 }
 unsafe extern "system" fn class_unload_started<P: Profiler>(
@@ -259,7 +263,7 @@ unsafe extern "system" fn class_unload_started<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_class_unload_started(classId)
+        object.user()?.raw_class_unload_started(classId)
     })
 }
 unsafe extern "system" fn class_unload_finished<P: Profiler>(
@@ -273,7 +277,7 @@ unsafe extern "system" fn class_unload_finished<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_class_unload_finished(classId, hrStatus)
+        object.user()?.raw_class_unload_finished(classId, hrStatus)
     })
 }
 unsafe extern "system" fn function_unload_started<P: Profiler>(
@@ -286,7 +290,7 @@ unsafe extern "system" fn function_unload_started<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_function_unload_started(functionId)
+        object.user()?.raw_function_unload_started(functionId)
     })
 }
 unsafe extern "system" fn jit_compilation_started<P: Profiler>(
@@ -312,7 +316,7 @@ unsafe extern "system" fn jit_compilation_finished<P: Profiler>(
 
     object.invoke(false, || {
         object
-            .user
+            .user()?
             .jit_compilation_finished(crate::JitCompilationFinished {
                 function_id: crate::FunctionId::from_raw(functionId),
                 status: hrStatus,
@@ -336,7 +340,7 @@ unsafe extern "system" fn jit_cached_function_search_started<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_jit_cached_function_search_started(functionId, pbUseCachedFunction)
     })
 }
@@ -352,7 +356,7 @@ unsafe extern "system" fn jit_cached_function_search_finished<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_jit_cached_function_search_finished(functionId, result)
     })
 }
@@ -366,7 +370,7 @@ unsafe extern "system" fn jit_function_pitched<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_jit_function_pitched(functionId)
+        object.user()?.raw_jit_function_pitched(functionId)
     })
 }
 unsafe extern "system" fn jit_inlining<P: Profiler>(
@@ -387,7 +391,7 @@ unsafe extern "system" fn jit_inlining<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_jit_inlining(callerId, calleeId, pfShouldInline)
     })
 }
@@ -401,7 +405,7 @@ unsafe extern "system" fn thread_created<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_thread_created(threadId)
+        object.user()?.raw_thread_created(threadId)
     })
 }
 unsafe extern "system" fn thread_destroyed<P: Profiler>(
@@ -414,7 +418,7 @@ unsafe extern "system" fn thread_destroyed<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_thread_destroyed(threadId)
+        object.user()?.raw_thread_destroyed(threadId)
     })
 }
 unsafe extern "system" fn thread_assigned_toos_thread<P: Profiler>(
@@ -429,7 +433,7 @@ unsafe extern "system" fn thread_assigned_toos_thread<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_thread_assigned_toos_thread(managedThreadId, osThreadId)
     })
 }
@@ -442,7 +446,7 @@ unsafe extern "system" fn remoting_client_invocation_started<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_remoting_client_invocation_started()
+        object.user()?.raw_remoting_client_invocation_started()
     })
 }
 unsafe extern "system" fn remoting_client_sending_message<P: Profiler>(
@@ -457,7 +461,7 @@ unsafe extern "system" fn remoting_client_sending_message<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_remoting_client_sending_message(pCookie, fIsAsync)
     })
 }
@@ -473,7 +477,7 @@ unsafe extern "system" fn remoting_client_receiving_reply<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_remoting_client_receiving_reply(pCookie, fIsAsync)
     })
 }
@@ -486,7 +490,7 @@ unsafe extern "system" fn remoting_client_invocation_finished<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_remoting_client_invocation_finished()
+        object.user()?.raw_remoting_client_invocation_finished()
     })
 }
 unsafe extern "system" fn remoting_server_receiving_message<P: Profiler>(
@@ -501,7 +505,7 @@ unsafe extern "system" fn remoting_server_receiving_message<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_remoting_server_receiving_message(pCookie, fIsAsync)
     })
 }
@@ -514,7 +518,7 @@ unsafe extern "system" fn remoting_server_invocation_started<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_remoting_server_invocation_started()
+        object.user()?.raw_remoting_server_invocation_started()
     })
 }
 unsafe extern "system" fn remoting_server_invocation_returned<P: Profiler>(
@@ -526,7 +530,7 @@ unsafe extern "system" fn remoting_server_invocation_returned<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_remoting_server_invocation_returned()
+        object.user()?.raw_remoting_server_invocation_returned()
     })
 }
 unsafe extern "system" fn remoting_server_sending_reply<P: Profiler>(
@@ -541,7 +545,7 @@ unsafe extern "system" fn remoting_server_sending_reply<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_remoting_server_sending_reply(pCookie, fIsAsync)
     })
 }
@@ -557,7 +561,7 @@ unsafe extern "system" fn unmanaged_to_managed_transition<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_unmanaged_to_managed_transition(functionId, reason)
     })
 }
@@ -573,7 +577,7 @@ unsafe extern "system" fn managed_to_unmanaged_transition<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_managed_to_unmanaged_transition(functionId, reason)
     })
 }
@@ -587,7 +591,7 @@ unsafe extern "system" fn runtime_suspend_started<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_runtime_suspend_started(suspendReason)
+        object.user()?.raw_runtime_suspend_started(suspendReason)
     })
 }
 unsafe extern "system" fn runtime_suspend_finished<P: Profiler>(
@@ -599,7 +603,7 @@ unsafe extern "system" fn runtime_suspend_finished<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_runtime_suspend_finished()
+        object.user()?.raw_runtime_suspend_finished()
     })
 }
 unsafe extern "system" fn runtime_suspend_aborted<P: Profiler>(
@@ -611,7 +615,7 @@ unsafe extern "system" fn runtime_suspend_aborted<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_runtime_suspend_aborted()
+        object.user()?.raw_runtime_suspend_aborted()
     })
 }
 unsafe extern "system" fn runtime_resume_started<P: Profiler>(
@@ -623,7 +627,7 @@ unsafe extern "system" fn runtime_resume_started<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_runtime_resume_started()
+        object.user()?.raw_runtime_resume_started()
     })
 }
 unsafe extern "system" fn runtime_resume_finished<P: Profiler>(
@@ -635,7 +639,7 @@ unsafe extern "system" fn runtime_resume_finished<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_runtime_resume_finished()
+        object.user()?.raw_runtime_resume_finished()
     })
 }
 unsafe extern "system" fn runtime_thread_suspended<P: Profiler>(
@@ -648,7 +652,7 @@ unsafe extern "system" fn runtime_thread_suspended<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_runtime_thread_suspended(threadId)
+        object.user()?.raw_runtime_thread_suspended(threadId)
     })
 }
 unsafe extern "system" fn runtime_thread_resumed<P: Profiler>(
@@ -661,7 +665,7 @@ unsafe extern "system" fn runtime_thread_resumed<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_runtime_thread_resumed(threadId)
+        object.user()?.raw_runtime_thread_resumed(threadId)
     })
 }
 unsafe extern "system" fn moved_references<P: Profiler>(
@@ -677,7 +681,7 @@ unsafe extern "system" fn moved_references<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_moved_references(
+        object.user()?.raw_moved_references(
             cMovedObjectIDRanges,
             oldObjectIDRangeStart,
             newObjectIDRangeStart,
@@ -708,7 +712,7 @@ unsafe extern "system" fn objects_allocated_by_class<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_objects_allocated_by_class(cClassCount, classIds, cObjects)
     })
 }
@@ -726,7 +730,7 @@ unsafe extern "system" fn object_references<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_object_references(objectId, classId, cObjectRefs, objectRefIds)
     })
 }
@@ -741,7 +745,7 @@ unsafe extern "system" fn root_references<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_root_references(cRootRefs, rootRefIds)
+        object.user()?.raw_root_references(cRootRefs, rootRefIds)
     })
 }
 unsafe extern "system" fn exception_thrown<P: Profiler>(
@@ -763,7 +767,9 @@ unsafe extern "system" fn exception_search_function_enter<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_exception_search_function_enter(functionId)
+        object
+            .user()?
+            .raw_exception_search_function_enter(functionId)
     })
 }
 unsafe extern "system" fn exception_search_function_leave<P: Profiler>(
@@ -775,7 +781,7 @@ unsafe extern "system" fn exception_search_function_leave<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_exception_search_function_leave()
+        object.user()?.raw_exception_search_function_leave()
     })
 }
 unsafe extern "system" fn exception_search_filter_enter<P: Profiler>(
@@ -788,7 +794,7 @@ unsafe extern "system" fn exception_search_filter_enter<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_exception_search_filter_enter(functionId)
+        object.user()?.raw_exception_search_filter_enter(functionId)
     })
 }
 unsafe extern "system" fn exception_search_filter_leave<P: Profiler>(
@@ -800,7 +806,7 @@ unsafe extern "system" fn exception_search_filter_leave<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_exception_search_filter_leave()
+        object.user()?.raw_exception_search_filter_leave()
     })
 }
 unsafe extern "system" fn exception_search_catcher_found<P: Profiler>(
@@ -813,7 +819,9 @@ unsafe extern "system" fn exception_search_catcher_found<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_exception_search_catcher_found(functionId)
+        object
+            .user()?
+            .raw_exception_search_catcher_found(functionId)
     })
 }
 unsafe extern "system" fn exceptionos_handler_enter<P: Profiler>(
@@ -826,7 +834,7 @@ unsafe extern "system" fn exceptionos_handler_enter<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_exceptionos_handler_enter(__unused)
+        object.user()?.raw_exceptionos_handler_enter(__unused)
     })
 }
 unsafe extern "system" fn exceptionos_handler_leave<P: Profiler>(
@@ -839,7 +847,7 @@ unsafe extern "system" fn exceptionos_handler_leave<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_exceptionos_handler_leave(__unused)
+        object.user()?.raw_exceptionos_handler_leave(__unused)
     })
 }
 unsafe extern "system" fn exception_unwind_function_enter<P: Profiler>(
@@ -852,7 +860,9 @@ unsafe extern "system" fn exception_unwind_function_enter<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_exception_unwind_function_enter(functionId)
+        object
+            .user()?
+            .raw_exception_unwind_function_enter(functionId)
     })
 }
 unsafe extern "system" fn exception_unwind_function_leave<P: Profiler>(
@@ -864,7 +874,7 @@ unsafe extern "system" fn exception_unwind_function_leave<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_exception_unwind_function_leave()
+        object.user()?.raw_exception_unwind_function_leave()
     })
 }
 unsafe extern "system" fn exception_unwind_finally_enter<P: Profiler>(
@@ -877,7 +887,9 @@ unsafe extern "system" fn exception_unwind_finally_enter<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_exception_unwind_finally_enter(functionId)
+        object
+            .user()?
+            .raw_exception_unwind_finally_enter(functionId)
     })
 }
 unsafe extern "system" fn exception_unwind_finally_leave<P: Profiler>(
@@ -889,7 +901,7 @@ unsafe extern "system" fn exception_unwind_finally_leave<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_exception_unwind_finally_leave()
+        object.user()?.raw_exception_unwind_finally_leave()
     })
 }
 unsafe extern "system" fn exception_catcher_enter<P: Profiler>(
@@ -904,7 +916,7 @@ unsafe extern "system" fn exception_catcher_enter<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_exception_catcher_enter(functionId, objectId)
     })
 }
@@ -917,7 +929,7 @@ unsafe extern "system" fn exception_catcher_leave<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_exception_catcher_leave()
+        object.user()?.raw_exception_catcher_leave()
     })
 }
 unsafe extern "system" fn com_classicv_table_created<P: Profiler>(
@@ -933,9 +945,12 @@ unsafe extern "system" fn com_classicv_table_created<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object
-            .user
-            .raw_com_classicv_table_created(wrappedClassId, implementedIID, pVTable, cSlots)
+        object.user()?.raw_com_classicv_table_created(
+            wrappedClassId,
+            implementedIID,
+            pVTable,
+            cSlots,
+        )
     })
 }
 unsafe extern "system" fn com_classicv_table_destroyed<P: Profiler>(
@@ -951,7 +966,7 @@ unsafe extern "system" fn com_classicv_table_destroyed<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_com_classicv_table_destroyed(wrappedClassId, implementedIID, pVTable)
     })
 }
@@ -964,7 +979,7 @@ unsafe extern "system" fn exceptionclr_catcher_found<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_exceptionclr_catcher_found()
+        object.user()?.raw_exceptionclr_catcher_found()
     })
 }
 unsafe extern "system" fn exceptionclr_catcher_execute<P: Profiler>(
@@ -976,7 +991,7 @@ unsafe extern "system" fn exceptionclr_catcher_execute<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_exceptionclr_catcher_execute()
+        object.user()?.raw_exceptionclr_catcher_execute()
     })
 }
 impl<P: Profiler> Object<P> {
@@ -1070,7 +1085,9 @@ unsafe extern "system" fn thread_name_changed<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_thread_name_changed(threadId, cchName, name)
+        object
+            .user()?
+            .raw_thread_name_changed(threadId, cchName, name)
     })
 }
 unsafe extern "system" fn garbage_collection_started<P: Profiler>(
@@ -1100,7 +1117,7 @@ unsafe extern "system" fn surviving_references<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_surviving_references(
+        object.user()?.raw_surviving_references(
             cSurvivingObjectIDRanges,
             objectIDRangeStart,
             cObjectIDRangeLength,
@@ -1113,7 +1130,7 @@ unsafe extern "system" fn garbage_collection_finished<P: Profiler>(
     // SAFETY: CLR calls the vtable with this live COM object's first field.
     let object = unsafe { &*this.as_ptr().cast::<Object<P>>() };
 
-    object.invoke(false, || object.user.garbage_collection_finished())
+    object.invoke(false, || object.user()?.garbage_collection_finished())
 }
 unsafe extern "system" fn finalizeable_object_queued<P: Profiler>(
     this: NonNull<NonNull<ICorProfilerCallback2VTable>>,
@@ -1127,7 +1144,7 @@ unsafe extern "system" fn finalizeable_object_queued<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_finalizeable_object_queued(finalizerFlags, objectID)
     })
 }
@@ -1146,7 +1163,7 @@ unsafe extern "system" fn root_references2<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_root_references2(cRootRefs, rootRefIds, rootKinds, rootFlags, rootIds)
     })
 }
@@ -1161,7 +1178,7 @@ unsafe extern "system" fn handle_created<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_handle_created(handleId, initialObjectId)
+        object.user()?.raw_handle_created(handleId, initialObjectId)
     })
 }
 unsafe extern "system" fn handle_destroyed<P: Profiler>(
@@ -1174,7 +1191,7 @@ unsafe extern "system" fn handle_destroyed<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_handle_destroyed(handleId)
+        object.user()?.raw_handle_destroyed(handleId)
     })
 }
 impl<P: Profiler> Object<P> {
@@ -1213,7 +1230,7 @@ unsafe extern "system" fn profiler_attach_complete<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_profiler_attach_complete()
+        object.user()?.raw_profiler_attach_complete()
     })
 }
 unsafe extern "system" fn profiler_detach_succeeded<P: Profiler>(
@@ -1225,7 +1242,7 @@ unsafe extern "system" fn profiler_detach_succeeded<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_profiler_detach_succeeded()
+        object.user()?.raw_profiler_detach_succeeded()
     })
 }
 impl<P: Profiler> Object<P> {
@@ -1250,7 +1267,7 @@ unsafe extern "system" fn rejit_compilation_started<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_rejit_compilation_started(functionId, rejitId, fIsSafeToBlock)
     })
 }
@@ -1281,7 +1298,7 @@ unsafe extern "system" fn rejit_compilation_finished<P: Profiler>(
 
     object.invoke(false, || {
         object
-            .user
+            .user()?
             .rejit_compilation_finished(crate::RejitCompilationFinished {
                 function_id: crate::FunctionId::from_raw(functionId),
                 rejit_id: crate::RejitId::from_raw(rejitId),
@@ -1303,7 +1320,7 @@ unsafe extern "system" fn rejit_error<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_rejit_error(moduleId, methodId, functionId, hrStatus)
     })
 }
@@ -1320,7 +1337,7 @@ unsafe extern "system" fn moved_references2<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_moved_references2(
+        object.user()?.raw_moved_references2(
             cMovedObjectIDRanges,
             oldObjectIDRangeStart,
             newObjectIDRangeStart,
@@ -1340,7 +1357,7 @@ unsafe extern "system" fn surviving_references2<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_surviving_references2(
+        object.user()?.raw_surviving_references2(
             cSurvivingObjectIDRanges,
             objectIDRangeStart,
             cObjectIDRangeLength,
@@ -1372,12 +1389,14 @@ unsafe extern "system" fn conditional_weak_table_element_references<P: Profiler>
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_conditional_weak_table_element_references(
-            cRootRefs,
-            keyRefIds,
-            valueRefIds,
-            rootIds,
-        )
+        object
+            .user()?
+            .raw_conditional_weak_table_element_references(
+                cRootRefs,
+                keyRefIds,
+                valueRefIds,
+                rootIds,
+            )
     })
 }
 impl<P: Profiler> Object<P> {
@@ -1399,7 +1418,7 @@ unsafe extern "system" fn get_assembly_references<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_get_assembly_references(wszAssemblyPath, pAsmRefProvider)
     })
 }
@@ -1420,7 +1439,9 @@ unsafe extern "system" fn module_in_memory_symbols_updated<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_module_in_memory_symbols_updated(moduleId)
+        object
+            .user()?
+            .raw_module_in_memory_symbols_updated(moduleId)
     })
 }
 impl<P: Profiler> Object<P> {
@@ -1443,7 +1464,7 @@ unsafe extern "system" fn dynamic_method_jit_compilation_started<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_dynamic_method_jit_compilation_started(
+        object.user()?.raw_dynamic_method_jit_compilation_started(
             functionId,
             fIsSafeToBlock,
             pILHeader,
@@ -1463,7 +1484,7 @@ unsafe extern "system" fn dynamic_method_jit_compilation_finished<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_dynamic_method_jit_compilation_finished(
+        object.user()?.raw_dynamic_method_jit_compilation_finished(
             functionId,
             hrStatus,
             fIsSafeToBlock,
@@ -1488,7 +1509,7 @@ unsafe extern "system" fn dynamic_method_unloaded<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_dynamic_method_unloaded(functionId)
+        object.user()?.raw_dynamic_method_unloaded(functionId)
     })
 }
 impl<P: Profiler> Object<P> {
@@ -1519,7 +1540,7 @@ unsafe extern "system" fn event_pipe_event_delivered<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_event_pipe_event_delivered(
+        object.user()?.raw_event_pipe_event_delivered(
             provider,
             eventId,
             eventVersion,
@@ -1545,7 +1566,7 @@ unsafe extern "system" fn event_pipe_provider_created<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user.raw_event_pipe_provider_created(provider)
+        object.user()?.raw_event_pipe_provider_created(provider)
     })
 }
 impl<P: Profiler> Object<P> {
@@ -1572,7 +1593,7 @@ unsafe extern "system" fn load_as_notification_only<P: Profiler>(
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
         object
-            .user
+            .user()?
             .raw_load_as_notification_only(pbNotificationOnly)
     })
 }

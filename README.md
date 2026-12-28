@@ -76,13 +76,13 @@ Implement the profiler in `src/lib.rs`:
 ```rust
 use clr_profiler::prelude::*;
 
-#[derive(Default)]
 struct MyProfiler;
 
 impl Profiler for MyProfiler {
-    fn initialize(&self, ctx: &ProfilerContext<'_>) -> Result {
+    fn initialize(ctx: &ProfilerContext<'_>) -> Result<Self> {
         println!("CLR {}", ctx.runtime_info().version);
-        ctx.set_event_mask(EventMask::JIT_COMPILATION)
+        ctx.set_event_mask(EventMask::JIT_COMPILATION)?;
+        Ok(Self)
     }
 
     fn jit_compilation_started(&self, ctx: &JitContext<'_>, _: JitCompilationStarted) -> Result {

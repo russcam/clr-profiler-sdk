@@ -10,9 +10,10 @@ struct Allocations {
     bytes: AtomicUsize,
 }
 impl Profiler for Allocations {
-    fn initialize(&self, ctx: &ProfilerContext<'_>) -> Result {
+    fn initialize(ctx: &ProfilerContext<'_>) -> Result<Self> {
         println!("SDK_INITIALIZED runtime={}", ctx.runtime_info().version);
-        ctx.set_event_mask(EventMask::OBJECT_ALLOCATED | EventMask::ENABLE_OBJECT_ALLOCATED)
+        ctx.set_event_mask(EventMask::OBJECT_ALLOCATED | EventMask::ENABLE_OBJECT_ALLOCATED)?;
+        Ok(Self::default())
     }
     fn object_allocated(&self, ctx: &ObjectContext<'_>, _: ObjectAllocated) -> Result {
         // Aggregate without per-object locks, heap allocation or logging.

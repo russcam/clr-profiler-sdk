@@ -8,23 +8,16 @@
 use clr_profiler::{AssemblyReferenceKey, ModuleContext, ModuleLoadFinished, prelude::*};
 use std::{
     path::Path,
-    sync::{
-        OnceLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
-#[derive(Default)]
 struct ModuleProfiler {
-    details: OnceLock<String>,
+    details: String,
     modules: AtomicUsize,
 }
 
 impl Profiler for ModuleProfiler {
-    fn initialize(&self, ctx: &ProfilerContext<'_>) -> Result {
-        self.details
-            .set(std::env::var("CLR_MODULE_PROFILER_DETAILS").unwrap_or_default())
-            .map_err(|_| Error::InvalidState)?;
+    fn initialize(ctx: &ProfilerContext<'_>) -> Result<Self> {
         let runtime = ctx.runtime_info();
         let capabilities = ctx.capabilities();
         println!(
@@ -43,7 +36,11 @@ impl Profiler for ModuleProfiler {
             capabilities.rejit,
             capabilities.high_event_mask,
         );
-        ctx.set_event_mask(EventMask::MODULE_LOADS)
+        ctx.set_event_mask(EventMask::MODULE_LOADS)?;
+        Ok(Self {
+            details: std::env::var("CLR_MODULE_PROFILER_DETAILS").unwrap_or_default(),
+            modules: AtomicUsize::new(0),
+        })
     }
 
     fn module_load_finished(&self, ctx: &ModuleContext<'_>, event: ModuleLoadFinished) -> Result {
@@ -131,11 +128,7 @@ impl ModuleProfiler {
                 reference.flags.bits(),
             );
         }
-        if self
-            .details
-            .get()
-            .is_some_and(|selection| selection == "*" || selection == &scope.name)
-        {
+        if self.details == "*" || self.details == scope.name {
             for definition in metadata.types()? {
                 println!(
                     "SDK_TYPE module={} token={} name={:?} attributes=0x{:08x} extends={}",

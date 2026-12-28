@@ -7,12 +7,12 @@ use clr_profiler::{
     il::{Instruction, MethodEditor, Signature},
     prelude::*,
 };
-#[derive(Default)]
 struct Coverage;
 impl Profiler for Coverage {
-    fn initialize(&self, ctx: &ProfilerContext<'_>) -> Result {
+    fn initialize(ctx: &ProfilerContext<'_>) -> Result<Self> {
         println!("SDK_INITIALIZED runtime={}", ctx.runtime_info().version);
-        ctx.set_event_mask(EventMask::JIT_COMPILATION | EventMask::DISABLE_INLINING)
+        ctx.set_event_mask(EventMask::JIT_COMPILATION | EventMask::DISABLE_INLINING)?;
+        Ok(Self)
     }
     fn jit_compilation_started(&self, ctx: &JitContext<'_>, _: JitCompilationStarted) -> Result {
         let Ok(method) = ctx.method() else {

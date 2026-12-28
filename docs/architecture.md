@@ -24,14 +24,16 @@ The runtime loads the profiler library named by `CORECLR_PROFILER_PATH` and call
 
 1. `DllGetClassObject` checks the requested CLSID and returns a generic class factory.
 2. `CreateInstance` rejects aggregation and creates one callback object, monomorphized for the profiler type.
+   It runs no profiler code; the object starts without a profiler value.
    The object keeps a single `IUnknown` identity across all callback interface versions, and atomic `AddRef`/`Release` control its storage.
-3. `Initialize` queries the available `ICorProfilerInfo` versions once, copies the runtime identity and calls `Profiler::initialize` before any other callback is dispatched.
+3. `Initialize` queries the available `ICorProfilerInfo` versions once, copies the runtime identity and calls `Profiler::initialize`, which returns the profiler value, before any other callback is dispatched.
+   The object stores that value once and only then starts dispatching; a failed or panicking `Profiler::initialize` leaves it empty and inactive.
    Capability negotiation reflects `QueryInterface` results, not a guessed runtime version.
 4. Generated native callbacks call the concrete `Profiler` implementation directly.
    Common events receive callback-scoped contexts; less common events are exposed as `unsafe` `raw_*` methods with the native parameters.
 5. A caught panic disables further user dispatch while COM and lifecycle bookkeeping continues.
 6. `Shutdown` marks the object inactive, closes runtime-operation admission and drains admitted operations before calling `Profiler::shutdown`.
-   The final `Release` owns destruction.
+   The final `Release` owns destruction, including dropping the profiler value.
 
 See [decision 0002](decisions/0002-callback-scopes.md) for the context design and [decision 0003](decisions/0003-shutdown-operations.md) for shutdown ordering.
 

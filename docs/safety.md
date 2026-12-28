@@ -3,7 +3,14 @@
 This document records the SDK's safety invariants and the evidence for them.
 It does not establish production readiness: see the [roadmap](roadmap.md) for open review and testing work.
 
-The SDK factory checks null pointers, initializes output slots, rejects aggregation, preserves IUnknown identity and uses atomic reference counts. Overflow aborts rather than permitting use-after-free. All user callback, construction and object-destruction paths contain Rust unwinding. A caught callback panic disables future user callbacks; necessary COM/lifecycle bookkeeping continues. Panic payloads are deliberately forgotten because an arbitrary payload destructor can panic again. Each caught payload leaks; concurrently executing callbacks or separate construction/destruction failures can produce more than one payload. Process-aborting panics, allocation failures, undefined behavior and native exceptions cannot be recovered by catch_unwind.
+The SDK factory checks null pointers, initializes output slots, rejects aggregation, preserves IUnknown identity and uses atomic reference counts.
+Overflow aborts rather than permitting use-after-free.
+The factory runs no user code: `Profiler::initialize` constructs the profiler value during the CLR `Initialize` callback, and the callback object stores it once before dispatch is enabled.
+All user callback, initialization and object-destruction paths contain Rust unwinding.
+A caught callback panic disables future user callbacks; necessary COM/lifecycle bookkeeping continues.
+Panic payloads are deliberately forgotten because an arbitrary payload destructor can panic again.
+Each caught payload leaks; concurrently executing callbacks or separate initialization/destruction failures can produce more than one payload.
+Process-aborting panics, allocation failures, undefined behavior and native exceptions cannot be recovered by catch_unwind.
 
 Runtime information interfaces are privately shared because CLR documents their [free-threaded COM model](https://learn.microsoft.com/en-us/dotnet/framework/unmanaged-api/profiling/icorprofilerinfo-interface). This does not make every API callable on every thread. Initialization-only masks and callback-specific operation sets enforce some restrictions. Raw access and arbitrary IL replacement remain unsafe. No asynchronous executor or global callback lock is installed.
 
@@ -156,9 +163,10 @@ for the native contracts and the deliberately limited supported scope.
 
 | Failure | SDK behavior |
 | --- | --- |
-| Initialization returns Err | Failing HRESULT; callbacks remain inactive |
+| Initialization returns Err | Failing HRESULT; no profiler value is created and callbacks, including user shutdown, remain inactive |
+| Initialization panics | Contains unwinding and returns a failing HRESULT; no profiler value is created and callbacks remain inactive |
 | Callback returns Err | Returns HRESULT; later callbacks remain enabled; CLR may ignore the status |
-| User construction/callback panics | Contains unwinding; a callback panic disables subsequent user dispatch |
+| Callback panics | Contains unwinding; disables subsequent user dispatch, including user shutdown |
 | Shutdown panics | Contains unwinding; object stays inactive |
 | User destruction panics | Contains unwinding during final Release |
 | Reference-count overflow | Aborts to avoid premature destruction |

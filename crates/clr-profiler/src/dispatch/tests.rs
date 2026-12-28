@@ -4,16 +4,21 @@
 use super::*;
 static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[derive(Default)]
 struct Empty;
-impl Profiler for Empty {}
-struct Panicking;
-impl Default for Panicking {
-    fn default() -> Self {
-        panic!("constructor failure")
+impl Profiler for Empty {
+    fn initialize(_: &ProfilerContext<'_>) -> Result<Self> {
+        Ok(Self)
     }
 }
-impl Profiler for Panicking {}
+
+/// An object in the state a successful `Initialize` leaves it in. A real `Initialize`
+/// needs the CLR, so the integration suites cover `Profiler::initialize` itself.
+fn initialized<P: Profiler>(user: P) -> Box<Object<P>> {
+    let object = Object::<P>::new();
+    assert!(object.user.set(user).is_ok());
+    object.active.store(true, Ordering::Release);
+    object
+}
 
 #[test]
 fn factory_contract_and_panic_containment() {
@@ -65,22 +70,9 @@ fn factory_contract_and_panic_containment() {
         assert_eq!(object_release::<Empty>(object), 1);
         assert_eq!(object_release::<Empty>(object), 0);
         assert_eq!((table.release)(factory), 0);
-
-        assert_eq!(
-            get_class_object::<Panicking>(&clsid, &clsid, &ICLASSFACTORY, &mut output),
-            0
-        );
-        let factory = output;
-        let table = &**factory.cast::<*const FactoryVtable>();
-        assert_eq!(
-            (table.create)(factory, ptr::null_mut(), &IUNKNOWN, &mut output),
-            E_FAIL
-        );
-        assert!(output.is_null());
-        assert_eq!((table.release)(factory), 0);
         assert_eq!(can_unload(), 0);
     }
-    let object = Object::<Empty>::new();
+    let object = initialized(Empty);
     assert_eq!(object.invoke(true, || panic!("callback failure")), E_FAIL);
     assert!(object.disabled.load(Ordering::Acquire));
     assert_eq!(
@@ -92,12 +84,52 @@ fn factory_contract_and_panic_containment() {
     LIVE.fetch_sub(1, Ordering::Release);
 }
 
+static SHUTDOWNS: AtomicUsize = AtomicUsize::new(0);
+struct Uninitialized;
+impl Profiler for Uninitialized {
+    fn initialize(_: &ProfilerContext<'_>) -> Result<Self> {
+        Ok(Self)
+    }
+    fn shutdown(&self) -> Result {
+        SHUTDOWNS.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+#[test]
+fn callbacks_and_shutdown_before_initialize_do_not_reach_the_profiler() {
+    let _serial = TEST_LOCK.lock().unwrap();
+    let object = Box::into_raw(Object::<Uninitialized>::new());
+    let this = NonNull::new(object.cast()).unwrap();
+    let unknown = NonNull::new(object.cast()).unwrap();
+    // SAFETY: the test owns the only reference to this live object until the final release.
+    unsafe {
+        // The class factory creates the callback object without running profiler code.
+        assert!((*object).user.get().is_none());
+        assert_eq!(
+            (Object::<Uninitialized>::ICORPROFILERCALLBACK.ThreadCreated)(this, 1),
+            0
+        );
+        assert_eq!(
+            (Object::<Uninitialized>::ICORPROFILERCALLBACK.Shutdown)(this),
+            0
+        );
+        assert_eq!(SHUTDOWNS.load(Ordering::Relaxed), 0);
+        // A callback that slips past the active check still finds no profiler to call.
+        assert_eq!((*object).user().err(), Some(Error::InvalidState));
+        assert_eq!(object_release::<Uninitialized>(unknown), 0);
+    }
+    assert_eq!(can_unload(), 0);
+}
+
 #[derive(Default)]
 struct Counting {
     calls: AtomicUsize,
     address: std::sync::atomic::AtomicPtr<Object<Counting>>,
 }
 impl Profiler for Counting {
+    fn initialize(_: &ProfilerContext<'_>) -> Result<Self> {
+        Ok(Self::default())
+    }
     unsafe fn raw_thread_created(&self, thread_id: usize) -> Result {
         self.calls.fetch_add(1, Ordering::Relaxed);
         if thread_id == 1 {
@@ -113,11 +145,14 @@ impl Profiler for Counting {
 #[test]
 fn concurrent_reentrant_dispatch_and_reference_release() {
     let _serial = TEST_LOCK.lock().unwrap();
-    let object = Box::into_raw(Object::<Counting>::new());
+    let object = Box::into_raw(initialized(Counting::default()));
     // SAFETY: initial COM reference keeps the object valid through all worker joins.
     unsafe {
-        (*object).active.store(true, Ordering::Release);
-        (*object).user.address.store(object, Ordering::Relaxed);
+        (*object)
+            .user()
+            .unwrap()
+            .address
+            .store(object, Ordering::Relaxed);
         (Object::<Counting>::ICORPROFILERCALLBACK.ThreadCreated)(
             NonNull::new(object.cast()).unwrap(),
             1,
@@ -156,7 +191,10 @@ fn concurrent_reentrant_dispatch_and_reference_release() {
     }
     // SAFETY: workers have joined and the test still owns the original reference.
     unsafe {
-        assert_eq!((*object).user.calls.load(Ordering::Relaxed), 40_002);
+        assert_eq!(
+            (*object).user().unwrap().calls.load(Ordering::Relaxed),
+            40_002
+        );
         assert_eq!(
             object_release::<Counting>(NonNull::new(object.cast()).unwrap()),
             0
@@ -165,9 +203,12 @@ fn concurrent_reentrant_dispatch_and_reference_release() {
     assert_eq!(can_unload(), 0);
 }
 
-#[derive(Default)]
 struct PanickingDrop;
-impl Profiler for PanickingDrop {}
+impl Profiler for PanickingDrop {
+    fn initialize(_: &ProfilerContext<'_>) -> Result<Self> {
+        Ok(Self)
+    }
+}
 impl Drop for PanickingDrop {
     fn drop(&mut self) {
         panic!("destructor failure");
@@ -176,7 +217,7 @@ impl Drop for PanickingDrop {
 #[test]
 fn destructor_panic_does_not_escape_release() {
     let _serial = TEST_LOCK.lock().unwrap();
-    let object = Box::into_raw(Object::<PanickingDrop>::new());
+    let object = Box::into_raw(initialized(PanickingDrop));
     assert_eq!(
         // SAFETY: release consumes the sole reference created for this test object.
         unsafe { object_release::<PanickingDrop>(NonNull::new(object.cast()).unwrap()) },

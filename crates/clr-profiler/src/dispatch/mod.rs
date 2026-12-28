@@ -78,7 +78,8 @@ fn guarded(f: impl FnOnce() -> i32) -> i32 {
 pub(super) struct Object<P: Profiler> {
     vtable: *const sys::ICorProfilerCallback11VTable,
     refs: AtomicU32,
-    user: P,
+    // Set once by a successful Initialize, before `active`; never replaced.
+    user: OnceLock<P>,
     runtime: OnceLock<Runtime>,
     active: AtomicBool,
     disabled: AtomicBool,
@@ -88,7 +89,7 @@ impl<P: Profiler> Object<P> {
         let value = Box::new(Self {
             vtable: &Self::ICORPROFILERCALLBACK11,
             refs: AtomicU32::new(1),
-            user: P::default(),
+            user: OnceLock::new(),
             runtime: OnceLock::new(),
             active: AtomicBool::new(false),
             disabled: AtomicBool::new(false),
@@ -112,6 +113,9 @@ impl<P: Profiler> Object<P> {
             }
         }
     }
+    fn user(&self) -> Result<&P> {
+        self.user.get().ok_or(Error::InvalidState)
+    }
     unsafe fn initialize(&self, raw: <sys::IUnknown as AbiTransferable>::Abi) -> Result {
         // SAFETY: Initialize supplies a live borrowed IUnknown for this synchronous callback.
         let runtime = unsafe { Runtime::initialize(raw) }?;
@@ -120,7 +124,8 @@ impl<P: Profiler> Object<P> {
             runtime: self.runtime.get().ok_or(Error::InvalidState)?,
             _scope: PhantomData,
         };
-        self.user.initialize(&context)?;
+        let user = P::initialize(&context)?;
+        self.user.set(user).map_err(|_| Error::InvalidState)?;
         self.active.store(true, Ordering::Release);
         Ok(())
     }
@@ -130,7 +135,7 @@ impl<P: Profiler> Object<P> {
             runtime.shutdown();
         }
         if was_active && !self.disabled.load(Ordering::Acquire) {
-            self.user.shutdown()
+            self.user()?.shutdown()
         } else {
             Ok(())
         }
@@ -142,7 +147,7 @@ impl<P: Profiler> Object<P> {
             object,
             _scope: PhantomData,
         };
-        self.user.object_allocated(
+        self.user()?.object_allocated(
             &context,
             crate::ObjectAllocated {
                 object_id: object,
@@ -157,7 +162,7 @@ impl<P: Profiler> Object<P> {
             object,
             _scope: PhantomData,
         };
-        self.user
+        self.user()?
             .exception_thrown(&context, crate::ExceptionThrown { object_id: object })
     }
     fn jit_started(&self, function: usize, safe_to_block: bool) -> Result {
@@ -168,7 +173,7 @@ impl<P: Profiler> Object<P> {
             safe_to_block,
             _scope: PhantomData,
         };
-        self.user.jit_compilation_started(
+        self.user()?.jit_compilation_started(
             &context,
             crate::JitCompilationStarted {
                 function_id: function,
@@ -184,7 +189,7 @@ impl<P: Profiler> Object<P> {
             loaded: status >= 0,
             _scope: PhantomData,
         };
-        self.user.module_load_finished(
+        self.user()?.module_load_finished(
             &context,
             crate::ModuleLoadFinished {
                 module_id: module,
@@ -207,7 +212,7 @@ impl<P: Profiler> Object<P> {
             // SAFETY: CLR supplies count initialized generation flags for the duration of this callback.
             unsafe { std::slice::from_raw_parts(pointer, count as usize) }
         };
-        self.user
+        self.user()?
             .garbage_collection_started(crate::GarbageCollectionStarted {
                 generations,
                 reason: reason.0,
@@ -229,7 +234,7 @@ impl<P: Profiler> Object<P> {
             control: &control,
             _scope: PhantomData,
         };
-        self.user.get_rejit_parameters(&context)
+        self.user()?.get_rejit_parameters(&context)
     }
 }
 

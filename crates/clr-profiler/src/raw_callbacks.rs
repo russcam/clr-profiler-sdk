@@ -23,6 +23,10 @@ use crate::{Result, sys::*};
 use std::ffi::c_void;
 /// Implement the synchronous CLR notifications your profiler needs; defaults do nothing.
 ///
+/// The SDK creates the profiler by calling [`Profiler::initialize`], shares it by reference
+/// with every callback, and drops it when the CLR releases its last reference to the callback
+/// object. A process exit normally skips that release, so finish work in [`Profiler::shutdown`].
+///
 /// Callbacks can be concurrent and reentrant. Keep blocking, allocation and locks
 /// within each callback's CLR restrictions; borrowed contexts cannot escape.
 /// Returned errors become HRESULTs and do not automatically disable later callbacks.
@@ -30,11 +34,13 @@ use std::ffi::c_void;
 /// user shutdown. Abort-mode panics and native faults cannot be contained.
 /// Raw callbacks retain the full native pointer, GC and thread contracts.
 #[allow(unused_variables, non_snake_case, clippy::too_many_arguments)]
-pub trait Profiler: Send + Sync + Default + 'static {
-    /// Configure event masks and requirements before normal callbacks are dispatched. Failure prevents activation.
-    fn initialize(&self, context: &crate::ProfilerContext<'_>) -> Result {
-        Ok(())
-    }
+pub trait Profiler: Send + Sync + Sized + 'static {
+    /// Create the profiler during the CLR `Initialize` callback, before any other callback is dispatched.
+    ///
+    /// Set the event mask, check requirements and build the profiler's state here; the context
+    /// cannot be kept. Returning an error or panicking fails the CLR callback: no profiler is
+    /// created and no other callback, including [`Profiler::shutdown`], runs.
+    fn initialize(context: &crate::ProfilerContext<'_>) -> Result<Self>;
     /// Release profiler-owned resources after SDK native operations have drained. Other user callbacks may still overlap; do not call CLR APIs here.
     fn shutdown(&self) -> Result {
         Ok(())

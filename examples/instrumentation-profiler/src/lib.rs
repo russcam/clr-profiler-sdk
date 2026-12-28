@@ -10,9 +10,10 @@ struct InstrumentationProfiler {
     instrumented: AtomicBool,
 }
 impl Profiler for InstrumentationProfiler {
-    fn initialize(&self, context: &ProfilerContext<'_>) -> Result {
+    fn initialize(context: &ProfilerContext<'_>) -> Result<Self> {
         println!("SDK_INITIALIZED runtime={}", context.runtime_info().version);
-        context.set_event_mask(EventMask::JIT_COMPILATION | EventMask::DISABLE_INLINING)
+        context.set_event_mask(EventMask::JIT_COMPILATION | EventMask::DISABLE_INLINING)?;
+        Ok(Self::default())
     }
     fn jit_compilation_started(
         &self,

@@ -10,9 +10,10 @@ struct Exceptions {
     matched: AtomicUsize,
 }
 impl Profiler for Exceptions {
-    fn initialize(&self, ctx: &ProfilerContext<'_>) -> Result {
+    fn initialize(ctx: &ProfilerContext<'_>) -> Result<Self> {
         println!("SDK_INITIALIZED runtime={}", ctx.runtime_info().version);
-        ctx.set_event_mask(EventMask::EXCEPTIONS)
+        ctx.set_event_mask(EventMask::EXCEPTIONS)?;
+        Ok(Self::default())
     }
     fn exception_thrown(&self, ctx: &ObjectContext<'_>, _: ExceptionThrown) -> Result {
         self.count.fetch_add(1, Ordering::Relaxed);

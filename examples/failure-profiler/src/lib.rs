@@ -3,13 +3,11 @@
 
 //! Deliberate failure injection for the real CLR containment tests.
 use clr_profiler::prelude::*;
-use std::sync::OnceLock;
-#[derive(Default)]
 struct Failure {
-    mode: OnceLock<String>,
+    mode: String,
 }
 impl Profiler for Failure {
-    fn initialize(&self, ctx: &ProfilerContext<'_>) -> Result {
+    fn initialize(ctx: &ProfilerContext<'_>) -> Result<Self> {
         println!("FAULT_INITIALIZED");
         let mode = std::env::var("SDK_FAILURE_MODE").unwrap_or_else(|_| "callback-panic".into());
         if mode.as_str() == "initialize-panic" {
@@ -20,19 +18,15 @@ impl Profiler for Failure {
                 "injected initialization failure",
             ));
         }
-        self.mode.set(mode).unwrap();
-        ctx.set_event_mask(EventMask::JIT_COMPILATION)
+        ctx.set_event_mask(EventMask::JIT_COMPILATION)?;
+        Ok(Self { mode })
     }
     fn jit_compilation_started(&self, ctx: &JitContext<'_>, _: JitCompilationStarted) -> Result {
         if ctx.method().is_ok_and(|m| {
             m.type_name.as_str() == "BasicFixture.Program" && m.name.as_str() == "Target"
         }) {
             println!("FAULT_TRIGGERED");
-            if self
-                .mode
-                .get()
-                .is_some_and(|m| m.as_str() == "callback-error")
-            {
+            if self.mode == "callback-error" {
                 return Err(clr_profiler::Error::InvalidState);
             }
             panic!("intentional profiler failure");
