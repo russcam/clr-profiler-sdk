@@ -110,16 +110,13 @@ impl Profiler for EntryExitProfiler {
             // Runtime snapshots are owned; logging occurs after native operations
             // release their gate. The emitted body is decoded entirely in Rust.
             for (title, bytes) in [("Before", original.as_slice()), ("After", body.as_slice())] {
-                let parsed = Method::new(bytes).map_err(Error::InvalidIl)?;
+                let parsed = Method::new(bytes)?;
                 println!("{}", metadata.get_il_codes(title, &parsed, &method)?);
             }
             // Structured rows let the integration harness independently compare
             // original offsets/opcodes/bytes against managed reflection.
             print_il("before", &ctx.il_instructions()?);
-            print_il(
-                "after",
-                &decode_instructions(&body).map_err(Error::InvalidIl)?,
-            );
+            print_il("after", &decode_instructions(&body)?);
         }
         // SAFETY: selection validates the fixture's nongeneric static signature.
         // Both probes are static void(), consuming/producing no stack values, so
@@ -155,8 +152,7 @@ fn print_il(phase: &str, instructions: &[DecodedInstruction]) {
 }
 
 fn rewrite(original: &[u8], enter: Token, exit: Token) -> Result<Option<(Vec<u8>, usize)>> {
-    let mut editor =
-        MethodEditor::parse(original).map_err(|_| Error::InvalidInput("method body"))?;
+    let mut editor = MethodEditor::parse(original)?;
     let labels: Vec<_> = editor.labels().collect();
     let first = *labels.first().ok_or(Error::InvalidInput("empty method"))?;
     if editor.instruction(first).is_some_and(|instruction| {
@@ -174,12 +170,8 @@ fn rewrite(original: &[u8], enter: Token, exit: Token) -> Result<Option<(Vec<u8>
         if instruction.opcode == RET {
             // Keep the old ret's label on the call, so incoming branches/leaves
             // run Exit too. Merely inserting BEFORE ret would let them skip it.
-            editor
-                .replace(label, Instruction::call(exit))
-                .map_err(|_| Error::InvalidInput("exit call"))?;
-            editor
-                .insert_after(label, [Instruction::ret()])
-                .map_err(|_| Error::InvalidInput("exit return"))?;
+            editor.replace(label, Instruction::call(exit))?;
+            editor.insert_after(label, [Instruction::ret()])?;
             returns += 1;
         }
     }
@@ -188,12 +180,8 @@ fn rewrite(original: &[u8], enter: Token, exit: Token) -> Result<Option<(Vec<u8>
     }
     // Existing branches to the first original instruction skip Enter on loop
     // iterations. Entry is outside original protected regions.
-    editor
-        .insert_before(first, [Instruction::call(enter)])
-        .map_err(|_| Error::InvalidInput("entry call"))?;
-    let body = editor
-        .emit(editor.max_stack())
-        .map_err(|_| Error::InvalidInput("emission"))?;
+    editor.insert_before(first, [Instruction::call(enter)])?;
+    let body = editor.emit(editor.max_stack())?;
     Ok(Some((body, returns)))
 }
 

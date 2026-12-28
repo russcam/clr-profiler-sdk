@@ -356,7 +356,7 @@ impl JitContext<'_> {
     /// ```
     #[cfg(feature = "il")]
     pub fn il_instructions(&self) -> Result<Vec<crate::il::DecodedInstruction>> {
-        crate::il::decode_instructions(&self.il_body()?).map_err(Error::InvalidIl)
+        Ok(crate::il::decode_instructions(&self.il_body()?)?)
     }
     /// Install an arbitrary replacement before initial compilation.
     /// # Safety

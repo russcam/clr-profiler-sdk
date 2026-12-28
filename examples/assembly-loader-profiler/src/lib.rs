@@ -106,7 +106,7 @@ impl Profiler for LoaderProfiler {
         let dump = self.config.get().ok_or(Error::InvalidState)?.dump;
         if method.type_name == LOADER {
             if dump {
-                let body = Method::new(&ctx.il_body()?).map_err(Error::InvalidIl)?;
+                let body = Method::new(&ctx.il_body()?)?;
                 println!("{}", metadata.get_il_codes("Loader", &body, &method)?);
             }
             return Ok(());
@@ -121,7 +121,7 @@ impl Profiler for LoaderProfiler {
         }
         if method.name == "Main" || method.name == "TriggerLoad" {
             if dump {
-                let body = Method::new(&ctx.il_body()?).map_err(Error::InvalidIl)?;
+                let body = Method::new(&ctx.il_body()?)?;
                 println!("{}", metadata.get_il_codes("Before", &body, &method)?);
             }
             // SAFETY: the fixture is noncollectible; Main executes before worker
@@ -135,7 +135,7 @@ impl Profiler for LoaderProfiler {
                 method.name
             );
             if dump {
-                let body = Method::new(&ctx.il_body()?).map_err(Error::InvalidIl)?;
+                let body = Method::new(&ctx.il_body()?)?;
                 println!("{}", metadata.get_il_codes("After", &body, &method)?);
             }
         } else if method.name == "Target" {
@@ -159,7 +159,7 @@ impl Profiler for LoaderProfiler {
             };
             metadata.apply_changes()?;
             let original = ctx.il_body()?;
-            let mut editor = MethodEditor::parse(&original).map_err(Error::InvalidIl)?;
+            let mut editor = MethodEditor::parse(&original)?;
             let labels: Vec<_> = editor.labels().collect();
             let first = *labels.first().ok_or(Error::InvalidState)?;
             if editor.instruction(first).is_some_and(|i| {
@@ -169,24 +169,18 @@ impl Profiler for LoaderProfiler {
             }
             for label in labels {
                 if editor.instruction(label).is_some_and(|i| i.opcode == RET) {
-                    editor
-                        .replace(label, Instruction::call(exit))
-                        .map_err(Error::InvalidIl)?;
-                    editor
-                        .insert_after(label, [Instruction::ret()])
-                        .map_err(Error::InvalidIl)?;
+                    editor.replace(label, Instruction::call(exit))?;
+                    editor.insert_after(label, [Instruction::ret()])?;
                 }
             }
-            editor
-                .insert_before(first, [Instruction::call(enter)])
-                .map_err(Error::InvalidIl)?;
-            let rewritten = editor.emit(editor.max_stack()).map_err(Error::InvalidIl)?;
+            editor.insert_before(first, [Instruction::call(enter)])?;
+            let rewritten = editor.emit(editor.max_stack())?;
             if dump {
                 for (title, bytes) in [
                     ("Before", original.as_slice()),
                     ("After", rewritten.as_slice()),
                 ] {
-                    let body = Method::new(bytes).map_err(Error::InvalidIl)?;
+                    let body = Method::new(bytes)?;
                     println!("{}", metadata.get_il_codes(title, &body, &method)?);
                 }
             }
