@@ -87,7 +87,7 @@ The [native Shutdown contract](https://learn.microsoft.com/en-us/dotnet/framewor
 prohibits profiler-info calls after Shutdown returns and permits some immutable
 callbacks afterward. The SDK suppresses subsequent user dispatch and closes an
 atomic operation gate before invoking user shutdown. Entered SDK runtime/metadata
-operations drain first; later operations return InvalidState. The gate is held
+operations drain first; later operations return `Error::Shutdown`. The gate is held
 only across SDK operations, never whole user callbacks. Hosted and abrupt termination can
 omit orderly shutdown; consumers must not depend on shutdown to make previously
 recorded data durable. Current execution evidence covers orderly managed process
@@ -184,7 +184,7 @@ observations. The standalone decoder uses the existing bounded method parser;
 offsets exclude headers and EH sections. It reports branch operands without
 proving target validity or resolving tokens, and it does not verify stack types.
 
-`ModuleMetadata::get_il_codes` validates token existence/table before read-only
+`ModuleMetadata::il_listing` validates token existence/table before read-only
 metadata queries. It copies names, user strings and signature blobs under the
 existing operation gate and callback lifetime; it never loads a managed type or
 invokes managed code. The private resolver has bounded depth/work and bounded

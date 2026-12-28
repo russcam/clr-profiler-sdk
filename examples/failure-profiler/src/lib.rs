@@ -25,7 +25,7 @@ impl Profiler for Failure {
         }) {
             println!("FAULT_TRIGGERED");
             if self.mode == "callback-error" {
-                return Err(Error::InvalidState);
+                return Err(Error::InvalidState("injected callback failure"));
             }
             panic!("intentional profiler failure");
         }

@@ -23,7 +23,7 @@ impl Gate {
             .try_update(Ordering::Acquire, Ordering::Relaxed, |state| {
                 (state < CLOSED - 1).then(|| state + 1)
             })
-            .map_err(|_| Error::InvalidState)?;
+            .map_err(|_| Error::Shutdown)?;
         Ok(Operation(self))
     }
 
@@ -64,7 +64,7 @@ mod tests {
         while gate.0.load(Ordering::Acquire) & CLOSED == 0 {
             std::thread::yield_now();
         }
-        assert!(gate.enter().is_err());
+        assert!(matches!(gate.enter(), Err(Error::Shutdown)));
         assert!(matches!(
             completed.try_recv(),
             Err(mpsc::TryRecvError::Empty)
@@ -77,7 +77,7 @@ mod tests {
         drop(operation);
         completed.recv().unwrap();
         thread.join().unwrap();
-        assert!(gate.enter().is_err());
+        assert!(matches!(gate.enter(), Err(Error::Shutdown)));
         gate.close_and_wait(); // Idempotent shutdown.
     }
 
@@ -90,6 +90,6 @@ mod tests {
         });
         assert!(result.is_err());
         gate.close_and_wait();
-        assert!(gate.enter().is_err());
+        assert!(matches!(gate.enter(), Err(Error::Shutdown)));
     }
 }

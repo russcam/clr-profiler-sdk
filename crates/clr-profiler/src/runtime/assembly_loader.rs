@@ -86,7 +86,7 @@ impl ModuleContext<'_> {
         let path = validate_options(options)?;
         let _operation = self.runtime.operations.enter()?;
         if !self.loaded {
-            return Err(Error::InvalidState);
+            return Err(super::MODULE_NOT_LOADED);
         }
         if self.runtime.description.kind != crate::RuntimeKind::CORE_CLR
             || core_library.name != "System.Private.CoreLib"
@@ -179,7 +179,9 @@ impl ModuleContext<'_> {
             })?;
         }
         let mut load_signature = vec![0, 1, 0x12]; // static class Assembly(string)
-        load_signature.extend(compress_token(assembly).ok_or(Error::InvalidState)?);
+        load_signature.extend(compress_token(assembly).ok_or(Error::InvalidNativeData(
+            "DefineTypeRefByName returned a token that is not a type",
+        ))?);
         load_signature.push(0x0e);
         // SAFETY: exact signatures of CoreCLR APIs; all type tokens belong to this scope.
         let (load_from, create, compare) = unsafe {
