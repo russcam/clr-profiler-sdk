@@ -10,15 +10,48 @@ use std::{
     process::Command,
 };
 
+/// MSVC toolset that builds and inspects binaries for the architecture this task runs on.
+struct Toolset {
+    /// Architecture name used in messages.
+    name: &'static str,
+    /// Visual Studio component that provides the compiler.
+    component: &'static str,
+    /// Environment script in `VC/Auxiliary/Build`.
+    script: &'static str,
+    /// Tool directory below `VC/Tools/MSVC/<version>/bin`.
+    tools: &'static str,
+}
+impl Toolset {
+    fn host() -> Option<Self> {
+        if cfg!(all(windows, target_arch = "x86_64")) {
+            Some(Self {
+                name: "x64",
+                component: "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                script: "vcvars64.bat",
+                tools: "Hostx64/x64",
+            })
+        } else if cfg!(all(windows, target_arch = "aarch64")) {
+            Some(Self {
+                name: "ARM64",
+                component: "Microsoft.VisualStudio.Component.VC.Tools.ARM64",
+                script: "vcvarsarm64.bat",
+                tools: "Hostarm64/arm64",
+            })
+        } else {
+            None
+        }
+    }
+}
+
 struct Msvc {
     env: BTreeMap<String, String>,
     dumpbin: PathBuf,
 }
 impl Msvc {
     fn find(root: &Path) -> Result<Self> {
-        if !cfg!(all(windows, target_arch = "x86_64")) {
-            return Err("native probes and PRIVATE export validation currently require Windows x64 with MSVC".into());
-        }
+        let toolset = Toolset::host().ok_or(
+            "native probes and PRIVATE export validation require Windows x64 or ARM64 with MSVC",
+        )?;
         let vswhere = PathBuf::from(
             std::env::var_os("ProgramFiles(x86)").ok_or("ProgramFiles(x86) is missing")?,
         )
@@ -29,7 +62,7 @@ impl Msvc {
                 "-products",
                 "*",
                 "-requires",
-                "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                toolset.component,
                 "-property",
                 "installationPath",
             ]),
@@ -37,10 +70,10 @@ impl Msvc {
             30,
         )?;
         if installation.trim().is_empty() {
-            return Err("MSVC x64 tools not found".into());
+            return Err(format!("MSVC {} tools not found", toolset.name).into());
         }
         let install = Path::new(installation.trim());
-        let script = install.join("VC/Auxiliary/Build/vcvars64.bat");
+        let script = install.join("VC/Auxiliary/Build").join(toolset.script);
         let script = script.to_str().ok_or("MSVC path is not Unicode")?;
         if script.contains(['"', '%', '!', '\r', '\n']) {
             return Err("unsupported shell characters in MSVC installation path".into());
@@ -75,8 +108,9 @@ impl Msvc {
         Ok(Self {
             env,
             dumpbin: install.join(format!(
-                "VC/Tools/MSVC/{}/bin/Hostx64/x64/dumpbin.exe",
-                version.trim()
+                "VC/Tools/MSVC/{}/bin/{}/dumpbin.exe",
+                version.trim(),
+                toolset.tools
             )),
         })
     }
@@ -116,7 +150,9 @@ pub(crate) fn abi(root: &Path) -> Result<()> {
                 serde_json::from_slice(&fs::read(root.join("tests/abi/windows-x64-layout.json"))?)?;
             fs::write(root.join("artifacts/abi/structure-layout.json"), &output)?;
             if actual != expected {
-                return Err("native Windows x64 structure layout changed".into());
+                return Err(
+                    "native structure layout differs from tests/abi/windows-x64-layout.json".into(),
+                );
             }
         }
         println!("PASS native ABI {probe}");
