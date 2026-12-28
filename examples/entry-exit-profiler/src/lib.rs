@@ -5,9 +5,7 @@
 //! Build and enable the accompanying managed startup hook before running the fixture.
 use clr_profiler::{
     AssemblyMetadata, Error, Result, Token,
-    il::{
-        DecodedInstruction, Instruction, Method, MethodEditor, Opcode, Operand, decode_instructions,
-    },
+    il::{DecodedInstruction, Instruction, Method, MethodEditor, Opcode, decode_instructions},
     prelude::*,
 };
 use std::sync::{
@@ -155,10 +153,7 @@ fn rewrite(original: &[u8], enter: Token, exit: Token) -> Result<Option<(Vec<u8>
     let mut editor = MethodEditor::parse(original)?;
     let labels: Vec<_> = editor.labels().collect();
     let first = *labels.first().ok_or(Error::InvalidInput("empty method"))?;
-    if editor.instruction(first).is_some_and(|instruction| {
-        instruction.opcode == Opcode::CALL
-            && matches!(instruction.operand, Operand::InlineMethod(token) if token == enter)
-    }) {
+    if editor.instruction(first) == Some(&Instruction::call(enter)) {
         return Ok(None);
     }
     let mut returns = 0;
@@ -183,7 +178,7 @@ fn rewrite(original: &[u8], enter: Token, exit: Token) -> Result<Option<(Vec<u8>
     // Existing branches to the first original instruction skip Enter on loop
     // iterations. Entry is outside original protected regions.
     editor.insert_before(first, [Instruction::call(enter)])?;
-    let body = editor.emit(editor.max_stack())?;
+    let body = editor.emit()?;
     Ok(Some((body, returns)))
 }
 
@@ -207,16 +202,10 @@ mod tests {
         assert_eq!(count, 1);
         let parsed = Method::parse(&body).unwrap();
         assert_eq!(parsed.instructions.len(), 5);
-        assert_eq!(parsed.instructions[0].opcode, Opcode::CALL);
-        assert!(matches!(
-            parsed.instructions[2].operand,
-            Operand::ShortInlineBrTarget(0)
-        ));
-        assert!(matches!(
-            parsed.instructions[3].operand,
-            Operand::InlineMethod(EXIT)
-        ));
-        assert_eq!(parsed.instructions[4].opcode, Opcode::RET);
+        assert_eq!(parsed.instructions[0], Instruction::call(ENTER));
+        assert_eq!(parsed.instructions[2], Instruction::br_s(0));
+        assert_eq!(parsed.instructions[3], Instruction::call(EXIT));
+        assert_eq!(parsed.instructions[4], Instruction::ret());
         assert!(rewrite(&body, ENTER, EXIT).unwrap().is_none());
     }
 
@@ -233,10 +222,7 @@ mod tests {
             .filter(|i| i.opcode == Opcode::CALL)
             .collect();
         assert_eq!(calls.len(), 3);
-        assert!(matches!(
-            parsed.instructions[2].operand,
-            Operand::ShortInlineBrTarget(7)
-        ));
+        assert_eq!(parsed.instructions[2], Instruction::brfalse_s(7));
         // tail.; call static int32(); ret -- adding a call would break tail semantics.
         let tail = [34, 0xfe, 0x14, 0x28, 1, 0, 0, 0x0a, 0x2a];
         assert!(matches!(

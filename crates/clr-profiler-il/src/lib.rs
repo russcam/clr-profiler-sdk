@@ -15,5 +15,5 @@ mod error;
 pub use editor::{Label, MethodEditor};
 mod signature;
 pub use cil::*;
-pub use error::Error;
+pub use error::{Error, ErrorKind};
 pub use signature::{MethodSignature, Signature, TypeSignature};

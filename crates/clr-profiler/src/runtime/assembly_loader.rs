@@ -320,13 +320,11 @@ fn prepend_loader(body: &[u8], token: Token) -> Result<Option<Vec<u8>>> {
         .labels()
         .next()
         .ok_or(Error::InvalidInput("empty bootstrap method"))?;
-    if editor.instruction(first).is_some_and(|i| {
-        i.opcode == Opcode::CALL && matches!(i.operand, Operand::InlineMethod(t) if t == token)
-    }) {
+    if editor.instruction(first) == Some(&Instruction::call(token)) {
         return Ok(None);
     }
     editor.insert_before(first, [Instruction::call(token)])?;
-    Ok(Some(editor.emit(editor.max_stack())?))
+    Ok(Some(editor.emit()?))
 }
 
 #[cfg(test)]
@@ -348,17 +346,17 @@ mod tests {
         let parsed = Method::parse(&bytes).unwrap();
         assert_eq!(parsed.header.code_size(), 26);
         assert_eq!(parsed.header.max_stack(), 3);
-        assert_eq!(MethodEditor::parse(&bytes).unwrap().emit(3).unwrap(), bytes);
+        assert_eq!(MethodEditor::parse(&bytes).unwrap().emit().unwrap(), bytes);
         let decoded = decode_instructions(&bytes).unwrap();
         assert_eq!(
             decoded.iter().map(|i| i.offset).collect::<Vec<_>>(),
             [0, 5, 6, 7, 12, 14, 15, 20, 22, 23, 25]
         );
-        assert!(matches!(
-            decoded[6].instruction.operand,
-            Operand::InlineMethod(token) if token == Token::from_raw(0x06000002)
-        ));
-        assert_eq!(decoded[8].instruction.opcode, Opcode::POP);
+        assert_eq!(
+            decoded[6].instruction,
+            Instruction::call(Token::from_raw(0x06000002))
+        );
+        assert_eq!(decoded[8].instruction, Instruction::pop());
     }
     #[test]
     fn insertion_preserves_original_eh_and_is_idempotent() {

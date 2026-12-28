@@ -37,9 +37,12 @@ use crate::{
         FatSectionClause, FatSectionHeader, Instruction, Section, check_flag, il_u32,
         nearest_multiple,
     },
-    error::Error,
+    error::{Error, ErrorKind},
 };
-use std::fmt::{Display, Formatter};
+use std::{
+    fmt::{Display, Formatter},
+    ops::Range,
+};
 
 use bitflags::bitflags;
 
@@ -67,7 +70,7 @@ bitflags! {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// A fat method header with explicit code size, stack bound, locals and section flags.
 pub struct FatMethodHeader {
     more_sects: bool,
@@ -82,7 +85,7 @@ impl FatMethodHeader {
     pub const SIZE: u8 = 12;
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// A one-byte header for a method with at most 63 code bytes and no locals or extra sections.
 pub struct TinyMethodHeader {
     code_size: u8,
@@ -93,7 +96,7 @@ impl TinyMethodHeader {
     pub const MAX_STACK: u8 = 8;
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// A decoded tiny or fat method header. Constructors do not verify the corresponding IL.
 pub enum MethodHeader {
     /// Fat header carrying explicit stack and local-signature information.
@@ -127,13 +130,13 @@ impl MethodHeader {
 
     /// Decode a header from the start of a method body, rejecting unsupported or truncated headers.
     pub fn parse(method_il: &[u8]) -> Result<Self, Error> {
-        let header_flags = *method_il.first().ok_or(Error::InvalidMethodHeader)?;
+        let header_flags = *method_il.first().ok_or(ErrorKind::InvalidMethodHeader)?;
         if Self::is_tiny(header_flags) {
             let code_size = method_il[0] >> (CorILMethodFlags::CorILMethod_FormatShift.bits() - 1);
             Ok(MethodHeader::Tiny(TinyMethodHeader { code_size }))
         } else if Self::is_fat(header_flags) {
             if method_il.len() < 12 || method_il[1] >> 4 != 3 {
-                return Err(Error::InvalidMethodHeader);
+                return Err(ErrorKind::InvalidMethodHeader.into());
             }
             let more_sects = Self::more_sects(header_flags);
             let init_locals = Self::init_locals(header_flags);
@@ -148,7 +151,7 @@ impl MethodHeader {
                 local_var_sig_tok,
             }))
         } else {
-            Err(Error::InvalidMethodHeader)
+            Err(ErrorKind::InvalidMethodHeader.into())
         }
     }
 
@@ -178,15 +181,29 @@ impl MethodHeader {
         }
     }
 
-    /// Instructions start and end
-    pub fn instructions(&self) -> (usize, usize) {
-        match self {
-            MethodHeader::Fat(header) => (
-                FatMethodHeader::SIZE as usize,
-                (FatMethodHeader::SIZE as usize + header.code_size as usize).saturating_sub(1),
-            ),
-            MethodHeader::Tiny(header) => (1, header.code_size as usize),
-        }
+    /// The byte range of the instruction stream within a method body that starts with
+    /// this header.
+    ///
+    /// The range starts after the header and is [`Self::code_size`] bytes long, so it
+    /// indexes the body directly. It is not checked against the length of any body.
+    ///
+    /// # Examples
+    /// ```
+    /// use clr_profiler_il::MethodHeader;
+    ///
+    /// // A tiny header for two bytes of code: ldc.i4.0; ret
+    /// let body = [0x0a, 0x16, 0x2a];
+    /// let header = MethodHeader::parse(&body)?;
+    /// assert_eq!(header.instructions(), 1..3);
+    /// assert_eq!(body[header.instructions()], [0x16, 0x2a]);
+    /// # Ok::<(), clr_profiler_il::Error>(())
+    /// ```
+    pub fn instructions(&self) -> Range<usize> {
+        let start = match self {
+            MethodHeader::Fat(_) => FatMethodHeader::SIZE as usize,
+            MethodHeader::Tiny(_) => 1,
+        };
+        start..start.saturating_add(self.code_size() as usize)
     }
 
     /// Return the module-scoped local-variable StandAloneSig token, or [`Token::NIL`] for a tiny header.
@@ -246,7 +263,7 @@ impl MethodHeader {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// Decoded method header, instructions and extra sections.
 ///
 /// `Method` is a structural view for inspection and encoding. Use [`crate::MethodEditor`]
@@ -262,12 +279,15 @@ pub struct Method {
 }
 
 impl Method {
-    /// Creates a tiny method with the given instructions. If the code size
-    /// of the instructions is greater than 63 bytes, an error result is returned.
+    /// Creates a tiny method with the given instructions.
+    ///
+    /// # Errors
+    /// Returns [`ErrorKind::CodeSize`] if the instructions encode to more than 63 bytes,
+    /// the most a tiny header can describe.
     pub fn tiny(instructions: Vec<Instruction>) -> Result<Self, Error> {
         let code_size: usize = instructions.iter().map(|i| i.len()).sum();
         if code_size > 63 {
-            Err(Error::InvalidCil)
+            Err(ErrorKind::CodeSize.into())
         } else {
             Ok(Method {
                 header: MethodHeader::tiny(code_size as u8),
@@ -297,22 +317,23 @@ impl Method {
     /// ```
     pub fn parse(body: &[u8]) -> Result<Self, Error> {
         let header = MethodHeader::parse(body)?;
-        let (instructions_start, instructions_end) = header.instructions();
-        if header.code_size() == 0 {
-            return Err(Error::InvalidCil);
+        let code = header.instructions();
+        if code.is_empty() {
+            return Err(ErrorKind::InvalidCil.at(code.start));
         }
+        // A body shorter than its header declares ends where the missing code would start.
         let instruction_bytes = body
-            .get(instructions_start..=instructions_end)
-            .ok_or(Error::InvalidCil)?;
-        let instructions = Self::parse_instructions(instruction_bytes)?;
+            .get(code.clone())
+            .ok_or(ErrorKind::InvalidCil.at(body.len()))?;
+        let instructions = Self::parse_instructions(instruction_bytes, code.start)?;
         let sections = match &header {
             MethodHeader::Fat(header) if header.more_sects => {
                 // Sections are DWORD aligned
-                let sections_start = nearest_multiple(4, instructions_end + 1);
+                let sections_start = nearest_multiple(4, code.end);
                 let sections_bytes = body
                     .get(sections_start..)
-                    .ok_or(Error::InvalidSectionHeader)?;
-                Self::parse_sections(sections_bytes)?
+                    .ok_or(ErrorKind::InvalidSectionHeader.at(body.len()))?;
+                Self::parse_sections(sections_bytes, sections_start)?
             }
             _ => vec![], // only fat headers with the more sections flag set have additional sections
         };
@@ -369,26 +390,30 @@ impl Method {
         bytes
     }
 
-    fn parse_instructions(il: &[u8]) -> Result<Vec<Instruction>, Error> {
+    /// Decode the instruction stream `il`, which starts `base` bytes into the method body.
+    /// A failure is reported at the first byte of the instruction that could not be decoded.
+    fn parse_instructions(il: &[u8], base: usize) -> Result<Vec<Instruction>, Error> {
         let mut index = 0;
         let mut instructions = Vec::new();
         while index < il.len() {
-            let il = &il[index..];
-            let instruction = Instruction::parse(il)?;
+            let instruction =
+                Instruction::parse(&il[index..]).map_err(|error| error.at(base + index))?;
             index += instruction.len();
             instructions.push(instruction);
         }
         Ok(instructions)
     }
 
-    fn parse_sections(il: &[u8]) -> Result<Vec<Section>, Error> {
+    /// Decode the extra sections `il`, which start `base` bytes into the method body.
+    /// A failure is reported at the first byte of the section that could not be decoded.
+    fn parse_sections(il: &[u8], base: usize) -> Result<Vec<Section>, Error> {
         if il.is_empty() {
-            return Err(Error::InvalidSectionHeader);
+            return Err(ErrorKind::InvalidSectionHeader.at(base));
         }
         let mut index = 0;
         let mut sections = Vec::new();
         while index < il.len() {
-            let section = Section::parse(&il[index..])?;
+            let section = Section::parse(&il[index..]).map_err(|error| error.at(base + index))?;
             let more = match &section {
                 Section::FatSection(h, _) => h.more_sects,
                 Section::SmallSection(h, _) => h.more_sects,
@@ -400,7 +425,7 @@ impl Method {
             }
             index = nearest_multiple(4, index);
             if index >= il.len() {
-                return Err(Error::InvalidSectionHeader);
+                return Err(ErrorKind::InvalidSectionHeader.at(base + il.len()));
             }
         }
         Ok(sections)

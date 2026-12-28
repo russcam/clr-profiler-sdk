@@ -9,18 +9,19 @@ use std::collections::HashMap;
 /// Stable position in one editor. Labels remain attached to their original instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Label(usize);
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 enum Target {
     None,
     Branch(Label),
     Switch(Vec<Label>),
 }
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct Node {
     label: Label,
     instruction: Instruction,
     target: Target,
 }
+#[derive(Debug, Clone)]
 struct Region {
     flags: CorExceptionFlag,
     try_start: Label,
@@ -43,10 +44,11 @@ struct Region {
 /// let mut editor = MethodEditor::parse(&[0x06, 0x2a])?;
 /// let entry = editor.labels().next().unwrap();
 /// editor.insert_before(entry, [Instruction::nop()])?;
-/// let body = editor.emit(editor.max_stack())?;
+/// let body = editor.emit()?;
 /// assert_eq!(Method::parse(&body)?.instructions.len(), 2);
 /// # Ok::<(), clr_profiler_il::Error>(())
 /// ```
+#[derive(Debug, Clone)]
 pub struct MethodEditor {
     nodes: Vec<Node>,
     regions: Vec<Region>,
@@ -54,7 +56,7 @@ pub struct MethodEditor {
     next: usize,
     locals: Token,
     init_locals: bool,
-    original_max_stack: u16,
+    max_stack: u16,
 }
 impl MethodEditor {
     /// Parse a complete method body and resolve branches, switches and EH boundaries to labels.
@@ -65,29 +67,37 @@ impl MethodEditor {
         let mut method = Method::parse(bytes)?;
         method.expand_small_sections_to_fat();
         let end = Label(method.instructions.len());
+        // Positions in errors count from the start of `bytes`, so add the header length.
+        let code_start = method.header.instructions().start;
         let mut labels = HashMap::new();
         let mut offset = 0usize;
         for (i, instruction) in method.instructions.iter().enumerate() {
-            validate_instruction(instruction)?;
+            validate_instruction(instruction).map_err(|error| error.at(code_start + offset))?;
             labels.insert(offset, Label(i));
             offset = offset
                 .checked_add(instruction.len())
-                .ok_or(Error::CodeSize)?;
+                .ok_or(ErrorKind::CodeSize)?;
         }
         labels.insert(offset, end);
-        let label = |offset: usize| labels.get(&offset).copied().ok_or(Error::InvalidCil);
+        // An exception region must start and end on an instruction boundary.
+        let boundary = |offset: usize| {
+            labels
+                .get(&offset)
+                .copied()
+                .ok_or(Error::from(ErrorKind::InvalidSectionHeader))
+        };
         let mut nodes = Vec::with_capacity(method.instructions.len());
         offset = 0;
         for (i, instruction) in method.instructions.into_iter().enumerate() {
+            // A branch whose target is not an instruction is reported at the branch.
+            let invalid_target = ErrorKind::InvalidCil.at(code_start + offset);
             offset += instruction.len();
             let relative = |delta: i32| -> Result<Label, Error> {
                 let target =
-                    usize::try_from(offset as i64 + delta as i64).map_err(|_| Error::InvalidCil)?;
-                let result = label(target)?;
-                if result == end {
-                    Err(Error::InvalidCil)
-                } else {
-                    Ok(result)
+                    usize::try_from(offset as i64 + delta as i64).map_err(|_| invalid_target)?;
+                match labels.get(&target) {
+                    Some(&result) if result != end => Ok(result),
+                    _ => Err(invalid_target),
                 }
             };
             let target = match &instruction.operand {
@@ -110,31 +120,31 @@ impl MethodEditor {
         let mut regions = Vec::new();
         for section in method.sections {
             let Section::FatSection(_, clauses) = section else {
-                return Err(Error::InvalidSectionHeader);
+                return Err(ErrorKind::InvalidSectionHeader.into());
             };
             for clause in clauses {
                 let try_end = clause
                     .try_offset
                     .checked_add(clause.try_length)
-                    .ok_or(Error::InvalidSectionHeader)?;
+                    .ok_or(ErrorKind::InvalidSectionHeader)?;
                 let handler_end = clause
                     .handler_offset
                     .checked_add(clause.handler_length)
-                    .ok_or(Error::InvalidSectionHeader)?;
+                    .ok_or(ErrorKind::InvalidSectionHeader)?;
                 if clause.try_length == 0 || clause.handler_length == 0 {
-                    return Err(Error::InvalidSectionHeader);
+                    return Err(ErrorKind::InvalidSectionHeader.into());
                 }
                 regions.push(Region {
                     flags: clause.flag,
-                    try_start: label(clause.try_offset as usize)?,
-                    try_end: label(try_end as usize)?,
-                    handler_start: label(clause.handler_offset as usize)?,
-                    handler_end: label(handler_end as usize)?,
+                    try_start: boundary(clause.try_offset as usize)?,
+                    try_end: boundary(try_end as usize)?,
+                    handler_start: boundary(clause.handler_offset as usize)?,
+                    handler_end: boundary(handler_end as usize)?,
                     filter: if clause
                         .flag
                         .contains(CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FILTER)
                     {
-                        Some(label(clause.class_token_or_filter_offset as usize)?)
+                        Some(boundary(clause.class_token_or_filter_offset as usize)?)
                     } else {
                         None
                     },
@@ -150,7 +160,7 @@ impl MethodEditor {
             locals: method.header.local_var_sig_tok(),
             init_locals: matches!(method.header, MethodHeader::Fat(_))
                 && method.header.to_bytes()[0] & 0x10 != 0,
-            original_max_stack: method.header.max_stack(),
+            max_stack: method.header.max_stack(),
         };
         result.validate_prefixes()?;
         Ok(result)
@@ -168,9 +178,35 @@ impl MethodEditor {
             .find(|n| n.label == label)
             .map(|n| &n.instruction)
     }
-    /// Return the original header's stack bound, which is not recalculated after edits.
+    /// Return the stack bound that [`Self::emit`] writes to the header.
+    ///
+    /// It starts as the parsed header's bound and is not recalculated after edits; raise
+    /// it with [`Self::set_max_stack`] when inserted code needs more.
     pub fn max_stack(&self) -> u16 {
-        self.original_max_stack
+        self.max_stack
+    }
+    /// Set the stack bound that [`Self::emit`] writes to the header.
+    ///
+    /// The bound must cover every execution path of the edited body; the editor does not
+    /// compute or check it. A bound above eight makes the emitted header fat.
+    ///
+    /// # Examples
+    /// ```
+    /// use clr_profiler_il::{Instruction, MethodEditor, MethodHeader};
+    ///
+    /// // A tiny method body: ldc.i4.1; ret
+    /// let mut editor = MethodEditor::parse(&[10, 0x17, 0x2a])?;
+    /// let first = editor.labels().next().unwrap();
+    /// // Nine values are on the stack at once, one more than a tiny header allows.
+    /// editor.insert_before(first, vec![Instruction::ldc_i4_0(); 9])?;
+    /// editor.insert_before(first, vec![Instruction::pop(); 9])?;
+    /// editor.set_max_stack(editor.max_stack().max(9));
+    /// let body = editor.emit()?;
+    /// assert_eq!(MethodHeader::parse(&body)?.max_stack(), 9);
+    /// # Ok::<(), clr_profiler_il::Error>(())
+    /// ```
+    pub fn set_max_stack(&mut self, max_stack: u16) {
+        self.max_stack = max_stack;
     }
     /// Return the module-scoped StandAloneSig token, or [`Token::NIL`] if no local signature is set.
     pub fn local_signature(&self) -> Token {
@@ -185,11 +221,11 @@ impl MethodEditor {
         self.nodes
             .iter()
             .position(|n| n.label == at)
-            .ok_or(Error::InvalidCil)
+            .ok_or(Error::from(ErrorKind::InvalidCil))
     }
     fn editable(&self, index: usize) -> Result<(), Error> {
         if index > 0 && self.nodes[index - 1].instruction.opcode.opcode_kind == OpcodeKind::Prefix {
-            Err(Error::InvalidCil)
+            Err(ErrorKind::InvalidCil.into())
         } else {
             Ok(())
         }
@@ -234,7 +270,7 @@ impl MethodEditor {
                     | Operand::InlineSwitch(..)
             ) || instruction.opcode.opcode_kind == OpcodeKind::Prefix
             {
-                return Err(Error::InvalidCil);
+                return Err(ErrorKind::InvalidCil.into());
             }
             let label = Label(self.next + inserted.len());
             inserted.push(Node {
@@ -263,7 +299,7 @@ impl MethodEditor {
         let operand = match opcode.operand_params {
             OperandParams::ShortInlineBrTarget => Operand::ShortInlineBrTarget(0),
             OperandParams::InlineBrTarget => Operand::InlineBrTarget(0),
-            _ => return Err(Error::InvalidCil),
+            _ => return Err(ErrorKind::InvalidCil.into()),
         };
         let instruction = Instruction { opcode, operand };
         validate_instruction(&instruction)?;
@@ -293,7 +329,7 @@ impl MethodEditor {
                     | Operand::InlineSwitch(..)
             )
         {
-            return Err(Error::InvalidCil);
+            return Err(ErrorKind::InvalidCil.into());
         }
         self.nodes[index].instruction = instruction;
         self.nodes[index].target = Target::None;
@@ -310,7 +346,7 @@ impl MethodEditor {
             || self.nodes[index].instruction.opcode.opcode_kind == OpcodeKind::Prefix
             || self.referenced(at)
         {
-            return Err(Error::InvalidCil);
+            return Err(ErrorKind::InvalidCil.into());
         }
         self.nodes.remove(index);
         Ok(())
@@ -331,7 +367,7 @@ impl MethodEditor {
                 && self.nodes[i - 1].instruction.opcode.opcode_kind == OpcodeKind::Prefix
                 && self.referenced(node.label)
             {
-                return Err(Error::InvalidCil);
+                return Err(ErrorKind::InvalidCil.into());
             }
         }
         if self
@@ -339,12 +375,22 @@ impl MethodEditor {
             .last()
             .is_some_and(|n| n.instruction.opcode.opcode_kind == OpcodeKind::Prefix)
         {
-            return Err(Error::InvalidCil);
+            return Err(ErrorKind::InvalidCil.into());
         }
         Ok(())
     }
-    /// Relocate and emit. max_stack must cover all execution paths; this is not a verifier.
-    pub fn emit(&self, max_stack: u16) -> Result<Vec<u8>, Error> {
+    /// Relocate branches, switches and exception regions and encode the method body.
+    ///
+    /// The header carries [`Self::max_stack`], which must cover all execution paths; this
+    /// is not a verifier. Short branches are widened where their targets moved out of
+    /// range, and the header is tiny only when the body allows it.
+    ///
+    /// # Errors
+    /// Returns [`ErrorKind::CodeSize`] when a size or displacement cannot be encoded, and
+    /// [`ErrorKind::InvalidSectionHeader`] when an exception region no longer ends after it
+    /// starts.
+    pub fn emit(&self) -> Result<Vec<u8>, Error> {
+        let max_stack = self.max_stack;
         let mut nodes = self.nodes.clone();
         let (offsets, size) = loop {
             let mut offsets = HashMap::with_capacity(nodes.len() + 1);
@@ -353,11 +399,11 @@ impl MethodEditor {
                 offsets.insert(node.label, size);
                 size = size
                     .checked_add(node.instruction.len())
-                    .ok_or(Error::CodeSize)?;
+                    .ok_or(ErrorKind::CodeSize)?;
             }
             offsets.insert(self.end, size);
             if size > u32::MAX as usize {
-                return Err(Error::CodeSize);
+                return Err(ErrorKind::CodeSize.into());
             }
             let mut expanded = false;
             for node in &mut nodes {
@@ -401,7 +447,8 @@ impl MethodEditor {
         for node in &mut nodes {
             let base = offsets[&node.label] + node.instruction.len();
             let delta = |label: &Label| {
-                i32::try_from(offsets[label] as i64 - base as i64).map_err(|_| Error::CodeSize)
+                i32::try_from(offsets[label] as i64 - base as i64)
+                    .map_err(|_| Error::from(ErrorKind::CodeSize))
             };
             match &node.target {
                 Target::Branch(target) => {
@@ -409,7 +456,7 @@ impl MethodEditor {
                     node.instruction.operand =
                         if matches!(node.instruction.operand, Operand::ShortInlineBrTarget(_)) {
                             Operand::ShortInlineBrTarget(
-                                i8::try_from(d).map_err(|_| Error::CodeSize)?,
+                                i8::try_from(d).map_err(|_| ErrorKind::CodeSize)?,
                             )
                         } else {
                             Operand::InlineBrTarget(d)
@@ -417,7 +464,7 @@ impl MethodEditor {
                 }
                 Target::Switch(targets) => {
                     node.instruction.operand = Operand::InlineSwitch(
-                        u32::try_from(targets.len()).map_err(|_| Error::CodeSize)?,
+                        u32::try_from(targets.len()).map_err(|_| ErrorKind::CodeSize)?,
                         targets.iter().map(delta).collect::<Result<_, _>>()?,
                     )
                 }
@@ -430,10 +477,15 @@ impl MethodEditor {
                 result.push(0);
             }
             let data_size = 4usize
-                .checked_add(self.regions.len().checked_mul(24).ok_or(Error::CodeSize)?)
-                .ok_or(Error::CodeSize)?;
+                .checked_add(
+                    self.regions
+                        .len()
+                        .checked_mul(24)
+                        .ok_or(ErrorKind::CodeSize)?,
+                )
+                .ok_or(ErrorKind::CodeSize)?;
             if data_size > 0xffffff {
-                return Err(Error::CodeSize);
+                return Err(ErrorKind::CodeSize.into());
             }
             result.extend(
                 FatSectionHeader {
@@ -451,16 +503,16 @@ impl MethodEditor {
                         try_length: u32::try_from(
                             offsets[&r.try_end]
                                 .checked_sub(offsets[&r.try_start])
-                                .ok_or(Error::InvalidSectionHeader)?,
+                                .ok_or(ErrorKind::InvalidSectionHeader)?,
                         )
-                        .map_err(|_| Error::CodeSize)?,
+                        .map_err(|_| ErrorKind::CodeSize)?,
                         handler_offset: offsets[&r.handler_start] as u32,
                         handler_length: u32::try_from(
                             offsets[&r.handler_end]
                                 .checked_sub(offsets[&r.handler_start])
-                                .ok_or(Error::InvalidSectionHeader)?,
+                                .ok_or(ErrorKind::InvalidSectionHeader)?,
                         )
-                        .map_err(|_| Error::CodeSize)?,
+                        .map_err(|_| ErrorKind::CodeSize)?,
                         class_token_or_filter_offset: r
                             .filter
                             .map(|label| offsets[&label] as u32)
@@ -475,12 +527,12 @@ impl MethodEditor {
 }
 fn validate_instruction(instruction: &Instruction) -> Result<(), Error> {
     if instruction.opcode.opcode_kind == OpcodeKind::Internal {
-        return Err(Error::InvalidCilOpcode);
+        return Err(ErrorKind::InvalidCilOpcode.into());
     }
     let bytes = instruction.to_bytes();
     let decoded = Instruction::parse(&bytes)?;
     if decoded.len() != bytes.len() || decoded.opcode != instruction.opcode {
-        return Err(Error::InvalidCil);
+        return Err(ErrorKind::InvalidCil.into());
     }
     Ok(())
 }

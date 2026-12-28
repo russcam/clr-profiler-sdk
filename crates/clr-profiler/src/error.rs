@@ -152,10 +152,11 @@ mod tests {
     #[cfg(feature = "il")]
     fn decoding_error_keeps_its_source_and_returns_failure_to_clr() {
         use std::error::Error as _;
-        let error = Error::InvalidIl(crate::il::Error::InvalidCilOpcode);
+        let invalid = crate::il::Error::from(crate::il::ErrorKind::InvalidCilOpcode);
+        let error = Error::InvalidIl(invalid);
         assert_eq!(
             error.source().unwrap().downcast_ref::<crate::il::Error>(),
-            Some(&crate::il::Error::InvalidCilOpcode)
+            Some(&invalid)
         );
         assert!(error.hresult() < 0);
     }
@@ -167,11 +168,12 @@ mod tests {
         }
         assert_eq!(
             parse(&[]).unwrap_err(),
-            Error::InvalidIl(crate::il::Error::InvalidMethodHeader)
+            Error::InvalidIl(crate::il::ErrorKind::InvalidMethodHeader.into())
         );
+        // The message keeps the position the IL error carries.
         assert_eq!(
-            Error::from(crate::il::Error::CodeSize).to_string(),
-            format!("invalid IL: {}", crate::il::Error::CodeSize)
+            parse(&[6, 0x20]).unwrap_err().to_string(),
+            "invalid IL: invalid instruction, operand or edit at byte offset 1"
         );
     }
 }

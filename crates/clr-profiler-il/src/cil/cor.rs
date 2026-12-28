@@ -17,10 +17,10 @@
 
 use crate::{
     Token,
-    ffi::{BYTE, CorTokenType, ULONG, mdToken, rid_from_token, token_from_rid, type_from_token},
+    ffi::{CorTokenType, rid_from_token, token_from_rid, type_from_token},
 };
 
-const ENCODE_TOKEN: [mdToken; 4] = [
+const ENCODE_TOKEN: [u32; 4] = [
     CorTokenType::mdtTypeDef.bits(),
     CorTokenType::mdtTypeRef.bits(),
     CorTokenType::mdtTypeSpec.bits(),
@@ -58,23 +58,23 @@ pub fn compress_token(token: Token) -> Option<Vec<u8>> {
 
 /// Given an uncompressed unsigned integer (int), Store it in a compressed format.
 /// Based on CorSigCompressData: <https://github.com/dotnet/runtime/blob/01b7e73cd378145264a7cb7a09365b41ed42b240/src/coreclr/inc/cor.h#L2111>
-pub fn compress_data(int: ULONG) -> Option<Vec<u8>> {
+pub fn compress_data(int: u32) -> Option<Vec<u8>> {
     if int <= 0x7F {
-        let buffer = vec![int as BYTE];
+        let buffer = vec![int as u8];
         return Some(buffer);
     }
 
     if int <= 0x3FFF {
-        let buffer = vec![((int >> 8) | 0x80) as BYTE, (int & 0xff) as BYTE];
+        let buffer = vec![((int >> 8) | 0x80) as u8, (int & 0xff) as u8];
         return Some(buffer);
     }
 
     if int <= 0x1FFFFFFF {
         let buffer = vec![
-            ((int >> 24) | 0xC0) as BYTE,
-            ((int >> 16) & 0xff) as BYTE,
-            ((int >> 8) & 0xff) as BYTE,
-            (int & 0xff) as BYTE,
+            ((int >> 24) | 0xC0) as u8,
+            ((int >> 16) & 0xff) as u8,
+            ((int >> 8) & 0xff) as u8,
+            (int & 0xff) as u8,
         ];
         return Some(buffer);
     }
@@ -83,19 +83,19 @@ pub fn compress_data(int: ULONG) -> Option<Vec<u8>> {
 }
 
 /// <https://github.com/dotnet/runtime/blob/01b7e73cd378145264a7cb7a09365b41ed42b240/src/coreclr/inc/cor.h#L1817>
-pub fn uncompress_data(data: &[u8]) -> Option<(ULONG, usize)> {
+pub fn uncompress_data(data: &[u8]) -> Option<(u32, usize)> {
     if data.is_empty() {
         None
     } else if data[0] & 0x80 == 0x00 {
         // 0??? ????
-        Some((data[0] as ULONG, 1_usize))
+        Some((data[0] as u32, 1_usize))
     } else if data[0] & 0xC0 == 0x80 {
         // 10?? ????
         if data.len() < 2 {
             None
         } else {
-            let mut out = ((data[0] as ULONG) & 0x3f) << 8;
-            out |= data[1] as ULONG;
+            let mut out = ((data[0] as u32) & 0x3f) << 8;
+            out |= data[1] as u32;
             Some((out, 2_usize))
         }
     } else if data[0] & 0xE0 == 0xC0 {
@@ -103,10 +103,10 @@ pub fn uncompress_data(data: &[u8]) -> Option<(ULONG, usize)> {
         if data.len() < 4 {
             None
         } else {
-            let mut out = ((data[0] as ULONG) & 0x1f) << 24;
-            out |= (data[1] as ULONG) << 16;
-            out |= (data[2] as ULONG) << 8;
-            out |= data[3] as ULONG;
+            let mut out = ((data[0] as u32) & 0x1f) << 24;
+            out |= (data[1] as u32) << 16;
+            out |= (data[2] as u32) << 8;
+            out |= data[3] as u32;
             Some((out, 4_usize))
         }
     } else {

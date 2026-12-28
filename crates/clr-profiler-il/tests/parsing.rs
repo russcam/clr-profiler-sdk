@@ -56,8 +56,18 @@ fn exception_clause_flags_keep_strict_validation_and_byte_round_trips() {
     }
 }
 
+/// Check that a failure names a position inside the input or at its end.
+fn check_position<T>(result: Result<T, Error>, input: &[u8]) {
+    if let Err(error) = result {
+        assert!(
+            error.offset().is_none_or(|offset| offset <= input.len()),
+            "{error} is outside {input:?}"
+        );
+    }
+}
+
 #[test]
-fn bounded_random_inputs_never_panic() {
+fn bounded_random_inputs_never_panic_and_report_positions_inside_the_input() {
     let mut seed = 0x335_u64;
     for length in 0..256 {
         for _ in 0..64 {
@@ -69,10 +79,12 @@ fn bounded_random_inputs_never_panic() {
                     seed as u8
                 })
                 .collect();
-            let _ = Method::parse(&bytes);
-            let _ = decode_instructions(&bytes);
-            let _ = Instruction::parse(&bytes);
-            let _ = Section::parse(&bytes);
+            check_position(Method::parse(&bytes), &bytes);
+            check_position(decode_instructions(&bytes), &bytes);
+            check_position(MethodEditor::parse(&bytes), &bytes);
+            check_position(Instruction::parse(&bytes), &bytes);
+            check_position(Section::parse(&bytes), &bytes);
+            check_position(Signature::parse(&bytes), &bytes);
         }
     }
 }
@@ -97,7 +109,7 @@ fn tiny_limit_is_sixty_three_bytes_and_edits_promote() {
     let mut editor = MethodEditor::parse(&tiny.to_bytes()).unwrap();
     let first = editor.labels().next().unwrap();
     editor.insert_before(first, [Instruction::nop()]).unwrap();
-    let promoted = Method::parse(&editor.emit(editor.max_stack()).unwrap()).unwrap();
+    let promoted = Method::parse(&editor.emit().unwrap()).unwrap();
     assert!(matches!(promoted.header, MethodHeader::Fat(_)));
     assert_eq!(promoted.instructions.len(), 64);
 }

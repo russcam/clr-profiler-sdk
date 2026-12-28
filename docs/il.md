@@ -15,7 +15,7 @@ use clr_profiler_il::{Instruction, MethodEditor};
 let mut method = MethodEditor::parse(&[10, 0x17, 0x2a])?;
 let first = method.labels().next().unwrap();
 method.insert_before(first, [Instruction::nop()])?;
-let body = method.emit(method.max_stack())?;
+let body = method.emit()?;
 # Ok::<(), clr_profiler_il::Error>(())
 ```
 
@@ -23,18 +23,32 @@ Inserting before a label leaves the label attached to the original instruction, 
 An entry probe inserted before the first instruction is therefore outside any original `try` region.
 
 Emission validates structure, not semantics.
-The caller must supply a sufficient max stack and correct call signatures, tokens, locals and exception-handling semantics.
-There is no automatic stack inference for arbitrary calls.
+The editor keeps the max stack of the header it parsed, and `emit` writes it back.
+There is no automatic stack inference for arbitrary calls, so raise the bound with `set_max_stack` when inserted code needs more.
+The caller is also responsible for correct call signatures, tokens, locals and exception-handling semantics.
 Invalid and reserved opcodes are rejected by the editor.
 
 The opcode table is a set of associated constants on `Opcode`, such as `Opcode::CALL` and `Opcode::RET`, so an instruction's opcode is compared or matched by name.
 The constants and the byte decoding tables are generated from the .NET runtime's `opcode.def`; see the [development guide](development.md#opcodes).
+
+Instructions and operands implement `PartialEq`, `Eq` and `Hash`, so a whole instruction is compared with one built by a constructor, as in `instruction == Instruction::call(token)`.
+Floating-point operands compare by bit pattern, so a NaN operand equals itself and `0.0` differs from `-0.0`, as the encoded instructions do.
+Methods, headers, sections and signatures compare structurally in the same way.
+
+### Errors
+
+The parsers and the editor return `Error`, which has a `kind()` and an `offset()`.
+The offset counts bytes from the start of the input: it is the first byte of the instruction or section that could not be decoded, or of the instruction the editor rejected, such as a branch whose target is not an instruction.
+Failures without a position, such as a malformed header or an edit that names an unknown label, report no offset.
+`ErrorKind` is `#[non_exhaustive]`, so match it with a wildcard arm.
+The message says both the kind and the offset, as in `unknown or unsupported opcode at byte offset 12`.
 
 ## Signatures
 
 `Signature::parse` supports method, field, local variable and method specification blobs, including generic parameters and instantiations, arrays, custom modifiers, function pointers and vararg sentinels.
 Parsing bounds counts by the input length and nesting depth by 64.
 It does not resolve tokens, check generic constraints or verify legality.
+A malformed blob is reported as `ErrorKind::InvalidSignature` with the offset at which decoding stopped.
 
 ## Metadata
 
