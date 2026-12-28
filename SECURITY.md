@@ -10,7 +10,7 @@ Security fixes are made on the `main` branch and released in the latest publishe
 Please do not report security vulnerabilities through public GitHub issues, discussions or pull requests.
 
 Report them privately through [GitHub private vulnerability reporting](https://github.com/russcam/clr-profiler-sdk/security/advisories/new).
-If you cannot use GitHub, email [russ.cam@forloop.co.uk](mailto:russ.cam@forloop.co.uk) instead.
+If that form is unavailable, open an issue that asks for a private contact route and leaves out every detail of the vulnerability.
 
 Please include as much of the following as you can:
 
