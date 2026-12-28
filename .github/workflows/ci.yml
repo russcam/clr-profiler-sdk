@@ -177,6 +177,34 @@ jobs:
             fuzz/artifacts
           if-no-files-found: ignore
 
+  miri:
+    name: Miri
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.MSRV }}
+      # The safety task builds with the pinned toolchain and runs Miri with `cargo +nightly`.
+      - name: Install nightly with Miri
+        run: rustup toolchain install nightly --profile minimal --component miri,rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: Dependency audit and Miri
+        run: cargo xtask safety --skip-fuzz
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: miri-reports
+          path: |
+            artifacts/safety/*.log
+            artifacts/safety/*.json
+          if-no-files-found: ignore
+
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest
