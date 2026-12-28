@@ -12,7 +12,7 @@ fn tiny_and_fat_headers_have_the_same_instruction_offsets_and_owned_operands() {
     ];
     let mut tiny = vec![((code.len() as u8) << 2) | 2];
     tiny.extend(code);
-    let mut fat = MethodHeader::fat(false, false, 2, code.len() as u32, Token::NIL).into_bytes();
+    let mut fat = MethodHeader::fat(false, false, 2, code.len() as u32, Token::NIL).to_bytes();
     fat.extend(code);
     for mut bytes in [tiny, fat] {
         let decoded = decode_instructions(&bytes).unwrap();
@@ -33,7 +33,7 @@ fn tiny_and_fat_headers_have_the_same_instruction_offsets_and_owned_operands() {
         assert_eq!(
             decoded
                 .iter()
-                .flat_map(|i| i.instruction.into_bytes())
+                .flat_map(|i| i.instruction.to_bytes())
                 .collect::<Vec<_>>(),
             code
         );
@@ -84,7 +84,7 @@ fn malformed_method_headers_operands_and_sections_keep_parser_errors() {
         decode_instructions(&[6, 0x20]),
         Err(Error::InvalidCil)
     ));
-    let mut truncated_section = MethodHeader::fat(true, false, 1, 1, Token::NIL).into_bytes();
+    let mut truncated_section = MethodHeader::fat(true, false, 1, 1, Token::NIL).to_bytes();
     truncated_section.extend([0x2a, 0, 0, 0]);
     assert!(decode_instructions(&truncated_section).is_err());
 }

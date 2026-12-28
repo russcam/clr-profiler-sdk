@@ -39,7 +39,7 @@ pub struct DecodedInstruction {
 /// # Ok::<(), clr_profiler_il::Error>(())
 /// ```
 pub fn decode_instructions(body: &[u8]) -> Result<Vec<DecodedInstruction>, Error> {
-    let method = Method::new(body)?;
+    let method = Method::parse(body)?;
     let mut offset = 0u32;
     method
         .instructions

@@ -11,7 +11,7 @@ fn short_forward_and_backward_branches_expand_to_long() {
     editor
         .insert_before(labels[1], vec![Instruction::nop(); 200])
         .unwrap();
-    let decoded = Method::new(&editor.emit(8).unwrap()).unwrap();
+    let decoded = Method::parse(&editor.emit(8).unwrap()).unwrap();
     assert_eq!(decoded.instructions[0].opcode, BR);
     assert!(matches!(
         decoded.instructions[0].operand,
@@ -22,7 +22,7 @@ fn short_forward_and_backward_branches_expand_to_long() {
     editor
         .insert_before(labels[1], vec![Instruction::nop(); 200])
         .unwrap();
-    let decoded = Method::new(&editor.emit(8).unwrap()).unwrap();
+    let decoded = Method::parse(&editor.emit(8).unwrap()).unwrap();
     assert!(matches!(
         decoded.instructions[201].operand,
         Operand::InlineBrTarget(-206)
@@ -41,13 +41,13 @@ fn switch_targets_use_end_of_complete_table_as_base() {
         Instruction::ret(),
     ])
     .unwrap()
-    .into_bytes();
+    .to_bytes();
     let mut editor = MethodEditor::parse(&body).unwrap();
     let labels: Vec<_> = editor.labels().collect();
     editor
         .insert_before(labels[2], vec![Instruction::nop(); 160])
         .unwrap();
-    let decoded = Method::new(&editor.emit(8).unwrap()).unwrap();
+    let decoded = Method::parse(&editor.emit(8).unwrap()).unwrap();
     assert!(
         matches!(&decoded.instructions[1].operand, Operand::InlineSwitch(2, targets) if targets == &[160, 161])
     );
@@ -56,7 +56,7 @@ fn switch_targets_use_end_of_complete_table_as_base() {
 
 #[test]
 fn exception_boundaries_and_leave_relocate_without_truncation() {
-    let mut body = MethodHeader::fat(true, false, 8, 6, Token::NIL).into_bytes();
+    let mut body = MethodHeader::fat(true, false, 8, 6, Token::NIL).to_bytes();
     body.extend([0x00, 0xde, 2, 0x00, 0xdc, 0x2a]); // try: nop leave.s; finally: nop endfinally; ret
     while !body.len().is_multiple_of(4) {
         body.push(0);
@@ -67,7 +67,7 @@ fn exception_boundaries_and_leave_relocate_without_truncation() {
             more_sects: false,
             data_size: 16,
         }
-        .into_bytes(),
+        .to_bytes(),
     );
     body.extend(
         SmallSectionClause {
@@ -78,7 +78,7 @@ fn exception_boundaries_and_leave_relocate_without_truncation() {
             handler_length: 2,
             class_token_or_filter_offset: 0,
         }
-        .into_bytes(),
+        .to_bytes(),
     );
     let mut editor = MethodEditor::parse(&body).unwrap();
     let labels: Vec<_> = editor.labels().collect();
@@ -89,7 +89,7 @@ fn exception_boundaries_and_leave_relocate_without_truncation() {
         .insert_before(labels[3], vec![Instruction::nop(); 200])
         .unwrap();
     let emitted = editor.emit(8).unwrap();
-    let decoded = Method::new(&emitted).unwrap();
+    let decoded = Method::parse(&emitted).unwrap();
     assert_eq!(decoded.instructions[301].opcode, LEAVE);
     let Section::FatSection(_, clauses) = &decoded.sections[0] else {
         panic!("expected promoted EH");
@@ -143,7 +143,7 @@ fn insertion_after_last_instruction_keeps_the_end_boundary_and_is_transactional(
         .unwrap();
     editor.insert_after(ret, [Instruction::ret()]).unwrap();
     let body = editor.emit(8).unwrap();
-    let parsed = Method::new(&body).unwrap();
+    let parsed = Method::parse(&body).unwrap();
     assert_eq!(parsed.instructions.len(), 2);
     assert_eq!(parsed.instructions[0].opcode, CALL);
     assert_eq!(parsed.instructions[1].opcode, RET);

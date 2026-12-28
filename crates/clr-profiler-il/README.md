@@ -8,6 +8,8 @@ Decode, edit and encode .NET CIL method bodies.
 - `Signature` parses ECMA-335 method, field, local variable and method specification signatures with bounded recursion.
 - Opcode constants and lookup tables are generated from the .NET runtime's `opcode.def`.
 
+The names are uniform: a type that reads the binary format has a `parse` constructor, and a type that writes it has `to_bytes`.
+
 ```rust
 use clr_profiler_il::{Instruction, MethodEditor};
 

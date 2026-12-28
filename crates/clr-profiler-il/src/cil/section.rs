@@ -88,7 +88,7 @@ impl FatSectionHeader {
     /// Encoded section header length in bytes.
     pub const LENGTH: usize = 4;
     /// Encode stored fields as little-endian section data without validating exception-region semantics.
-    pub fn into_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(4);
         let mut flags = SectionHeaderFlags::CorILMethod_Sect_FatFormat.bits();
         if self.is_eh_table {
@@ -123,7 +123,7 @@ impl FatSectionClause {
     pub(crate) const LENGTH: usize = 24;
     /// Decode section data at the start of `il`, rejecting truncation and unsupported flags.
     /// Offsets are retained as numbers; this does not check their instruction boundaries.
-    pub fn from_bytes(il: &[u8]) -> Result<Self, Error> {
+    pub fn parse(il: &[u8]) -> Result<Self, Error> {
         let flag = CorExceptionFlag::from_bits(
             u8::try_from(il_u32(il, 0)?).map_err(|_| Error::InvalidSectionHeader)?,
         )
@@ -144,7 +144,7 @@ impl FatSectionClause {
     }
 
     /// Encode stored fields as little-endian section data without validating exception-region semantics.
-    pub fn into_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(Self::LENGTH);
         let flags = self.flag.bits() as u32;
         bytes.extend_from_slice(&flags.to_le_bytes());
@@ -169,7 +169,7 @@ pub struct SmallSectionHeader {
 
 impl SmallSectionHeader {
     /// Encode stored fields as little-endian section data without validating exception-region semantics.
-    pub fn into_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(4);
         let mut flags = 0u8;
         if self.is_eh_table {
@@ -206,7 +206,7 @@ impl SmallSectionClause {
     const LENGTH: usize = 12;
     /// Decode section data at the start of `il`, rejecting truncation and unsupported flags.
     /// Offsets are retained as numbers; this does not check their instruction boundaries.
-    pub fn from_bytes(il: &[u8]) -> Result<Self, Error> {
+    pub fn parse(il: &[u8]) -> Result<Self, Error> {
         let flag = CorExceptionFlag::from_bits(
             u8::try_from(il_u16(il, 0)?).map_err(|_| Error::InvalidSectionHeader)?,
         )
@@ -227,7 +227,7 @@ impl SmallSectionClause {
     }
 
     /// Encode stored fields as little-endian section data without validating exception-region semantics.
-    pub fn into_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(Self::LENGTH);
         let flags = self.flag.bits() as u16;
         bytes.extend_from_slice(&flags.to_le_bytes());
@@ -250,7 +250,7 @@ pub enum Section {
 impl Section {
     /// Decode section data at the start of `il`, rejecting truncation and unsupported flags.
     /// Offsets are retained as numbers; this does not check their instruction boundaries.
-    pub fn from_bytes(il: &[u8]) -> Result<Self, Error> {
+    pub fn parse(il: &[u8]) -> Result<Self, Error> {
         let header_flags = il_u8(il, 0)?;
         if il.len() < 4 || header_flags & 0x3f != 1 {
             return Err(Error::InvalidSectionHeader);
@@ -290,19 +290,19 @@ impl Section {
     }
 
     /// Encode stored fields as little-endian section data without validating exception-region semantics.
-    pub fn into_bytes(&self) -> Vec<u8> {
+    pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         match &self {
             Section::FatSection(header, clauses) => {
-                bytes.append(&mut header.into_bytes());
+                bytes.append(&mut header.to_bytes());
                 for clause in clauses.iter() {
-                    bytes.append(&mut clause.into_bytes());
+                    bytes.append(&mut clause.to_bytes());
                 }
             }
             Section::SmallSection(header, clauses) => {
-                bytes.append(&mut header.into_bytes());
+                bytes.append(&mut header.to_bytes());
                 for clause in clauses.iter() {
-                    bytes.append(&mut clause.into_bytes());
+                    bytes.append(&mut clause.to_bytes());
                 }
             }
         }
@@ -344,7 +344,7 @@ impl Section {
         let mut clauses = Vec::new();
         while index < il.len() {
             let il = &il[index..];
-            let clause = FatSectionClause::from_bytes(il)?;
+            let clause = FatSectionClause::parse(il)?;
             index += FatSectionClause::LENGTH;
             clauses.push(clause);
         }
@@ -358,7 +358,7 @@ impl Section {
         let mut clauses = Vec::new();
         while index < il.len() {
             let il = &il[index..];
-            let clause = SmallSectionClause::from_bytes(il)?;
+            let clause = SmallSectionClause::parse(il)?;
             index += SmallSectionClause::LENGTH;
             clauses.push(clause);
         }

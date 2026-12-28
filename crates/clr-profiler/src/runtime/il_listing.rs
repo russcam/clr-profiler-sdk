@@ -54,7 +54,7 @@ impl ModuleMetadata<'_> {
     /// use clr_profiler::{JitContext, Result, il::Method};
     /// fn dump(ctx: &JitContext<'_>) -> Result {
     ///     let caller = ctx.method()?;
-    ///     let body = Method::new(&ctx.il_body()?)?;
+    ///     let body = Method::parse(&ctx.il_body()?)?;
     ///     let listing = ctx.metadata()?.il_listing("Before", &body, &caller)?;
     ///     println!("{listing}");
     ///     Ok(())
@@ -767,7 +767,7 @@ mod tests {
         body.extend(0i32.to_le_bytes());
         body.extend((-13i32).to_le_bytes());
         body.extend([0x2b, 0xea, 0x2a]);
-        let method = Method::new(&body).unwrap();
+        let method = Method::parse(&body).unwrap();
         let names = HashMap::from([(0x0400_0001, "Example.Program::Count int32".into())]);
         let text = listing("Before", &method, &caller(), &[], &names).unwrap();
         assert!(text.starts_with("Before Example.Program::Target (0x06000001)\n.maxstack 8"));
@@ -781,7 +781,7 @@ mod tests {
 
     #[test]
     fn all_operand_kinds_are_readable_and_missing_tokens_survive() {
-        let mut method = Method::new(&[6, 0x2a]).unwrap();
+        let mut method = Method::parse(&[6, 0x2a]).unwrap();
         let instructions = [
             (NOP, Operand::InlineNone),
             (LDARG_S, Operand::ShortInlineVar(255)),
@@ -830,7 +830,7 @@ mod tests {
 
     #[test]
     fn unrepresentable_small_and_fat_regions_retain_all_raw_clause_information() {
-        let mut method = Method::new(&[6, 0x2a]).unwrap();
+        let mut method = Method::parse(&[6, 0x2a]).unwrap();
         method.header = MethodHeader::fat(true, true, 3, 1, Token::from_raw(0x1100_0001));
         let flags = [0, 1, 2, 4, 8];
         method.sections.push(Section::SmallSection(
@@ -887,7 +887,7 @@ mod tests {
     fn nop_method(length: u8) -> Method {
         let mut bytes = vec![0; usize::from(length) + 1];
         bytes[0] = (length << 2) | 2;
-        Method::new(&bytes).unwrap()
+        Method::parse(&bytes).unwrap()
     }
 
     fn clause(
@@ -990,7 +990,7 @@ mod tests {
             assert_eq!(text.matches(": nop").count(), 12);
         }
         // ldc.i4 spans offsets 0..5; offset 1 is inside its operand, not a boundary.
-        let method = Method::new(&[26, 0x20, 0, 0, 0, 0, 0x2a]).unwrap();
+        let method = Method::parse(&[26, 0x20, 0, 0, 0, 0, 0x2a]).unwrap();
         let text = listing(
             "EH",
             &method,

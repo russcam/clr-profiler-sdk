@@ -7,10 +7,10 @@ use clr_profiler_il::*;
 #[test]
 fn tiny_and_fat_round_trip() {
     let tiny = [14, 0x1f, 41, 0x2a];
-    assert_eq!(Method::new(&tiny).unwrap().into_bytes(), tiny);
+    assert_eq!(Method::parse(&tiny).unwrap().to_bytes(), tiny);
     let mut fat = vec![3, 0x30, 8, 0, 3, 0, 0, 0, 0, 0, 0, 0];
     fat.extend([0x1f, 41, 0x2a]);
-    assert_eq!(Method::new(&fat).unwrap().into_bytes(), fat);
+    assert_eq!(Method::parse(&fat).unwrap().to_bytes(), fat);
 }
 
 #[test]
@@ -23,12 +23,12 @@ fn malformed_inputs_return_errors() {
         vec![14, 0x20],
         vec![2],
     ] {
-        assert!(Method::new(&input).is_err(), "{input:?}");
+        assert!(Method::parse(&input).is_err(), "{input:?}");
     }
-    assert!(Instruction::from_bytes(&[0x45, 255, 255, 255, 255]).is_err());
-    assert!(Section::from_bytes(&[1, 3, 0, 0]).is_err());
-    assert!(FatSectionClause::from_bytes(&[]).is_err());
-    assert!(SmallSectionClause::from_bytes(&[255; 12]).is_err());
+    assert!(Instruction::parse(&[0x45, 255, 255, 255, 255]).is_err());
+    assert!(Section::parse(&[1, 3, 0, 0]).is_err());
+    assert!(FatSectionClause::parse(&[]).is_err());
+    assert!(SmallSectionClause::parse(&[255; 12]).is_err());
 }
 
 #[test]
@@ -47,17 +47,11 @@ fn exception_clause_flags_keep_strict_validation_and_byte_round_trips() {
         let mut fat = [0; 24];
         fat[0] = bits;
         if bits & !0x0f == 0 {
-            assert_eq!(
-                SmallSectionClause::from_bytes(&small).unwrap().into_bytes(),
-                small
-            );
-            assert_eq!(
-                FatSectionClause::from_bytes(&fat).unwrap().into_bytes(),
-                fat
-            );
+            assert_eq!(SmallSectionClause::parse(&small).unwrap().to_bytes(), small);
+            assert_eq!(FatSectionClause::parse(&fat).unwrap().to_bytes(), fat);
         } else {
-            assert!(SmallSectionClause::from_bytes(&small).is_err());
-            assert!(FatSectionClause::from_bytes(&fat).is_err());
+            assert!(SmallSectionClause::parse(&small).is_err());
+            assert!(FatSectionClause::parse(&fat).is_err());
         }
     }
 }
@@ -75,10 +69,10 @@ fn bounded_random_inputs_never_panic() {
                     seed as u8
                 })
                 .collect();
-            let _ = Method::new(&bytes);
+            let _ = Method::parse(&bytes);
             let _ = decode_instructions(&bytes);
-            let _ = Instruction::from_bytes(&bytes);
-            let _ = Section::from_bytes(&bytes);
+            let _ = Instruction::parse(&bytes);
+            let _ = Section::parse(&bytes);
         }
     }
 }
@@ -100,10 +94,10 @@ fn tiny_limit_is_sixty_three_bytes_and_edits_promote() {
     assert!(Method::tiny(vec![Instruction::nop(); 64]).is_err());
     let tiny = Method::tiny(vec![Instruction::nop(); 63]).unwrap();
     assert!(matches!(tiny.header, MethodHeader::Tiny(_)));
-    let mut editor = MethodEditor::parse(&tiny.into_bytes()).unwrap();
+    let mut editor = MethodEditor::parse(&tiny.to_bytes()).unwrap();
     let first = editor.labels().next().unwrap();
     editor.insert_before(first, [Instruction::nop()]).unwrap();
-    let promoted = Method::new(&editor.emit(editor.max_stack()).unwrap()).unwrap();
+    let promoted = Method::parse(&editor.emit(editor.max_stack()).unwrap()).unwrap();
     assert!(matches!(promoted.header, MethodHeader::Fat(_)));
     assert_eq!(promoted.instructions.len(), 64);
 }
