@@ -189,9 +189,12 @@ pub(crate) fn exports(root: &Path, args: &ExportArgs) -> Result<()> {
     check_exports(root, &libraries)
 }
 
+/// Comparator directory relative to the repository root.
+const COMPARATOR_DIR: &str = "artifacts/benchmarks/native";
+
 /// Directory holding the generated comparator source, module definition and build.
 pub(crate) fn comparator_dir(root: &Path) -> PathBuf {
-    root.join("artifacts/benchmarks/native")
+    root.join(COMPARATOR_DIR)
 }
 
 /// Generate and compile the official-IDL C++ comparator; returns the DLL path.
@@ -205,17 +208,23 @@ pub(crate) fn build_comparator(root: &Path) -> Result<PathBuf> {
     let idl = fs::read_to_string(root.join("tests/abi/vendor/corprof.idl"))?;
     fs::write(&source, crate::comparator::generate(&idl)?)?;
     fs::write(&definition, crate::comparator::DEFINITION)?;
+    // Benchmark reports embed this build log. The compiler runs in the repository root, so it is
+    // given paths relative to that root and the log names no directory of the build machine.
+    let relative = Path::new(COMPARATOR_DIR);
     p::checked(
         msvc.compiler(root)
             .args(["/LD", "/O2", "/MD"])
-            .arg(&source)
-            .arg(format!("/Fe{}", library.display()))
+            .arg(relative.join("profiler.cpp"))
+            .arg(format!(
+                "/Fe{}",
+                relative.join("native_profiler.dll").display()
+            ))
             .arg(format!(
                 "/Fo{}",
-                directory.join("native_profiler.obj").display()
+                relative.join("native_profiler.obj").display()
             ))
             .arg("/link")
-            .arg(format!("/DEF:{}", definition.display())),
+            .arg(format!("/DEF:{}", relative.join("profiler.def").display())),
         &directory.join("build.log"),
         120,
     )?;
