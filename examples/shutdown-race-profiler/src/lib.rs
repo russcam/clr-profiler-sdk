@@ -15,11 +15,11 @@ pub extern "C" fn shutdown_race_state() -> u32 {
     STATE.load(Ordering::Acquire)
 }
 
-#[derive(Default)]
 struct ShutdownRace;
 impl Profiler for ShutdownRace {
-    fn initialize(&self, ctx: &ProfilerContext<'_>) -> Result {
-        ctx.set_event_mask(EventMask::JIT_COMPILATION)
+    fn initialize(ctx: &ProfilerContext<'_>) -> Result<Self> {
+        ctx.set_event_mask(EventMask::JIT_COMPILATION)?;
+        Ok(Self)
     }
 
     fn jit_compilation_started(&self, ctx: &JitContext<'_>, _: JitCompilationStarted) -> Result {

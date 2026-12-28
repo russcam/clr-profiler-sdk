@@ -9,14 +9,14 @@ struct Benchmark {
     jit: AtomicU64,
 }
 impl Profiler for Benchmark {
-    fn initialize(&self, ctx: &ProfilerContext<'_>) -> Result {
+    fn initialize(ctx: &ProfilerContext<'_>) -> Result<Self> {
         ctx.set_event_mask(if std::env::var("SDK_BENCH_JIT").as_deref() == Ok("1") {
             EventMask::JIT_COMPILATION
         } else {
             EventMask::NONE
         })?;
         println!("BENCH_INITIALIZED");
-        Ok(())
+        Ok(Self::default())
     }
     fn jit_compilation_started(&self, _: &JitContext<'_>, _: JitCompilationStarted) -> Result {
         self.jit.fetch_add(1, Ordering::Relaxed);

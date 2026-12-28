@@ -20,29 +20,32 @@ struct Configuration {
     bootstrap: String,
     defer_to_barrier: bool,
 }
-#[derive(Default)]
 struct LoaderProfiler {
-    config: OnceLock<Configuration>,
+    config: Configuration,
     core_library: OnceLock<AssemblyMetadata>,
     loader: OnceLock<AssemblyLoader>,
     helper: OnceLock<AssemblyMetadata>,
 }
 impl Profiler for LoaderProfiler {
-    fn initialize(&self, ctx: &ProfilerContext<'_>) -> Result {
+    fn initialize(ctx: &ProfilerContext<'_>) -> Result<Self> {
         let path = std::env::var_os("CLR_LOADER_ASSEMBLY").ok_or(Error::InvalidInput(
             "set CLR_LOADER_ASSEMBLY to the helper DLL's absolute path",
         ))?;
-        self.config
-            .set(Configuration {
-                path: path.into(),
-                dump: std::env::var("CLR_LOADER_DUMP_IL").as_deref() == Ok("1"),
-                bootstrap: std::env::var("CLR_LOADER_BOOTSTRAP")
-                    .unwrap_or_else(|_| "Sdk.LoadedProbes.Bootstrap".into()),
-                defer_to_barrier: std::env::var("CLR_LOADER_TEST_RACE").as_deref() == Ok("1"),
-            })
-            .map_err(|_| Error::InvalidState)?;
+        let config = Configuration {
+            path: path.into(),
+            dump: std::env::var("CLR_LOADER_DUMP_IL").as_deref() == Ok("1"),
+            bootstrap: std::env::var("CLR_LOADER_BOOTSTRAP")
+                .unwrap_or_else(|_| "Sdk.LoadedProbes.Bootstrap".into()),
+            defer_to_barrier: std::env::var("CLR_LOADER_TEST_RACE").as_deref() == Ok("1"),
+        };
         println!("SDK_INITIALIZED runtime={}", ctx.runtime_info().version);
-        ctx.set_event_mask(EventMask::MODULE_LOADS | EventMask::JIT_COMPILATION)
+        ctx.set_event_mask(EventMask::MODULE_LOADS | EventMask::JIT_COMPILATION)?;
+        Ok(Self {
+            config,
+            core_library: OnceLock::new(),
+            loader: OnceLock::new(),
+            helper: OnceLock::new(),
+        })
     }
     fn module_load_finished(&self, ctx: &ModuleContext<'_>, event: ModuleLoadFinished) -> Result {
         if event.status < 0 {
@@ -59,7 +62,7 @@ impl Profiler for LoaderProfiler {
             }
             FIXTURE => {
                 let core = self.core_library.get().ok_or(Error::InvalidState)?;
-                let config = self.config.get().ok_or(Error::InvalidState)?;
+                let config = &self.config;
                 // SAFETY: this is the fixture's successful ModuleLoadFinished,
                 // before publishing types. Identity is copied from the actual
                 // core library; this profiler creates one unique loader in the
@@ -103,7 +106,7 @@ impl Profiler for LoaderProfiler {
             return Ok(());
         }
         let metadata = ctx.metadata()?;
-        let dump = self.config.get().ok_or(Error::InvalidState)?.dump;
+        let dump = self.config.dump;
         if method.type_name == LOADER {
             if dump {
                 let body = Method::new(&ctx.il_body()?)?;
@@ -114,7 +117,7 @@ impl Profiler for LoaderProfiler {
         if method.type_name != "AssemblyLoaderFixture.Program" {
             return Ok(());
         }
-        if method.name == "Main" && self.config.get().is_some_and(|c| c.defer_to_barrier) {
+        if method.name == "Main" && self.config.defer_to_barrier {
             // Test mode prepares TriggerLoad's JIT before racing its first executions.
             println!("SDK_LOADER_DEFERRED");
             return Ok(());

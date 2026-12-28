@@ -9,9 +9,10 @@ struct JitProfiler {
     compilations: AtomicUsize,
 }
 impl Profiler for JitProfiler {
-    fn initialize(&self, ctx: &ProfilerContext<'_>) -> Result {
+    fn initialize(ctx: &ProfilerContext<'_>) -> Result<Self> {
         println!("SDK_INITIALIZED runtime={}", ctx.runtime_info().version);
-        ctx.set_event_mask(EventMask::JIT_COMPILATION)
+        ctx.set_event_mask(EventMask::JIT_COMPILATION)?;
+        Ok(Self::default())
     }
     fn jit_compilation_started(&self, ctx: &JitContext<'_>, _: JitCompilationStarted) -> Result {
         self.compilations.fetch_add(1, Ordering::Relaxed);

@@ -11,9 +11,10 @@ struct Stacks {
     unsupported: AtomicUsize,
 }
 impl Profiler for Stacks {
-    fn initialize(&self, ctx: &ProfilerContext<'_>) -> Result {
+    fn initialize(ctx: &ProfilerContext<'_>) -> Result<Self> {
         println!("SDK_INITIALIZED runtime={}", ctx.runtime_info().version);
-        ctx.set_event_mask(EventMask::EXCEPTIONS | EventMask::STACK_SNAPSHOT)
+        ctx.set_event_mask(EventMask::EXCEPTIONS | EventMask::STACK_SNAPSHOT)?;
+        Ok(Self::default())
     }
     fn exception_thrown(&self, ctx: &ObjectContext<'_>, _: ExceptionThrown) -> Result {
         let mut frames = [StackFrame::default(); 64];

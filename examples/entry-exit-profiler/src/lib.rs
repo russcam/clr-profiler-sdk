@@ -20,22 +20,23 @@ const PROBES: &str = "Sdk.DynamicProbes";
 const PROBE_TYPE: &str = "Sdk.DynamicProbes.Hooks";
 const VOID_METHOD: &[u8] = &[0, 0, 1]; // default calling convention, zero args, void
 
-#[derive(Default)]
 struct EntryExitProfiler {
     probe_assembly: OnceLock<AssemblyMetadata>,
-    dump_il: OnceLock<bool>,
+    dump_il: bool,
     rewrites: AtomicUsize,
 }
 
 impl Profiler for EntryExitProfiler {
-    fn initialize(&self, ctx: &ProfilerContext<'_>) -> Result {
-        self.dump_il
-            .set(std::env::var("CLR_ENTRY_EXIT_DUMP_IL").as_deref() == Ok("1"))
-            .map_err(|_| Error::InvalidState)?;
+    fn initialize(ctx: &ProfilerContext<'_>) -> Result<Self> {
         println!("SDK_INITIALIZED runtime={}", ctx.runtime_info().version);
         ctx.set_event_mask(
             EventMask::MODULE_LOADS | EventMask::JIT_COMPILATION | EventMask::DISABLE_INLINING,
-        )
+        )?;
+        Ok(Self {
+            probe_assembly: OnceLock::new(),
+            dump_il: std::env::var("CLR_ENTRY_EXIT_DUMP_IL").as_deref() == Ok("1"),
+            rewrites: AtomicUsize::new(0),
+        })
     }
 
     fn module_load_finished(&self, ctx: &ModuleContext<'_>, event: ModuleLoadFinished) -> Result {
@@ -106,7 +107,7 @@ impl Profiler for EntryExitProfiler {
         let Some((body, returns)) = rewrite(&original, enter, exit)? else {
             return Ok(()); // A repeated JIT callback must not stack probes.
         };
-        if self.dump_il.get() == Some(&true) {
+        if self.dump_il {
             // Runtime snapshots are owned; logging occurs after native operations
             // release their gate. The emitted body is decoded entirely in Rust.
             for (title, bytes) in [("Before", original.as_slice()), ("After", body.as_slice())] {
