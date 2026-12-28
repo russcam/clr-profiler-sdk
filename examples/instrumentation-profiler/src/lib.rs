@@ -2,7 +2,7 @@
 // Copyright Russ Cam and contributors.
 
 //! Demonstrate method selection and IL replacement through the public SDK.
-use clr_profiler::prelude::*;
+use clr_profiler::{Result, prelude::*};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]

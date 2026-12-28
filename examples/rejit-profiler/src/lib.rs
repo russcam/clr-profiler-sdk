@@ -4,7 +4,7 @@
 //! Demonstrate requesting recompilation and supplying replacement IL through ReJIT callbacks.
 //! Fixture-specific ReJIT example. RuntimeFixture keeps its module loaded and
 //! waits for the worker's completion before shutdown; see docs/callbacks.md.
-use clr_profiler::{ModuleId, RejitCompilationFinished, RejitContext, Token, prelude::*};
+use clr_profiler::{ModuleId, Result, Token, prelude::*};
 use std::sync::{
     Mutex,
     mpsc::{SyncSender, sync_channel},

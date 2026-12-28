@@ -2,7 +2,7 @@
 // Copyright Russ Cam and contributors.
 
 //! Event-triggered stack capture; this is not a wall-clock CPU sampler.
-use clr_profiler::{ExceptionThrown, ObjectContext, StackFrame, prelude::*};
+use clr_profiler::{Result, StackFrame, prelude::*};
 use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Default)]
 struct Stacks {

@@ -74,7 +74,7 @@ fn main() {
 Implement the profiler in `src/lib.rs`:
 
 ```rust
-use clr_profiler::prelude::*;
+use clr_profiler::{Result, prelude::*};
 
 struct MyProfiler;
 
