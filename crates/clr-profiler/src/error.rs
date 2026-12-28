@@ -20,7 +20,7 @@ use std::fmt;
 /// }
 /// assert_eq!(describe(Error::InvalidState), "another SDK error");
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Error {
     /// IL or a signature could not be parsed, edited or encoded; the original error is retained.

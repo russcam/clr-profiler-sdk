@@ -121,6 +121,7 @@ Callbacks return `Result`, and errors are reported to the runtime as failing `HR
 A failure reported by the runtime is kept verbatim in `Error::HResult`; `HResult::ok` turns a status from the raw interfaces into a `Result` for `?`.
 With the `il` feature, `il::Error` converts into `Error::InvalidIl`, so `?` propagates parser and editor errors from a callback.
 `Error`, the callback event types and the snapshot types are `#[non_exhaustive]`, so later versions can add variants and fields: match `Error` with a wildcard arm.
+The snapshot types implement `Default`, so a test in your own crate can build one and set the fields it needs, and the events, snapshots and errors implement `PartialEq`, `Eq` and `Hash`.
 A panic in a callback is caught at the native boundary and disables further user callbacks, so the host process keeps running.
 When the runtime shuts down, the SDK stops admitting new runtime operations and waits for in-flight ones before calling `Profiler::shutdown`.
 Later queries return `Error::InvalidState`.

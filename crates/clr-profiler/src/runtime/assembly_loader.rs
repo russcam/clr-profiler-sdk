@@ -9,6 +9,7 @@ use std::{path::Path, ptr};
 
 /// Configuration for an application-executed managed assembly loader.
 /// No file is opened and no managed code runs while defining the loader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AssemblyLoaderOptions<'a> {
     /// Absolute Unicode path embedded in IL for `Assembly.LoadFrom(string)`.
     /// The file and its dependencies must be trusted and available when IL executes.
@@ -25,7 +26,7 @@ pub struct AssemblyLoaderOptions<'a> {
 ///
 /// This owns no CLR interface and does not keep the module loaded. Discard it on
 /// module unload; numerical IDs can be reused. Only the emitting module may call it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AssemblyLoader {
     module: ModuleId,
     entry: Token,

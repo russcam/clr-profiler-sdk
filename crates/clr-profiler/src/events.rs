@@ -9,9 +9,12 @@
 use crate::{
     ClassId, FunctionId, GcGeneration, GcReason, HResult, ModuleId, ObjectId, RejitId, sys,
 };
-use std::fmt;
+use std::{
+    fmt,
+    hash::{Hash, Hasher},
+};
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 /// A function is about to be compiled; use the accompanying [`crate::JitContext`] for metadata or IL.
 #[non_exhaustive]
 pub struct JitCompilationStarted {
@@ -20,7 +23,7 @@ pub struct JitCompilationStarted {
     /// Whether the CLR permits this callback to block. Metadata operations reject `false`.
     pub safe_to_block: bool,
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 /// A JIT compilation attempt has completed. A function can be compiled more than once.
 #[non_exhaustive]
 pub struct JitCompilationFinished {
@@ -29,7 +32,7 @@ pub struct JitCompilationFinished {
     /// The outcome reported by the CLR; check it with [`HResult::is_ok`].
     pub status: HResult,
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 /// A module load attempt has completed; inspect `status` before treating it as loaded.
 #[non_exhaustive]
 pub struct ModuleLoadFinished {
@@ -38,7 +41,7 @@ pub struct ModuleLoadFinished {
     /// The outcome reported by the CLR; check it with [`HResult::is_ok`].
     pub status: HResult,
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 /// An allocation observed by the CLR allocation callback.
 #[non_exhaustive]
 pub struct ObjectAllocated {
@@ -47,14 +50,14 @@ pub struct ObjectAllocated {
     /// CLR `ClassID` of the allocated object; retaining it does not retain the type.
     pub class_id: ClassId,
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 /// A managed exception has been thrown, whether or not it will be caught.
 #[non_exhaustive]
 pub struct ExceptionThrown {
     /// Callback-scoped CLR `ObjectID`. It is not a GC root and may move or become invalid.
     pub object_id: ObjectId,
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 /// A ReJIT compilation attempt has completed for one function and recompilation ID.
 #[non_exhaustive]
 pub struct RejitCompilationFinished {
@@ -65,7 +68,7 @@ pub struct RejitCompilationFinished {
     /// The outcome reported by the CLR; check it with [`HResult::is_ok`].
     pub status: HResult,
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 /// The generations and reason reported at the start of a garbage collection.
 #[non_exhaustive]
 pub struct GarbageCollectionStarted<'a> {
@@ -129,6 +132,25 @@ impl<'a> CollectedGenerations<'a> {
     }
 }
 
+/// Two views are equal when the runtime reported on the same number of generations and
+/// the same ones are being collected.
+impl PartialEq for CollectedGenerations<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.reported() == other.reported() && self.iter().eq(other.iter())
+    }
+}
+
+impl Eq for CollectedGenerations<'_> {}
+
+impl Hash for CollectedGenerations<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.reported().hash(state);
+        for generation in self.iter() {
+            generation.hash(state);
+        }
+    }
+}
+
 /// Formats the collected generations as a list, such as `[GEN_0, GEN_1]`.
 impl fmt::Debug for CollectedGenerations<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -161,6 +183,25 @@ mod tests {
         assert_eq!(
             format!("{generations:?}"),
             "[GEN_0, GEN_1, PINNED_OBJECT_HEAP]"
+        );
+    }
+
+    #[test]
+    fn equality_compares_the_collected_generations_not_the_native_flag_values() {
+        let hash = |generations: CollectedGenerations<'_>| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            generations.hash(&mut hasher);
+            hasher.finish()
+        };
+        let one = CollectedGenerations::new(&[1, 0, 1]);
+        let other = CollectedGenerations::new(&[-1, 0, 5]);
+        assert_eq!(one, other);
+        assert_eq!(hash(one), hash(other));
+        assert_ne!(one, CollectedGenerations::new(&[1, 1, 1]));
+        // The same collected generation, but a different number reported on.
+        assert_ne!(
+            CollectedGenerations::new(&[1]),
+            CollectedGenerations::new(&[1, 0])
         );
     }
 

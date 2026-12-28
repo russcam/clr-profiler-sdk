@@ -5,7 +5,7 @@ use crate::sys::{AbiTransferable, Interface};
 use crate::{
     Error, EventMask, FunctionId, ModuleId, ObjectId, Result, RuntimeKind, Token, error::check, sys,
 };
-use std::{ffi::c_void, marker::PhantomData, mem::ManuallyDrop, ptr};
+use std::{ffi::c_void, fmt, marker::PhantomData, mem::ManuallyDrop, ptr};
 mod assemblies;
 #[cfg(feature = "il")]
 mod assembly_loader;
@@ -24,7 +24,7 @@ const TYPE_DEF: u8 = 0x02;
 const METHOD_DEF: u8 = 0x06;
 
 /// Immutable runtime identity copied during initialization.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct RuntimeInfo {
     /// Runtime version string copied from `GetRuntimeInformation`.
@@ -42,7 +42,7 @@ pub struct RuntimeInfo {
 }
 
 /// Interface availability determined by QueryInterface, not version-string guesses.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct Capabilities {
     /// Highest successfully queried `ICorProfilerInfo` version known to this SDK (up to 15).
@@ -180,6 +180,11 @@ pub struct ProfilerContext<'a> {
     pub(crate) runtime: &'a Runtime,
     pub(crate) _scope: PhantomData<*mut ()>,
 }
+impl fmt::Debug for ProfilerContext<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProfilerContext").finish_non_exhaustive()
+    }
+}
 impl ProfilerContext<'_> {
     /// Obtain a requester for a profiler-owned thread.
     /// # Safety
@@ -235,7 +240,7 @@ impl ProfilerContext<'_> {
 }
 
 /// Owned metadata snapshot. IDs are opaque and must not be treated as live handles.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct MethodInfo {
     /// Module containing this definition. The copied identifier does not prevent unloading.
@@ -256,6 +261,14 @@ pub struct JitContext<'a> {
     pub(crate) function: FunctionId,
     pub(crate) safe_to_block: bool,
     pub(crate) _scope: PhantomData<*mut ()>,
+}
+impl fmt::Debug for JitContext<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JitContext")
+            .field("function", &self.function)
+            .field("safe_to_block", &self.safe_to_block)
+            .finish_non_exhaustive()
+    }
 }
 impl JitContext<'_> {
     /// Borrow the current function's module metadata for this callback.
@@ -504,6 +517,11 @@ unsafe fn get_il(info: &sys::ICorProfilerInfo, module: ModuleId, token: Token) -
 pub struct RejitRequester {
     info: sys::ICorProfilerInfo4,
 }
+impl fmt::Debug for RejitRequester {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RejitRequester").finish_non_exhaustive()
+    }
+}
 // SAFETY: ICorProfilerInfo4 is free-threaded. Constructor and methods require the
 // caller to enforce CLR lifetime, native-thread rules and module lifetime.
 unsafe impl Send for RejitRequester {}
@@ -541,7 +559,14 @@ pub struct ObjectContext<'a> {
     pub(crate) object: ObjectId,
     pub(crate) _scope: PhantomData<*mut ()>,
 }
-#[derive(Debug, Clone)]
+impl fmt::Debug for ObjectContext<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ObjectContext")
+            .field("object", &self.object)
+            .finish_non_exhaustive()
+    }
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 /// Owned type metadata copied during an object callback. IDs are observations, not lifetime leases.
 #[non_exhaustive]
 pub struct ClassInfo {
@@ -685,7 +710,7 @@ impl ObjectContext<'_> {
         })
     }
 }
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 /// One observed stack frame. Addresses and IDs must not be reused as persistent CLR handles.
 #[non_exhaustive]
 pub struct StackFrame {
@@ -694,7 +719,7 @@ pub struct StackFrame {
     /// Observed native instruction address, copied without retaining the code allocation.
     pub instruction_pointer: usize,
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 /// Amount of a synchronous stack snapshot retained in the caller's buffer.
 #[non_exhaustive]
 pub struct StackSnapshotSummary {
@@ -735,6 +760,14 @@ pub struct ModuleContext<'a> {
     pub(crate) loaded: bool,
     pub(crate) _scope: PhantomData<*mut ()>,
 }
+impl fmt::Debug for ModuleContext<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModuleContext")
+            .field("module", &self.module)
+            .field("loaded", &self.loaded)
+            .finish_non_exhaustive()
+    }
+}
 impl ModuleContext<'_> {
     /// Borrow metadata for this module; failed loads and shutdown return an error.
     pub fn metadata(&self) -> Result<ModuleMetadata<'_>> {
@@ -768,6 +801,13 @@ pub struct ModuleMetadata<'a> {
     runtime: &'a Runtime,
     module: ModuleId,
     import: sys::IMetaDataImport2,
+}
+impl fmt::Debug for ModuleMetadata<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModuleMetadata")
+            .field("module", &self.module)
+            .finish_non_exhaustive()
+    }
 }
 impl<'a> ModuleMetadata<'a> {
     unsafe fn new(runtime: &'a Runtime, module: ModuleId) -> Result<Self> {
@@ -1010,6 +1050,14 @@ pub struct RejitContext<'a> {
     pub(crate) token: Token,
     pub(crate) control: &'a sys::ICorProfilerFunctionControl,
     pub(crate) _scope: PhantomData<*mut ()>,
+}
+impl fmt::Debug for RejitContext<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RejitContext")
+            .field("module", &self.module)
+            .field("token", &self.token)
+            .finish_non_exhaustive()
+    }
 }
 impl RejitContext<'_> {
     /// Copy metadata for the method protected by this callback.
