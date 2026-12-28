@@ -4,13 +4,12 @@
 //! Minimal lifecycle and runtime-information profiler using the public SDK.
 use clr_profiler::prelude::*;
 
-#[derive(Default)]
 struct MinimalProfiler;
 
 impl Profiler for MinimalProfiler {
-    fn initialize(&self, context: &ProfilerContext<'_>) -> Result {
+    fn initialize(context: &ProfilerContext<'_>) -> Result<Self> {
         println!("SDK_INITIALIZED runtime={}", context.runtime_info().version);
-        Ok(())
+        Ok(Self)
     }
     fn shutdown(&self) -> Result {
         println!("SDK_SHUTDOWN");

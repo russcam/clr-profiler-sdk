@@ -39,11 +39,11 @@ pub use sys::Token;
 ///
 /// ```
 /// use clr_profiler::prelude::*;
-/// #[derive(Default)]
 /// struct MyProfiler;
 /// impl Profiler for MyProfiler {
-///     fn initialize(&self, context: &ProfilerContext<'_>) -> Result {
-///         context.set_event_mask(EventMask::JIT_COMPILATION)
+///     fn initialize(context: &ProfilerContext<'_>) -> Result<Self> {
+///         context.set_event_mask(EventMask::JIT_COMPILATION)?;
+///         Ok(Self)
 ///     }
 /// }
 /// export_profiler!(MyProfiler, clsid = "B74E3B42-182D-4E43-89C0-37E954B81820");

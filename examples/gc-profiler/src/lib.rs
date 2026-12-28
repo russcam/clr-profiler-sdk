@@ -17,9 +17,10 @@ struct Collections {
     nanos: AtomicUsize,
 }
 impl Profiler for Collections {
-    fn initialize(&self, ctx: &ProfilerContext<'_>) -> Result {
+    fn initialize(ctx: &ProfilerContext<'_>) -> Result<Self> {
         println!("SDK_INITIALIZED runtime={}", ctx.runtime_info().version);
-        ctx.set_event_mask(EventMask::GC)
+        ctx.set_event_mask(EventMask::GC)?;
+        Ok(Self::default())
     }
     fn garbage_collection_started(&self, event: GarbageCollectionStarted<'_>) -> Result {
         self.count.fetch_add(1, Ordering::Relaxed);

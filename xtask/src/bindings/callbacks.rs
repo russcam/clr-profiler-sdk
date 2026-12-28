@@ -23,7 +23,7 @@ const SPECIAL: &[(&str, &str)] = &[
     ),
     (
         "JITCompilationFinished",
-        "object.user.jit_compilation_finished(crate::JitCompilationFinished { function_id: crate::FunctionId::from_raw(functionId), status: hrStatus })",
+        "object.user()?.jit_compilation_finished(crate::JitCompilationFinished { function_id: crate::FunctionId::from_raw(functionId), status: hrStatus })",
     ),
     (
         "ModuleLoadFinished",
@@ -37,7 +37,7 @@ const SPECIAL: &[(&str, &str)] = &[
     ),
     (
         "GarbageCollectionFinished",
-        "object.user.garbage_collection_finished()",
+        "object.user()?.garbage_collection_finished()",
     ),
     (
         "GetReJITParameters",
@@ -45,7 +45,7 @@ const SPECIAL: &[(&str, &str)] = &[
     ),
     (
         "ReJITCompilationFinished",
-        "object.user.rejit_compilation_finished(crate::RejitCompilationFinished { function_id: crate::FunctionId::from_raw(functionId), rejit_id: crate::RejitId::from_raw(rejitId), status: hrStatus })",
+        "object.user()?.rejit_compilation_finished(crate::RejitCompilationFinished { function_id: crate::FunctionId::from_raw(functionId), rejit_id: crate::RejitId::from_raw(rejitId), status: hrStatus })",
     ),
 ];
 
@@ -67,9 +67,9 @@ const DEFAULTS: &[(&str, &str)] = &[
 
 const TRAIT: &[&str] = &[
     "use crate::{sys::*, Result};\nuse std::ffi::c_void;\nuse crate::sys::AbiTransferable;\n",
-    "/// Implement the synchronous CLR notifications your profiler needs; defaults do nothing.\n///\n/// Callbacks can be concurrent and reentrant. Keep blocking, allocation and locks\n/// within each callback's CLR restrictions; borrowed contexts cannot escape.\n/// Returned errors become HRESULTs and do not automatically disable later callbacks.\n/// An unwinding panic is contained and disables subsequent user callbacks, including\n/// user shutdown. Abort-mode panics and native faults cannot be contained.\n/// Raw callbacks retain the full native pointer, GC and thread contracts.\n#[allow(unused_variables, non_snake_case, clippy::too_many_arguments)]\n",
-    "pub trait Profiler: Send + Sync + Default + 'static {\n",
-    "    /// Configure event masks and requirements before normal callbacks are dispatched. Failure prevents activation.\n    fn initialize(&self, context: &crate::ProfilerContext<'_>) -> Result { Ok(()) }\n",
+    "/// Implement the synchronous CLR notifications your profiler needs; defaults do nothing.\n///\n/// The SDK creates the profiler by calling [`Profiler::initialize`], shares it by reference\n/// with every callback, and drops it when the CLR releases its last reference to the callback\n/// object. A process exit normally skips that release, so finish work in [`Profiler::shutdown`].\n///\n/// Callbacks can be concurrent and reentrant. Keep blocking, allocation and locks\n/// within each callback's CLR restrictions; borrowed contexts cannot escape.\n/// Returned errors become HRESULTs and do not automatically disable later callbacks.\n/// An unwinding panic is contained and disables subsequent user callbacks, including\n/// user shutdown. Abort-mode panics and native faults cannot be contained.\n/// Raw callbacks retain the full native pointer, GC and thread contracts.\n#[allow(unused_variables, non_snake_case, clippy::too_many_arguments)]\n",
+    "pub trait Profiler: Send + Sync + Sized + 'static {\n",
+    "    /// Create the profiler during the CLR `Initialize` callback, before any other callback is dispatched.\n    ///\n    /// Set the event mask, check requirements and build the profiler's state here; the context\n    /// cannot be kept. Returning an error or panicking fails the CLR callback: no profiler is\n    /// created and no other callback, including [`Profiler::shutdown`], runs.\n    fn initialize(context: &crate::ProfilerContext<'_>) -> Result<Self>;\n",
     "    /// Release profiler-owned resources after SDK native operations have drained. Other user callbacks may still overlap; do not call CLR APIs here.\n    fn shutdown(&self) -> Result { Ok(()) }\n",
     "    /// Observe initial JIT compilation and optionally replace its IL. Metadata access requires `event.safe_to_block`.\n    fn jit_compilation_started(&self, context: &crate::JitContext<'_>, event: crate::JitCompilationStarted) -> Result { Ok(()) }\n",
     "    /// Observe a completed JIT attempt. Inspect the HRESULT; repeated compilation of a function is possible.\n    fn jit_compilation_finished(&self, event: crate::JitCompilationFinished) -> Result { Ok(()) }\n",
@@ -220,7 +220,7 @@ pub(super) fn generate(root: &Path, contracts: &Contracts) -> Result<()> {
             }
             let defaults = lookup(DEFAULTS, method).unwrap_or_default();
             let call = special.map_or_else(
-                || format!("object.user.raw_{function}({arguments})"),
+                || format!("object.user()?.raw_{function}({arguments})"),
                 str::to_string,
             );
             let unsafe_call = special.is_none()

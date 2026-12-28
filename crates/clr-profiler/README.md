@@ -15,15 +15,17 @@ It is experimental and pre-1.0; it is tested on Windows x64 and Linux x64 with C
 use clr_profiler::prelude::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[derive(Default)]
 struct JitCounter {
     compiled: AtomicUsize,
 }
 
 impl Profiler for JitCounter {
-    fn initialize(&self, ctx: &ProfilerContext<'_>) -> Result {
+    fn initialize(ctx: &ProfilerContext<'_>) -> Result<Self> {
         println!("CLR {}", ctx.runtime_info().version);
-        ctx.set_event_mask(EventMask::JIT_COMPILATION)
+        ctx.set_event_mask(EventMask::JIT_COMPILATION)?;
+        Ok(Self {
+            compiled: AtomicUsize::new(0),
+        })
     }
 
     fn jit_compilation_started(&self, ctx: &JitContext<'_>, _: JitCompilationStarted) -> Result {

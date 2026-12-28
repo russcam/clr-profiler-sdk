@@ -1,6 +1,9 @@
 # Callback and runtime contracts
 
-`Profiler` has default implementations; ordinary users implement only selected callbacks.
+`Profiler::initialize` is the only required method: it runs during the CLR `Initialize` callback and returns the profiler value that every later callback borrows.
+Build configuration and other state there as ordinary fields; a profiler needs no `Default` implementation and no `OnceLock` or `Mutex<Option<T>>` for state that is known at startup.
+Returning an error or panicking from it fails the CLR callback, so no profiler value exists and no other callback, including `shutdown`, is dispatched.
+The other callbacks have default implementations; ordinary users implement only selected ones.
 Dispatch is monomorphized for the profiler type.
 CLR vtables remain the required native indirection.
 Callback versions 1-11 are implemented, with 95 callback slots.

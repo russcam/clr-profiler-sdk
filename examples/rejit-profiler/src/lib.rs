@@ -11,12 +11,11 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 static WORKER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
-#[derive(Default)]
 struct Rejit {
-    sender: Mutex<Option<SyncSender<(ModuleId, Token)>>>,
+    sender: SyncSender<(ModuleId, Token)>,
 }
 impl Profiler for Rejit {
-    fn initialize(&self, ctx: &ProfilerContext<'_>) -> Result {
+    fn initialize(ctx: &ProfilerContext<'_>) -> Result<Self> {
         ctx.set_event_mask(
             EventMask::ENABLE_REJIT | EventMask::JIT_COMPILATION | EventMask::DISABLE_INLINING,
         )?;
@@ -24,7 +23,6 @@ impl Profiler for Rejit {
         // for sdk_rejit_worker_finished before exiting. No worker survives shutdown.
         let requester = unsafe { ctx.rejit_requester() }?;
         let (sender, receiver) = sync_channel(1);
-        *self.sender.lock().unwrap() = Some(sender);
         *WORKER.lock().unwrap() = Some(std::thread::spawn(move || {
             if let Ok(method) = receiver.recv() {
                 // SAFETY: profiler-created thread, no CLR locks, stable fixture module.
@@ -35,15 +33,15 @@ impl Profiler for Rejit {
             }
         }));
         println!("SDK_INITIALIZED runtime={}", ctx.runtime_info().version);
-        Ok(())
+        Ok(Self { sender })
     }
     fn jit_compilation_started(&self, ctx: &JitContext<'_>, _: JitCompilationStarted) -> Result {
         if let Ok(method) = ctx.method()
             && method.type_name.as_str() == "RuntimeFixture.Program"
             && method.name.as_str() == "Target"
-            && let Some(sender) = self.sender.lock().unwrap().take()
         {
-            let _ = sender.try_send((method.module_id, method.token));
+            // The worker requests one ReJIT; a full or closed channel means it already has its method.
+            let _ = self.sender.try_send((method.module_id, method.token));
         }
         Ok(())
     }
