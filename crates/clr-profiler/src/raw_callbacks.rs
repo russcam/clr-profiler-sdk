@@ -97,6 +97,48 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     fn rejit_compilation_finished(&self, event: crate::RejitCompilationFinished) -> Result {
         Ok(())
     }
+    /// Observe an event of a session that the profiler started with [`ProfilerContext::start_event_pipe_session`](crate::ProfilerContext::start_event_pipe_session).
+    ///
+    /// The callback runs on the thread that writes the event, inside the write, wherever the
+    /// writer is: it can be inside a garbage collection or hold locks of the runtime. Do
+    /// little here, do not block, and do not wait for another thread. The context names
+    /// the provider; an [`EventPipeEvent`](crate::EventPipeEvent) can be written and an
+    /// [`ObjectHandle`](crate::ObjectHandle) destroyed from here.
+    ///
+    /// # Reports from inside the SDK
+    ///
+    /// The runtime delivers an event from inside the call that writes it. The SDK does not
+    /// call the profiler from inside an operation of the SDK on the same thread, so this
+    /// callback is not made for an event that
+    /// [`EventPipeEvent::write`](crate::EventPipeEvent::write) writes, nor for an event that
+    /// the runtime writes on the calling thread while it carries out any other operation of
+    /// the SDK. The events of every other writer arrive.
+    fn event_pipe_event_delivered(
+        &self,
+        context: &crate::EventPipeContext<'_>,
+        event: crate::EventPipeEventDelivered<'_>,
+    ) -> Result {
+        Ok(())
+    }
+    /// Observe a new EventPipe provider. Enable [`EventMask::EVENT_PIPE`](crate::EventMask::EVENT_PIPE) at startup.
+    ///
+    /// The context names the provider. The providers that exist before the profiler loads,
+    /// which include those of the runtime, are not reported.
+    ///
+    /// # Reports from inside the SDK
+    ///
+    /// The runtime reports a provider from inside the call that creates it. The SDK does
+    /// not call the profiler from inside an operation of the SDK on the same thread, so
+    /// this callback is not made for a provider that
+    /// [`ProfilerContext::create_event_pipe_provider`](crate::ProfilerContext::create_event_pipe_provider)
+    /// creates.
+    fn event_pipe_provider_created(
+        &self,
+        context: &crate::EventPipeContext<'_>,
+        event: crate::EventPipeProviderCreated,
+    ) -> Result {
+        Ok(())
+    }
     /// Called when an application domain creation has begun and ended.
     /// The ID is not valid for any information request until the Finished
     /// event is called.
@@ -2088,78 +2130,6 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     unsafe fn raw_dynamic_method_unloaded(
         &self,
         functionId: <FunctionID as AbiTransferable>::Abi,
-    ) -> Result {
-        Ok(())
-    }
-    /// This event is triggered whenever an EventPipe event is configured to be delivered.
-    ///
-    /// Documentation Note: All pointers are only valid during the callback
-    ///
-    /// Native contract: [ICorProfilerCallback10::EventPipeEventDelivered](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/inc/corprof.idl#L2623).
-    ///
-    /// # Parameters
-    ///
-    /// - `provider`: Native declaration: `[in] EVENTPIPE_PROVIDER provider`.
-    /// - `eventId`: Native declaration: `[in] DWORD eventId`.
-    /// - `eventVersion`: Native declaration: `[in] DWORD eventVersion`.
-    /// - `cbMetadataBlob`: Native declaration: `[in] ULONG cbMetadataBlob`.
-    /// - `metadataBlob`: Native declaration: `[in, size_is(cbMetadataBlob)] LPCBYTE metadataBlob`.
-    /// - `cbEventData`: Native declaration: `[in] ULONG cbEventData`.
-    /// - `eventData`: Native declaration: `[in, size_is(cbEventData)] LPCBYTE eventData`.
-    /// - `pActivityId`: Native declaration: `[in] LPCGUID pActivityId`.
-    /// - `pRelatedActivityId`: Native declaration: `[in] LPCGUID pRelatedActivityId`.
-    /// - `eventThread`: Native declaration: `[in] ThreadID eventThread`.
-    /// - `numStackFrames`: Native declaration: `[in] ULONG numStackFrames`.
-    /// - `stackFrames`: Native declaration: `[in, length_is(numStackFrames)] UINT_PTR stackFrames[]`.
-    ///
-    /// # Reports from inside the SDK
-    ///
-    /// The runtime also makes this callback from inside the call that causes it, on
-    /// the calling thread. The SDK does not call this method on a thread that is
-    /// inside one of its own native operations, so the profiler is not told of
-    /// an event that [`EventPipeEvent::write`](crate::EventPipeEvent::write) writes.
-    ///
-    /// # Safety
-    /// Arguments are valid only for this callback. Obey the official thread/GC rules.
-    #[allow(unused_variables)]
-    unsafe fn raw_event_pipe_event_delivered(
-        &self,
-        provider: <EVENTPIPE_PROVIDER as AbiTransferable>::Abi,
-        eventId: <DWORD as AbiTransferable>::Abi,
-        eventVersion: <DWORD as AbiTransferable>::Abi,
-        cbMetadataBlob: <ULONG as AbiTransferable>::Abi,
-        metadataBlob: <LPCBYTE as AbiTransferable>::Abi,
-        cbEventData: <ULONG as AbiTransferable>::Abi,
-        eventData: <LPCBYTE as AbiTransferable>::Abi,
-        pActivityId: <LPCGUID as AbiTransferable>::Abi,
-        pRelatedActivityId: <LPCGUID as AbiTransferable>::Abi,
-        eventThread: <ThreadID as AbiTransferable>::Abi,
-        numStackFrames: <ULONG as AbiTransferable>::Abi,
-        stackFrames: <*mut UINT_PTR as AbiTransferable>::Abi,
-    ) -> Result {
-        Ok(())
-    }
-    /// Native ICorProfilerCallback10::EventPipeProviderCreated.
-    ///
-    /// Native contract: [ICorProfilerCallback10::EventPipeProviderCreated](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/inc/corprof.idl#L2637).
-    ///
-    /// # Parameters
-    ///
-    /// - `provider`: Native declaration: `[in] EVENTPIPE_PROVIDER provider`.
-    ///
-    /// # Reports from inside the SDK
-    ///
-    /// The runtime also makes this callback from inside the call that causes it, on
-    /// the calling thread. The SDK does not call this method on a thread that is
-    /// inside one of its own native operations, so the profiler is not told of
-    /// a provider that [`ProfilerContext::create_event_pipe_provider`](crate::ProfilerContext::create_event_pipe_provider) creates.
-    ///
-    /// # Safety
-    /// Arguments are valid only for this callback. Obey the official thread/GC rules.
-    #[allow(unused_variables)]
-    unsafe fn raw_event_pipe_provider_created(
-        &self,
-        provider: <EVENTPIPE_PROVIDER as AbiTransferable>::Abi,
     ) -> Result {
         Ok(())
     }

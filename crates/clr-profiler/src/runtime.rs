@@ -9,9 +9,11 @@ use std::{ffi::c_void, fmt, marker::PhantomData, mem::ManuallyDrop, ptr, sync::A
 mod assemblies;
 #[cfg(feature = "il")]
 mod assembly_loader;
+mod event_payload;
 mod event_pipe;
+mod event_session;
 #[cfg(test)]
-mod fake;
+pub(crate) mod fake;
 mod gate;
 mod handles;
 #[cfg(feature = "il")]
@@ -20,9 +22,11 @@ mod modules;
 pub use assemblies::{AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, AssemblyVersion};
 #[cfg(feature = "il")]
 pub use assembly_loader::{AssemblyLoader, AssemblyLoaderOptions};
+pub use event_payload::EventPayload;
 pub use event_pipe::{
     EventDefinition, EventField, EventPipeEvent, EventPipeProvider, EventType, EventValue,
 };
+pub use event_session::{EventPipeContext, EventPipeProviderConfig, EventPipeSession};
 #[cfg(test)]
 pub(crate) use gate::as_inside_operation;
 pub(crate) use gate::inside_operation;
@@ -67,8 +71,8 @@ pub struct Capabilities {
     pub high_event_mask: bool,
     /// Whether `ICorProfilerInfo13` is available, which makes object handles.
     pub object_handles: bool,
-    /// Whether `ICorProfilerInfo12` is available, which makes EventPipe providers and
-    /// writes their events.
+    /// Whether `ICorProfilerInfo12` is available, which makes EventPipe providers,
+    /// writes their events and starts sessions.
     pub event_pipe: bool,
 }
 

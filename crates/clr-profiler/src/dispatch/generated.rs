@@ -1540,22 +1540,20 @@ unsafe extern "system" fn event_pipe_event_delivered<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.unless_reentrant(|user| {
-            user.raw_event_pipe_event_delivered(
-                provider,
-                eventId,
-                eventVersion,
-                cbMetadataBlob,
-                metadataBlob,
-                cbEventData,
-                eventData,
-                pActivityId,
-                pRelatedActivityId,
-                eventThread,
-                numStackFrames,
-                stackFrames,
-            )
-        })
+        object.event_delivered(
+            provider,
+            eventId,
+            eventVersion,
+            cbMetadataBlob,
+            metadataBlob,
+            cbEventData,
+            eventData,
+            pActivityId,
+            pRelatedActivityId,
+            eventThread,
+            numStackFrames,
+            stackFrames,
+        )
     })
 }
 unsafe extern "system" fn event_pipe_provider_created<P: Profiler>(
@@ -1565,11 +1563,7 @@ unsafe extern "system" fn event_pipe_provider_created<P: Profiler>(
     // SAFETY: CLR calls the vtable with this live COM object's first field.
     let object = unsafe { &*this.as_ptr().cast::<Object<P>>() };
 
-    // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
-    // arguments and borrowed interfaces remain valid until this call returns.
-    object.invoke(false, || unsafe {
-        object.unless_reentrant(|user| user.raw_event_pipe_provider_created(provider))
-    })
+    object.invoke(false, || object.provider_created(provider))
 }
 impl<P: Profiler> Object<P> {
     pub(super) const ICORPROFILERCALLBACK10: ICorProfilerCallback10VTable =

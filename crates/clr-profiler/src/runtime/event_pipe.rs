@@ -331,7 +331,7 @@ impl Encode for &str {
 }
 
 /// The file time of the Unix epoch: the 100 nanosecond intervals from 1601 to 1970.
-const UNIX_EPOCH_FILE_TIME: i128 = 116_444_736_000_000_000;
+pub(super) const UNIX_EPOCH_FILE_TIME: i128 = 116_444_736_000_000_000;
 /// The file time of the last instant that a .NET `DateTime` holds, at the end of the
 /// year 9999: its largest tick count less the ticks from the year 1 to the year 1601.
 const LAST_FILE_TIME: i128 = 3_155_378_975_999_999_999 - 504_911_232_000_000_000;
@@ -548,7 +548,7 @@ fn encode(values: &[EventValue<'_>], buffer: &mut [u8]) {
 }
 
 /// A name as the runtime takes it: UTF-16 with a terminating zero unit.
-fn native_name(name: &str) -> Result<Vec<u16>> {
+pub(super) fn native_name(name: &str) -> Result<Vec<u16>> {
     if name.is_empty() {
         return Err(Error::InvalidInput("an EventPipe name is empty"));
     }
@@ -685,7 +685,7 @@ impl ProfilerContext<'_> {
     ///
     /// The runtime tells a profiler that monitors EventPipe about every new provider.
     /// It is not told about this one, which it has just been given; see
-    /// [`Profiler::raw_event_pipe_provider_created`](crate::Profiler::raw_event_pipe_provider_created).
+    /// [`Profiler::event_pipe_provider_created`](crate::Profiler::event_pipe_provider_created).
     ///
     /// # Errors
     /// [`Error::Unsupported`] on a runtime without EventPipe for profilers, which .NET 5
@@ -797,7 +797,8 @@ impl EventPipeEvent {
     /// The runtime delivers an event to the sessions of profilers on the thread that
     /// writes it, before the call returns. A profiler is not told about an event that
     /// it writes here; see
-    /// [`Profiler::raw_event_pipe_event_delivered`](crate::Profiler::raw_event_pipe_event_delivered).
+    /// [`Profiler::event_pipe_event_delivered`](crate::Profiler::event_pipe_event_delivered).
+    /// An event can be written from inside that callback.
     ///
     /// # Errors
     /// [`Error::InvalidInput`] if the values are not those of the fields: a different

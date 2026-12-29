@@ -289,53 +289,225 @@ fn a_profiler_is_not_told_about_the_handles_that_the_sdk_makes_for_it() {
     assert_eq!(can_unload(), 0);
 }
 
+/// An event as the profiler received it, with what its context said.
+#[derive(Debug, PartialEq)]
+struct Delivered {
+    context: EventPipeProviderId,
+    provider: EventPipeProviderId,
+    event_id: u32,
+    event_version: u32,
+    metadata: Vec<u8>,
+    data: Vec<u8>,
+    activity_id: Option<sys::GUID>,
+    related_activity_id: Option<sys::GUID>,
+    thread: crate::ThreadId,
+    stack: Vec<usize>,
+    /// The first value of the payload and the name in the description, as the readers
+    /// of the event give them.
+    read: (Result<u32>, Result<String>),
+}
 #[derive(Default)]
 struct EventPipeReports {
-    created: AtomicUsize,
-    delivered: AtomicUsize,
+    created: std::sync::Mutex<Vec<(EventPipeProviderId, EventPipeProviderId)>>,
+    delivered: std::sync::Mutex<Vec<Delivered>>,
 }
 impl Profiler for EventPipeReports {
     fn initialize(_: &ProfilerContext<'_>) -> Result<Self> {
         Ok(Self::default())
     }
-    unsafe fn raw_event_pipe_provider_created(&self, _: usize) -> Result {
-        self.created.fetch_add(1, Ordering::Relaxed);
+    fn event_pipe_provider_created(
+        &self,
+        context: &EventPipeContext<'_>,
+        event: crate::EventPipeProviderCreated,
+    ) -> Result {
+        assert!(!crate::runtime::inside_operation());
+        self.created
+            .lock()
+            .unwrap()
+            .push((context.provider(), event.provider));
         Ok(())
     }
-    unsafe fn raw_event_pipe_event_delivered(
+    fn event_pipe_event_delivered(
         &self,
-        _: usize,
-        _: u32,
-        _: u32,
-        _: u32,
-        _: *const u8,
-        _: u32,
-        _: *const u8,
-        _: *const sys::GUID,
-        _: *const sys::GUID,
-        _: usize,
-        _: u32,
-        _: *mut usize,
+        context: &EventPipeContext<'_>,
+        event: crate::EventPipeEventDelivered<'_>,
     ) -> Result {
-        self.delivered.fetch_add(1, Ordering::Relaxed);
+        assert!(!crate::runtime::inside_operation());
+        let mut description = event.description();
+        let name = description.u32().and_then(|_| description.string());
+        self.delivered.lock().unwrap().push(Delivered {
+            context: context.provider(),
+            provider: event.provider,
+            event_id: event.event_id,
+            event_version: event.event_version,
+            metadata: event.metadata.to_vec(),
+            data: event.data.to_vec(),
+            activity_id: event.activity_id,
+            related_activity_id: event.related_activity_id,
+            thread: event.thread,
+            stack: event.stack.to_vec(),
+            read: (event.payload().u32(), name),
+        });
         Ok(())
     }
 }
+
+/// A profiling interface that no test calls, for the runtime of a callback context.
+fn uncalled_runtime() -> (Box<crate::runtime::fake::Object>, Runtime) {
+    use crate::runtime::fake;
+    static TABLE: OnceLock<Box<fake::Table>> = OnceLock::new();
+    // SAFETY: no function is written to the table.
+    let table = TABLE.get_or_init(|| unsafe { fake::table(|_| {}) });
+    let object = Box::new(fake::Object::new(table));
+    // SAFETY: the object is its own fake, and the caller keeps it for as long as the
+    // runtime.
+    let runtime = unsafe { crate::runtime::fake::Object::runtime(&*object, true) };
+    (object, runtime)
+}
+
+/// An object that `Initialize` has given a profiler and a runtime, with the fake that
+/// the runtime refers to.
+fn event_pipe_object() -> (
+    *mut Object<EventPipeReports>,
+    Box<crate::runtime::fake::Object>,
+) {
+    let (fake, runtime) = uncalled_runtime();
+    let object = initialized(EventPipeReports::default());
+    assert!(object.runtime.set(runtime).is_ok());
+    (Box::into_raw(object), fake)
+}
+
+#[test]
+fn an_event_reaches_the_profiler_as_the_runtime_delivers_it() {
+    let _serial = TEST_LOCK.lock().unwrap();
+    let (object, _fake) = event_pipe_object();
+    let this = NonNull::new(object.cast()).unwrap();
+    let table = &Object::<EventPipeReports>::ICORPROFILERCALLBACK10;
+    let activity = parse_guid("176FBED1-A55C-4796-98CA-A9DA0EF883E7");
+    let related = parse_guid("B74E3B42-182D-4E43-89C0-37E954B81820");
+    // The number of the event and its name, as a description starts.
+    let metadata = [3, 0, 0, 0, b'H', 0, b'i', 0, 0, 0];
+    let data = [7, 0, 0, 0, 9];
+    let mut stack = [0x1000_usize, 0x2000, 0x3000];
+    // SAFETY: the object is live, and every buffer holds what its count says.
+    unsafe {
+        let delivered = (table.EventPipeEventDelivered)(
+            this,
+            0x10,
+            3,
+            2,
+            metadata.len() as u32,
+            metadata.as_ptr(),
+            data.len() as u32,
+            data.as_ptr(),
+            &activity,
+            &related,
+            0x77,
+            stack.len() as u32,
+            stack.as_mut_ptr(),
+        );
+        assert_eq!(delivered, 0);
+        // An event without a description, values, activities, a thread or a stack. The
+        // runtime gives no buffer where it gives no count.
+        let delivered = (table.EventPipeEventDelivered)(
+            this,
+            0x20,
+            1,
+            0,
+            0,
+            ptr::null(),
+            0,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            0,
+            ptr::null_mut(),
+        );
+        assert_eq!(delivered, 0);
+        // A count without a buffer is not read, and the profiler is not called.
+        let invalid = Error::InvalidNativeData("").hresult();
+        for (metadata_length, data_length, frames) in [(1, 0, 0), (0, 1, 0), (0, 0, 1)] {
+            let delivered = (table.EventPipeEventDelivered)(
+                this,
+                0x30,
+                1,
+                0,
+                metadata_length,
+                ptr::null(),
+                data_length,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                frames,
+                ptr::null_mut(),
+            );
+            assert_eq!(delivered, invalid);
+        }
+        assert_eq!((table.EventPipeProviderCreated)(this, 0x40), 0);
+
+        let user = (*object).user().unwrap();
+        let id = EventPipeProviderId::from_raw;
+        assert_eq!(
+            *user.delivered.lock().unwrap(),
+            [
+                Delivered {
+                    context: id(0x10),
+                    provider: id(0x10),
+                    event_id: 3,
+                    event_version: 2,
+                    metadata: metadata.to_vec(),
+                    data: data.to_vec(),
+                    activity_id: Some(activity),
+                    related_activity_id: Some(related),
+                    thread: crate::ThreadId::from_raw(0x77),
+                    stack: stack.to_vec(),
+                    read: (Ok(7), Ok("Hi".into())),
+                },
+                Delivered {
+                    context: id(0x20),
+                    provider: id(0x20),
+                    event_id: 1,
+                    event_version: 0,
+                    metadata: vec![],
+                    data: vec![],
+                    activity_id: None,
+                    related_activity_id: None,
+                    thread: crate::ThreadId::from_raw(0),
+                    stack: vec![],
+                    read: (
+                        Err(Error::InvalidNativeData(
+                            "an EventPipe payload ends inside a value"
+                        )),
+                        Err(Error::InvalidNativeData(
+                            "an EventPipe payload ends inside a value"
+                        )),
+                    ),
+                },
+            ]
+        );
+        assert_eq!(*user.created.lock().unwrap(), [(id(0x40), id(0x40))]);
+        assert_eq!(object_release::<EventPipeReports>(this.cast()), 0);
+    }
+    assert_eq!(can_unload(), 0);
+}
+
 #[test]
 fn a_profiler_is_not_told_about_the_providers_and_events_that_the_sdk_makes_for_it() {
     let _serial = TEST_LOCK.lock().unwrap();
-    let object = Box::into_raw(initialized(EventPipeReports::default()));
+    let (object, _fake) = event_pipe_object();
     let this = NonNull::new(object.cast()).unwrap();
     let table = &Object::<EventPipeReports>::ICORPROFILERCALLBACK10;
     let counts = || {
         // SAFETY: the test owns the reference that keeps the object alive.
         let user = unsafe { (*object).user().unwrap() };
         (
-            user.created.load(Ordering::Relaxed),
-            user.delivered.load(Ordering::Relaxed),
+            user.created.lock().unwrap().len(),
+            user.delivered.lock().unwrap().len(),
         )
     };
-    // SAFETY: the object is live, and the callbacks only count.
+    // SAFETY: the object is live, and the callbacks only record.
     let report = |this| unsafe {
         assert_eq!((table.EventPipeProviderCreated)(this, 0x10), 0);
         let (none, id) = (ptr::null(), ptr::null());

@@ -4,7 +4,8 @@
 //! Implementation detail of export_profiler!, exposed only for macro expansion.
 use crate::sys::{AbiTransferable, Interface};
 use crate::{
-    ClassId, Error, FunctionId, ModuleId, ObjectId, Profiler, Result, Token, runtime::*, sys,
+    ClassId, Error, EventPipeProviderId, FunctionId, ModuleId, ObjectId, Profiler, Result, Token,
+    runtime::*, sys,
 };
 use std::{
     ffi::c_void,
@@ -34,6 +35,24 @@ const ICLASSFACTORY: sys::GUID = parse_guid("00000001-0000-0000-C000-00000000004
 const NOT_INITIALIZED: Error = Error::InvalidState("the profiler is not initialized");
 /// The CLR called `Initialize` on an object that already holds a runtime or a profiler.
 const ALREADY_INITIALIZED: Error = Error::InvalidState("the profiler is already initialized");
+
+/// The `count` elements at `pointer`, which may be null when there are none.
+///
+/// # Safety
+/// A pointer that is not null points to `count` initialized elements that live, and
+/// are not written, for `'a`.
+unsafe fn borrowed<'a, T>(pointer: *const T, count: u32) -> Result<&'a [T]> {
+    if count == 0 {
+        return Ok(&[]);
+    }
+    if pointer.is_null() || !pointer.is_aligned() {
+        return Err(Error::InvalidNativeData(
+            "an EventPipe buffer is null or misaligned and its count is not zero",
+        ));
+    }
+    // SAFETY: the caller says so, and the pointer is aligned and not null.
+    Ok(unsafe { std::slice::from_raw_parts(pointer, count as usize) })
+}
 
 pub const fn parse_guid(text: &str) -> sys::GUID {
     let bytes = text.as_bytes();
@@ -170,6 +189,71 @@ impl<P: Profiler> Object<P> {
             return Ok(());
         }
         tell(self.user()?)
+    }
+    /// The provider and the event are those of the callback, and so are the buffers,
+    /// which hold as many elements as their counts say.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the arguments are those of the native callback"
+    )]
+    unsafe fn event_delivered(
+        &self,
+        provider: usize,
+        event_id: u32,
+        event_version: u32,
+        metadata_length: u32,
+        metadata: *const u8,
+        data_length: u32,
+        data: *const u8,
+        activity: *const sys::GUID,
+        related: *const sys::GUID,
+        thread: usize,
+        frames: u32,
+        stack: *const usize,
+    ) -> Result {
+        // The runtime delivers an event from inside the call that writes it, on the
+        // writing thread. An event that an operation of the SDK makes the runtime
+        // write is not passed on: the profiler is not called under the gate.
+        if crate::runtime::inside_operation() {
+            return Ok(());
+        }
+        let user = self.user()?;
+        let provider = EventPipeProviderId::from_raw(provider);
+        let context = EventPipeContext {
+            runtime: self.runtime()?,
+            provider,
+            _scope: PhantomData,
+        };
+        // SAFETY: the runtime supplies each buffer with its count, and each activity
+        // as null or one live GUID, for the length of this callback.
+        let event = unsafe {
+            crate::EventPipeEventDelivered {
+                provider,
+                event_id,
+                event_version,
+                metadata: borrowed(metadata, metadata_length)?,
+                data: borrowed(data, data_length)?,
+                activity_id: activity.as_ref().copied(),
+                related_activity_id: related.as_ref().copied(),
+                thread: crate::ThreadId::from_raw(thread),
+                stack: borrowed(stack, frames)?,
+            }
+        };
+        user.event_pipe_event_delivered(&context, event)
+    }
+    fn provider_created(&self, provider: usize) -> Result {
+        // The runtime reports a provider from inside the call that creates it.
+        if crate::runtime::inside_operation() {
+            return Ok(());
+        }
+        let provider = EventPipeProviderId::from_raw(provider);
+        let context = EventPipeContext {
+            runtime: self.runtime()?,
+            provider,
+            _scope: PhantomData,
+        };
+        self.user()?
+            .event_pipe_provider_created(&context, crate::EventPipeProviderCreated { provider })
     }
     fn exception(&self, object: usize) -> Result {
         let object = ObjectId::from_raw(object);

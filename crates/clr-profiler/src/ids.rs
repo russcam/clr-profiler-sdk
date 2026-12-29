@@ -85,6 +85,10 @@ id! {
     ModuleId
 }
 id! {
+    /// A CLR `ThreadID`, identifying a thread that the runtime knows.
+    ThreadId
+}
+id! {
     /// A CLR `ObjectID`, identifying a managed object only for the duration of the callback that delivered it.
     ///
     /// Objects move during garbage collection, so the value is stale once the callback returns.

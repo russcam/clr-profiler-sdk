@@ -22,14 +22,17 @@ pub use error::{Error, Result};
 pub use event_mask::EventMask;
 pub use events::*;
 pub use hresult::HResult;
-pub use ids::{AssemblyId, ClassId, EventPipeProviderId, FunctionId, ModuleId, ObjectId, RejitId};
+pub use ids::{
+    AssemblyId, ClassId, EventPipeProviderId, FunctionId, ModuleId, ObjectId, RejitId, ThreadId,
+};
 pub use raw_callbacks::Profiler;
 #[cfg(feature = "il")]
 pub use runtime::{AssemblyLoader, AssemblyLoaderOptions};
 pub use runtime::{
     AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, AssemblyVersion, Capabilities,
-    ClassInfo, EventDefinition, EventField, EventPipeEvent, EventPipeProvider, EventType,
-    EventValue, HandleKind, JitContext, MetadataScopeInfo, MethodInfo, ModuleContext, ModuleInfo,
+    ClassInfo, EventDefinition, EventField, EventPayload, EventPipeContext, EventPipeEvent,
+    EventPipeProvider, EventPipeProviderConfig, EventPipeSession, EventType, EventValue,
+    HandleKind, JitContext, MetadataScopeInfo, MethodInfo, ModuleContext, ModuleInfo,
     ModuleMetadata, ObjectContext, ObjectHandle, ProfilerContext, RejitContext, RejitRequester,
     RuntimeInfo, StackFrame, StackSnapshotSummary, TypeInfo,
 };
@@ -108,9 +111,9 @@ macro_rules! export_profiler {
 /// ```
 pub mod prelude {
     pub use crate::{
-        EventMask, ExceptionThrown, GarbageCollectionStarted, JitCompilationFinished,
-        JitCompilationStarted, JitContext, ModuleContext, ModuleLoadFinished, ObjectAllocated,
-        ObjectContext, Profiler, ProfilerContext, RejitCompilationFinished, RejitContext,
-        export_profiler,
+        EventMask, EventPipeContext, EventPipeEventDelivered, EventPipeProviderCreated,
+        ExceptionThrown, GarbageCollectionStarted, JitCompilationFinished, JitCompilationStarted,
+        JitContext, ModuleContext, ModuleLoadFinished, ObjectAllocated, ObjectContext, Profiler,
+        ProfilerContext, RejitCompilationFinished, RejitContext, export_profiler,
     };
 }

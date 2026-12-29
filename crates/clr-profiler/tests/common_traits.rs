@@ -6,12 +6,14 @@
 use clr_profiler::{
     AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, AssemblyVersion, Capabilities,
     ClassInfo, CollectedGenerations, Error, EventDefinition, EventField, EventLevel, EventMask,
-    EventPipeEvent, EventPipeProvider, EventPipeProviderId, EventType, EventValue, ExceptionThrown,
-    FunctionId, GarbageCollectionStarted, GcGeneration, GcReason, HResult, HandleKind,
-    JitCompilationFinished, JitCompilationStarted, JitContext, MetadataScopeInfo, MethodInfo,
-    ModuleContext, ModuleId, ModuleInfo, ModuleLoadFinished, ModuleMetadata, ObjectAllocated,
-    ObjectContext, ObjectHandle, ProfilerContext, RejitCompilationFinished, RejitContext,
-    RejitRequester, RuntimeInfo, RuntimeKind, StackFrame, StackSnapshotSummary, Token, TypeInfo,
+    EventPayload, EventPipeContext, EventPipeEvent, EventPipeEventDelivered, EventPipeProvider,
+    EventPipeProviderConfig, EventPipeProviderCreated, EventPipeProviderId, EventPipeSession,
+    EventType, EventValue, ExceptionThrown, FunctionId, GarbageCollectionStarted, GcGeneration,
+    GcReason, HResult, HandleKind, JitCompilationFinished, JitCompilationStarted, JitContext,
+    MetadataScopeInfo, MethodInfo, ModuleContext, ModuleId, ModuleInfo, ModuleLoadFinished,
+    ModuleMetadata, ObjectAllocated, ObjectContext, ObjectHandle, ProfilerContext,
+    RejitCompilationFinished, RejitContext, RejitRequester, RuntimeInfo, RuntimeKind, StackFrame,
+    StackSnapshotSummary, ThreadId, Token, TypeInfo,
 };
 use std::{collections::HashSet, fmt::Debug, hash::Hash};
 
@@ -34,12 +36,15 @@ fn every_public_type_implements_the_traits_of_its_kind() {
     scope::<ObjectHandle>();
     scope::<EventPipeProvider<'_>>();
     scope::<EventPipeEvent>();
+    scope::<EventPipeSession>();
+    scope::<EventPipeContext<'_>>();
 
-    // A handle and an event are the scopes that leave their callbacks, for any thread
-    // to use.
+    // A handle, an event and a session are the scopes that leave their callbacks, for
+    // any thread to use.
     fn shared<T: Send + Sync>() {}
     shared::<ObjectHandle>();
     shared::<EventPipeEvent>();
+    shared::<EventPipeSession>();
 
     // A value of an event is printable and comparable, and holds floats, which are
     // neither totally equal nor keys.
@@ -52,6 +57,11 @@ fn every_public_type_implements_the_traits_of_its_kind() {
     value::<EventDefinition<'_>>();
     value::<EventLevel>();
     value::<EventPipeProviderId>();
+    value::<EventPipeProviderConfig<'_>>();
+    value::<EventPipeProviderCreated>();
+    value::<EventPipeEventDelivered<'_>>();
+    value::<EventPayload<'_>>();
+    value::<ThreadId>();
     value::<JitCompilationStarted>();
     value::<JitCompilationFinished>();
     value::<ModuleLoadFinished>();

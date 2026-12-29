@@ -44,6 +44,14 @@ const SPECIAL: &[(&str, &str)] = &[
         "object.rejit_parameters(moduleId, methodId, pFunctionControl)",
     ),
     (
+        "EventPipeEventDelivered",
+        "object.event_delivered(provider, eventId, eventVersion, cbMetadataBlob, metadataBlob, cbEventData, eventData, pActivityId, pRelatedActivityId, eventThread, numStackFrames, stackFrames)",
+    ),
+    (
+        "EventPipeProviderCreated",
+        "object.provider_created(provider)",
+    ),
+    (
         "ReJITCompilationFinished",
         "object.user()?.rejit_compilation_finished(crate::RejitCompilationFinished { function_id: crate::FunctionId::from_raw(functionId), rejit_id: crate::RejitId::from_raw(rejitId), status: crate::HResult::from_raw(hrStatus) })",
     ),
@@ -61,14 +69,6 @@ const REENTRANT: &[(&str, &str)] = &[
     (
         "HandleDestroyed",
         "the destruction of an [`ObjectHandle`](crate::ObjectHandle)",
-    ),
-    (
-        "EventPipeEventDelivered",
-        "an event that [`EventPipeEvent::write`](crate::EventPipeEvent::write) writes",
-    ),
-    (
-        "EventPipeProviderCreated",
-        "a provider that [`ProfilerContext::create_event_pipe_provider`](crate::ProfilerContext::create_event_pipe_provider) creates",
     ),
 ];
 
@@ -103,6 +103,8 @@ const TRAIT: &[&str] = &[
     "    /// Observe collection completion. Keep work short while the runtime completes GC notifications.\n    fn garbage_collection_finished(&self) -> Result { Ok(()) }\n",
     "    /// Supply replacement IL for a requested method recompilation. The context is valid only during this callback.\n    fn get_rejit_parameters(&self, context: &crate::RejitContext<'_>) -> Result { Ok(()) }\n",
     "    /// Observe a completed ReJIT attempt; inspect its status to determine success.\n    fn rejit_compilation_finished(&self, event: crate::RejitCompilationFinished) -> Result { Ok(()) }\n",
+    "    /// Observe an event of a session that the profiler started with [`ProfilerContext::start_event_pipe_session`](crate::ProfilerContext::start_event_pipe_session).\n    ///\n    /// The callback runs on the thread that writes the event, inside the write, wherever the\n    /// writer is: it can be inside a garbage collection or hold locks of the runtime. Do\n    /// little here, do not block, and do not wait for another thread. The context names\n    /// the provider; an [`EventPipeEvent`](crate::EventPipeEvent) can be written and an\n    /// [`ObjectHandle`](crate::ObjectHandle) destroyed from here.\n    ///\n    /// # Reports from inside the SDK\n    ///\n    /// The runtime delivers an event from inside the call that writes it. The SDK does not\n    /// call the profiler from inside an operation of the SDK on the same thread, so this\n    /// callback is not made for an event that\n    /// [`EventPipeEvent::write`](crate::EventPipeEvent::write) writes, nor for an event that\n    /// the runtime writes on the calling thread while it carries out any other operation of\n    /// the SDK. The events of every other writer arrive.\n    fn event_pipe_event_delivered(&self, context: &crate::EventPipeContext<'_>, event: crate::EventPipeEventDelivered<'_>) -> Result { Ok(()) }\n",
+    "    /// Observe a new EventPipe provider. Enable [`EventMask::EVENT_PIPE`](crate::EventMask::EVENT_PIPE) at startup.\n    ///\n    /// The context names the provider. The providers that exist before the profiler loads,\n    /// which include those of the runtime, are not reported.\n    ///\n    /// # Reports from inside the SDK\n    ///\n    /// The runtime reports a provider from inside the call that creates it. The SDK does\n    /// not call the profiler from inside an operation of the SDK on the same thread, so\n    /// this callback is not made for a provider that\n    /// [`ProfilerContext::create_event_pipe_provider`](crate::ProfilerContext::create_event_pipe_provider)\n    /// creates.\n    fn event_pipe_provider_created(&self, context: &crate::EventPipeContext<'_>, event: crate::EventPipeProviderCreated) -> Result { Ok(()) }\n",
 ];
 
 const DISPATCH: &str = "#![allow(non_snake_case, unused_variables, clippy::too_many_arguments)]\nuse crate::{sys::*, Profiler};\nuse crate::sys::AbiTransferable;\nuse std::{ffi::c_void, ptr::NonNull};\nuse super::Object;\n";
@@ -257,7 +259,10 @@ pub(super) fn generate(root: &Path, contracts: &Contracts) -> Result<()> {
             let unsafe_call = special.is_none()
                 || matches!(
                     method.as_str(),
-                    "Initialize" | "GarbageCollectionStarted" | "GetReJITParameters"
+                    "Initialize"
+                        | "GarbageCollectionStarted"
+                        | "GetReJITParameters"
+                        | "EventPipeEventDelivered"
                 );
             let (safety, expression) = if unsafe_call {
                 (
