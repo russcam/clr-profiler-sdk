@@ -332,7 +332,12 @@ impl MethodEditor {
                         .flag
                         .contains(CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FILTER)
                     {
-                        Some(boundary(clause.class_token_or_filter_offset as usize)?)
+                        // A block may end where the code ends, and a filter has to
+                        // start on an instruction.
+                        match boundary(clause.class_token_or_filter_offset as usize)? {
+                            filter if filter == end => return Err(invalid),
+                            filter => Some(filter),
+                        }
                     } else {
                         None
                     },

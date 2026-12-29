@@ -687,6 +687,13 @@ fn a_malformed_exception_clause_is_reported_at_its_clause() {
     assert!(
         MethodEditor::parse(&small_section_body(&[small_clause(1, (0, 5), (6, 1), 5)])).is_ok()
     );
+    // The end of the code is where a block may end, and a filter has to start on an
+    // instruction.
+    let filter = small_clause(1, (0, 5), (6, 1), 7);
+    assert_eq!(
+        failure(MethodEditor::parse(&small_section_body(&[filter]))),
+        (ErrorKind::InvalidSectionHeader, Some(FIRST_CLAUSE))
+    );
     // A fat clause whose offset plus length does not fit 32 bits, for either block.
     let valid = fat_clause(0, (0, 5), (5, 1), 0);
     assert!(MethodEditor::parse(&fat_section_body(std::slice::from_ref(&valid))).is_ok());
