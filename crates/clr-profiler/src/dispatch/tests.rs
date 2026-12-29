@@ -557,6 +557,8 @@ fn a_profiler_is_not_told_about_the_providers_and_events_that_the_sdk_makes_for_
 struct Loading {
     object: crate::runtime::fake::Object,
     masks: std::sync::Mutex<Vec<(u32, u32)>>,
+    /// The waits of the requests to detach, which the fake accepts.
+    detaches: std::sync::Mutex<Vec<u32>>,
 }
 
 #[allow(
@@ -600,6 +602,16 @@ unsafe extern "system" fn set_event_mask(
     0
 }
 
+unsafe extern "system" fn request_detach(
+    this: NonNull<NonNull<sys::ICorProfilerInfo3VTable>>,
+    milliseconds: u32,
+) -> i32 {
+    // SAFETY: the test keeps the fake alive while a reference to it exists.
+    let fake: &Loading = unsafe { crate::runtime::fake::fake(this) };
+    fake.detaches.lock().unwrap().push(milliseconds);
+    0
+}
+
 impl Loading {
     fn new() -> Box<Self> {
         use crate::runtime::fake;
@@ -610,6 +622,7 @@ impl Loading {
             fake::table(|table| {
                 let third = table.cast::<sys::ICorProfilerInfo3VTable>();
                 (&raw mut (*third).GetRuntimeInformation).write(runtime_information);
+                (&raw mut (*third).RequestProfilerDetach).write(request_detach);
                 let fifth = table.cast::<sys::ICorProfilerInfo5VTable>();
                 (&raw mut (*fifth).SetEventMask2).write(set_event_mask);
             })
@@ -617,6 +630,7 @@ impl Loading {
         Box::new(Self {
             object: fake::Object::new(table),
             masks: std::sync::Mutex::default(),
+            detaches: std::sync::Mutex::default(),
         })
     }
 
@@ -764,5 +778,103 @@ fn an_attached_profiler_gets_the_data_of_the_request_and_the_events_that_attach_
         assert_eq!(object_release::<Attaching>(this.cast()), 0);
         assert_eq!(fake.object.references(), 0);
     }
+    assert_eq!(can_unload(), 0);
+}
+
+/// A profiler that asks to be detached when it is told of its second thread.
+struct Detaching {
+    detach: crate::DetachRequester,
+    threads: AtomicU32,
+    detached: AtomicU32,
+}
+static DETACHING_SHUTDOWNS: AtomicUsize = AtomicUsize::new(0);
+static DETACHING_DROPS: AtomicUsize = AtomicUsize::new(0);
+const DETACH_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+impl Drop for Detaching {
+    fn drop(&mut self) {
+        DETACHING_DROPS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+impl Profiler for Detaching {
+    fn initialize(context: &ProfilerContext<'_>) -> Result<Self> {
+        context.set_event_mask(EventMask::THREADS)?;
+        Ok(Self {
+            detach: context.detach_requester(),
+            threads: AtomicU32::new(0),
+            detached: AtomicU32::new(0),
+        })
+    }
+    unsafe fn raw_thread_created(&self, thread_id: usize) -> Result {
+        self.threads.fetch_add(1, Ordering::Relaxed);
+        if thread_id == 2 {
+            // SAFETY: nothing is unloaded in a test.
+            unsafe { self.detach.request_detach(DETACH_WAIT) }?;
+        }
+        Ok(())
+    }
+    fn detach_succeeded(&self) -> Result {
+        self.detached.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: nothing is unloaded in a test.
+        let late = unsafe { self.detach.request_detach(DETACH_WAIT) };
+        assert_eq!(late, Err(Error::Shutdown));
+        Ok(())
+    }
+    fn shutdown(&self) -> Result {
+        DETACHING_SHUTDOWNS.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_detached_profiler_is_told_once_and_then_neither_called_nor_shut_down() {
+    let _serial = TEST_LOCK.lock().unwrap();
+    let fake = Loading::new();
+    let object = Box::into_raw(Object::<Detaching>::new());
+    let this: NonNull<NonNull<sys::ICorProfilerCallbackVTable>> =
+        NonNull::new(object.cast()).unwrap();
+    let first = &Object::<Detaching>::ICORPROFILERCALLBACK;
+    let third = &Object::<Detaching>::ICORPROFILERCALLBACK3;
+    let counts = |object: *mut Object<Detaching>| {
+        // SAFETY: the test holds the reference that keeps the object alive.
+        let user = unsafe { (*object).user.get().unwrap() };
+        (
+            user.threads.load(Ordering::Relaxed),
+            user.detached.load(Ordering::Relaxed),
+        )
+    };
+    // SAFETY: the object and the fake are live until the release at the end.
+    unsafe {
+        assert_eq!((first.Initialize)(this, fake.unknown()), 0);
+        assert_eq!((first.ThreadCreated)(this, 1), 0);
+        assert!(fake.detaches.lock().unwrap().is_empty());
+
+        // The runtime accepts the request that the second thread makes. The SDK
+        // then refuses its own operations, and still passes on the callbacks that
+        // the runtime had under way.
+        assert_eq!((first.ThreadCreated)(this, 2), 0);
+        assert_eq!(*fake.detaches.lock().unwrap(), [500]);
+        assert!(matches!(
+            (*object).runtime().unwrap().operations_closed(),
+            Err(Error::Shutdown)
+        ));
+        assert_eq!((first.ThreadCreated)(this, 3), 0);
+        assert_eq!(counts(object), (3, 0));
+
+        // The runtime says that the profiler is detached, which is the last callback.
+        assert_eq!((third.ProfilerDetachSucceeded)(this.cast()), 0);
+        assert_eq!(counts(object), (3, 1));
+        assert_eq!((first.ThreadCreated)(this, 4), 0);
+        assert_eq!((third.ProfilerDetachSucceeded)(this.cast()), 0);
+        assert_eq!((first.Shutdown)(this), 0);
+        assert_eq!(counts(object), (3, 1));
+        assert_eq!(DETACHING_SHUTDOWNS.load(Ordering::Relaxed), 0);
+        assert_eq!(*fake.detaches.lock().unwrap(), [500]);
+
+        // The runtime releases the object, which drops the profiler and what it kept.
+        assert_eq!(DETACHING_DROPS.load(Ordering::Relaxed), 0);
+        assert_eq!(object_release::<Detaching>(this.cast()), 0);
+        assert_eq!(DETACHING_DROPS.load(Ordering::Relaxed), 1);
+    }
+    assert_eq!(fake.object.references(), 0);
     assert_eq!(can_unload(), 0);
 }

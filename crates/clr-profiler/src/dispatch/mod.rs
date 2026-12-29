@@ -201,6 +201,22 @@ impl<P: Profiler> Object<P> {
             Ok(())
         }
     }
+    /// The runtime calls this once, when it has waited for the callbacks of a profiler
+    /// that asked to be detached, and releases the object next.
+    fn detach_succeeded(&self) -> Result {
+        let was_active = self.active.swap(false, Ordering::AcqRel);
+        if let Some(runtime) = self.runtime.get() {
+            // A request of the SDK closed the gate without waiting, and one through a
+            // raw interface closed nothing. No lock that an operation needs is held
+            // here, so wait for what is still in the runtime.
+            runtime.shutdown();
+        }
+        if was_active && !self.disabled.load(Ordering::Acquire) {
+            self.user()?.detach_succeeded()
+        } else {
+            Ok(())
+        }
+    }
     fn allocated(&self, object: usize, class: usize) -> Result {
         let object = ObjectId::from_raw(object);
         let context = ObjectContext {

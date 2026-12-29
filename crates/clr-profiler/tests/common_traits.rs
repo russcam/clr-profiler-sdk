@@ -6,15 +6,15 @@
 use clr_profiler::{
     AllocationKind, AllocationSample, AllocationSampleSource, AllocationSampling, AssemblyMetadata,
     AssemblyReference, AssemblyReferenceKey, AssemblyVersion, Capabilities, ClassInfo,
-    CollectedGenerations, Error, EventDefinition, EventField, EventLevel, EventMask, EventPayload,
-    EventPipeContext, EventPipeEvent, EventPipeEventDelivered, EventPipeProvider,
-    EventPipeProviderConfig, EventPipeProviderCreated, EventPipeProviderId, EventPipeSession,
-    EventType, EventValue, ExceptionThrown, FunctionId, GarbageCollectionStarted, GcGeneration,
-    GcReason, HResult, HandleKind, JitCompilationFinished, JitCompilationStarted, JitContext,
-    MetadataScopeInfo, MethodInfo, ModuleContext, ModuleId, ModuleInfo, ModuleLoadFinished,
-    ModuleMetadata, ObjectAllocated, ObjectContext, ObjectHandle, ProfilerContext,
-    RejitCompilationFinished, RejitContext, RejitRequester, RuntimeInfo, RuntimeKind, StackFrame,
-    StackSnapshotSummary, ThreadId, Token, TypeInfo,
+    CollectedGenerations, DetachRequester, Error, EventDefinition, EventField, EventLevel,
+    EventMask, EventPayload, EventPipeContext, EventPipeEvent, EventPipeEventDelivered,
+    EventPipeProvider, EventPipeProviderConfig, EventPipeProviderCreated, EventPipeProviderId,
+    EventPipeSession, EventType, EventValue, ExceptionThrown, FunctionId, GarbageCollectionStarted,
+    GcGeneration, GcReason, HResult, HandleKind, JitCompilationFinished, JitCompilationStarted,
+    JitContext, MetadataScopeInfo, MethodInfo, ModuleContext, ModuleId, ModuleInfo,
+    ModuleLoadFinished, ModuleMetadata, ObjectAllocated, ObjectContext, ObjectHandle,
+    ProfilerContext, RejitCompilationFinished, RejitContext, RejitRequester, RuntimeInfo,
+    RuntimeKind, StackFrame, StackSnapshotSummary, ThreadId, Token, TypeInfo,
 };
 use std::{collections::HashSet, fmt::Debug, hash::Hash};
 
@@ -34,6 +34,7 @@ fn every_public_type_implements_the_traits_of_its_kind() {
     scope::<RejitContext<'_>>();
     scope::<ModuleMetadata<'_>>();
     scope::<RejitRequester>();
+    scope::<DetachRequester>();
     scope::<ObjectHandle>();
     scope::<EventPipeProvider<'_>>();
     scope::<EventPipeEvent>();
@@ -45,6 +46,7 @@ fn every_public_type_implements_the_traits_of_its_kind() {
     // any thread to use.
     fn shared<T: Send + Sync>() {}
     shared::<ObjectHandle>();
+    shared::<DetachRequester>();
     shared::<EventPipeEvent>();
     shared::<EventPipeSession>();
     shared::<AllocationSampling>();

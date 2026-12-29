@@ -10,6 +10,7 @@ mod allocation_sample;
 mod assemblies;
 #[cfg(feature = "il")]
 mod assembly_loader;
+mod detach;
 mod event_payload;
 mod event_pipe;
 mod event_session;
@@ -26,6 +27,7 @@ pub use allocation_sample::{
 pub use assemblies::{AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, AssemblyVersion};
 #[cfg(feature = "il")]
 pub use assembly_loader::{AssemblyLoader, AssemblyLoaderOptions};
+pub use detach::DetachRequester;
 pub use event_payload::EventPayload;
 pub use event_pipe::{
     EventDefinition, EventField, EventPipeEvent, EventPipeProvider, EventType, EventValue,
@@ -84,8 +86,12 @@ pub(crate) struct Runtime {
     /// Shared with the values that outlive a callback, which enter it like any other
     /// operation and are refused once shutdown has closed it; see decision 0006.
     operations: Arc<gate::Gate>,
+    /// Whether a thread is asking the runtime to detach the profiler, or has been
+    /// told that it will.
+    detaching: Arc<std::sync::atomic::AtomicBool>,
     pub info: sys::ICorProfilerInfo,
     pub info2: sys::ICorProfilerInfo2,
+    pub info3: sys::ICorProfilerInfo3,
     pub info4: Option<sys::ICorProfilerInfo4>,
     pub info5: Option<sys::ICorProfilerInfo5>,
     pub info12: Option<sys::ICorProfilerInfo12>,
@@ -122,6 +128,11 @@ pub(crate) unsafe fn query<I: Interface>(unknown: &sys::IUnknown) -> Result<I> {
 impl Runtime {
     pub(crate) fn shutdown(&self) {
         self.operations.close_and_wait();
+    }
+    /// Enter and leave the operation gate: an error once it has been closed.
+    #[cfg(test)]
+    pub(crate) fn operations_closed(&self) -> Result {
+        self.operations.enter().map(drop)
     }
     pub unsafe fn initialize(
         raw: <sys::IUnknown as AbiTransferable>::Abi,
@@ -199,8 +210,10 @@ impl Runtime {
         };
         Ok(Self {
             operations: Arc::default(),
+            detaching: Arc::default(),
             info,
             info2,
+            info3,
             info4,
             info5,
             info12,

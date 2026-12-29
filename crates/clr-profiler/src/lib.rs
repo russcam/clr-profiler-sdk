@@ -29,11 +29,11 @@ pub use raw_callbacks::Profiler;
 pub use runtime::{
     AllocationKind, AllocationSample, AllocationSampleSource, AllocationSampling, AssemblyMetadata,
     AssemblyReference, AssemblyReferenceKey, AssemblyVersion, Capabilities, ClassInfo,
-    EventDefinition, EventField, EventPayload, EventPipeContext, EventPipeEvent, EventPipeProvider,
-    EventPipeProviderConfig, EventPipeSession, EventType, EventValue, HandleKind, JitContext,
-    MetadataScopeInfo, MethodInfo, ModuleContext, ModuleInfo, ModuleMetadata, ObjectContext,
-    ObjectHandle, ProfilerContext, RejitContext, RejitRequester, RuntimeInfo, StackFrame,
-    StackSnapshotSummary, TypeInfo,
+    DetachRequester, EventDefinition, EventField, EventPayload, EventPipeContext, EventPipeEvent,
+    EventPipeProvider, EventPipeProviderConfig, EventPipeSession, EventType, EventValue,
+    HandleKind, JitContext, MetadataScopeInfo, MethodInfo, ModuleContext, ModuleInfo,
+    ModuleMetadata, ObjectContext, ObjectHandle, ProfilerContext, RejitContext, RejitRequester,
+    RuntimeInfo, StackFrame, StackSnapshotSummary, TypeInfo,
 };
 #[cfg(feature = "il")]
 pub use runtime::{AssemblyLoader, AssemblyLoaderOptions};

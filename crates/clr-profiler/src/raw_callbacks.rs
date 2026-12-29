@@ -80,6 +80,19 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     fn attach_complete(&self) -> Result {
         Ok(())
     }
+    /// The runtime has detached the profiler, after a request that [`DetachRequester::request_detach`](crate::DetachRequester::request_detach) made: this is the last callback.
+    ///
+    /// It runs on a thread of the runtime, when no thread of the application is inside a
+    /// callback. Every operation of the SDK has returned [`Error::Shutdown`](crate::Error::Shutdown)
+    /// since the request was accepted, and does so here. When this returns, the runtime
+    /// releases the callback object, which drops the profiler, and unloads the library: by
+    /// then no thread of the profiler may run its code.
+    ///
+    /// [`Profiler::shutdown`] is not called for a profiler that detaches. If the process
+    /// exits before the runtime gets here, neither callback is made.
+    fn detach_succeeded(&self) -> Result {
+        Ok(())
+    }
     /// Release profiler-owned resources after SDK native operations have drained. Other user callbacks may still overlap; do not call CLR APIs here.
     fn shutdown(&self) -> Result {
         Ok(())
@@ -1829,16 +1842,6 @@ pub trait Profiler: Send + Sync + Sized + 'static {
         &self,
         handleId: <GCHandleID as AbiTransferable>::Abi,
     ) -> Result {
-        Ok(())
-    }
-    /// Native ICorProfilerCallback3::ProfilerDetachSucceeded.
-    ///
-    /// Native contract: [ICorProfilerCallback3::ProfilerDetachSucceeded](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/inc/corprof.idl#L2349).
-    ///
-    /// # Safety
-    /// Arguments are valid only for this callback. Obey the official thread/GC rules.
-    #[allow(unused_variables)]
-    unsafe fn raw_profiler_detach_succeeded(&self) -> Result {
         Ok(())
     }
     /// Similar to JITCompilationStarted, except called when rejitting a method

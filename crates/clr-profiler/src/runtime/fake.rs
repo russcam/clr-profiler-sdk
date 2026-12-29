@@ -130,8 +130,10 @@ impl Object {
         unsafe {
             Runtime {
                 operations: Arc::default(),
+                detaching: Arc::default(),
                 info: Self::interface(fake),
                 info2: Self::interface(fake),
+                info3: Self::interface(fake),
                 info4: None,
                 info5: None,
                 info12: newer.then(|| Self::interface(fake)),

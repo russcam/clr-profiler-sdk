@@ -1237,11 +1237,7 @@ unsafe extern "system" fn profiler_detach_succeeded<P: Profiler>(
     // SAFETY: CLR calls the vtable with this live COM object's first field.
     let object = unsafe { &*this.as_ptr().cast::<Object<P>>() };
 
-    // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
-    // arguments and borrowed interfaces remain valid until this call returns.
-    object.invoke(false, || unsafe {
-        object.user()?.raw_profiler_detach_succeeded()
-    })
+    object.invoke(true, || object.detach_succeeded())
 }
 impl<P: Profiler> Object<P> {
     pub(super) const ICORPROFILERCALLBACK3: ICorProfilerCallback3VTable =
