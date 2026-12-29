@@ -11,8 +11,8 @@
 use crate::{Result, cli::VerifyIlArgs, process as p, support};
 use clr_profiler_il::{
     ControlFlow, CorExceptionFlag, ExceptionRegion, Incoming, InsertPolicy, Instruction, Label,
-    Method, MethodEditor, Opcode, OpcodeKind, Operand, Probe, RegionKind, RegionMembership,
-    Section, Signature, SingleByte, Token, decode_instructions,
+    LocalSignature, Method, MethodEditor, Opcode, OpcodeKind, Operand, Probe, RegionKind,
+    RegionMembership, Section, Signature, SingleByte, Token, decode_instructions,
 };
 use serde_json::{Value, json};
 use std::{
@@ -27,8 +27,37 @@ const TOOL: &str = "IlVerifyTool";
 const PROBE: &str = "IlVerifyFixture.Probes::Hit";
 const HITS: &str = "HITS=";
 
-type Edit =
-    fn(&Probes, &Shape, &mut MethodEditor) -> std::result::Result<(), clr_profiler_il::Error>;
+type Edit = fn(
+    &Probes,
+    &Shape,
+    Option<ResultLocal>,
+    &mut MethodEditor,
+) -> std::result::Result<(), clr_profiler_il::Error>;
+
+/// A local for what a method returns, which a method that returns nothing does not have.
+///
+/// No body has the local as it is compiled. A rewrite that needs it gives the body the
+/// signature, and that signature then goes into the copy of the fixture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ResultLocal {
+    /// The index of the local, after the locals that the body has.
+    index: u16,
+    /// The token that the signature with the local gets when a body takes it.
+    signature: Token,
+}
+
+impl ResultLocal {
+    /// Give the body of `editor` the signature with the local, and return its index.
+    ///
+    /// A body with locals keeps what its header says of clearing them. A body without
+    /// has them cleared: with a local that is not, no method verifies.
+    fn declare(local: Option<Self>, editor: &mut MethodEditor) -> Option<u16> {
+        let local = local?;
+        let initialize = editor.initializes_locals() || editor.local_signature().is_nil();
+        editor.set_local_signature(local.signature, initialize);
+        Some(local.index)
+    }
+}
 
 /// What a transformation has to do to the fixture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,18 +93,18 @@ struct Transformation {
 
 /// Rewrites that keep what a method does, then the negative controls, which do not.
 /// Later editor features add their rewrites here.
-const CATALOGUE: [Transformation; 29] = [
+const CATALOGUE: [Transformation; 31] = [
     Transformation {
         name: "identity",
         about: "parse and emit",
-        edit: |_, _, _| Ok(()),
+        edit: |_, _, _, _| Ok(()),
         calls_probe: false,
         expected: Expected::Holds,
     },
     Transformation {
         name: "nop-before",
         about: "a nop before every instruction that it can go before",
-        edit: |_, shape, editor| {
+        edit: |_, shape, _, editor| {
             for label in shape.insertable(editor) {
                 editor.insert_before(label, [Instruction::nop()])?;
             }
@@ -87,7 +116,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "nop-after",
         about: "a nop after every instruction that it can go after",
-        edit: |_, shape, editor| {
+        edit: |_, shape, _, editor| {
             for label in shape.appendable(editor) {
                 editor.insert_after(label, [Instruction::nop()])?;
             }
@@ -99,7 +128,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "padding",
         about: "300 nops before every tenth such instruction, which widens short branches",
-        edit: |_, shape, editor| {
+        edit: |_, shape, _, editor| {
             for label in shape.insertable(editor).into_iter().step_by(10) {
                 editor.insert_before(label, vec![Instruction::nop(); 300])?;
             }
@@ -111,7 +140,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "insert-remove",
         about: "a nop before every such instruction, removed again",
-        edit: |_, shape, editor| {
+        edit: |_, shape, _, editor| {
             let original: HashSet<_> = editor.labels().collect();
             for label in shape.insertable(editor) {
                 editor.insert_before(label, [Instruction::nop()])?;
@@ -129,7 +158,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "pushes",
         about: "ldnull; pop before every such instruction, as plain insertions",
-        edit: |_, shape, editor| {
+        edit: |_, shape, _, editor| {
             for label in shape.insertable(editor) {
                 editor.insert_before(label, [Instruction::ldnull(), Instruction::pop()])?;
             }
@@ -141,7 +170,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "long-constants",
         about: "every short int32 constant replaced by its four-byte form",
-        edit: |_, _, editor| {
+        edit: |_, _, _, editor| {
             for label in editor.labels().collect::<Vec<_>>() {
                 if let Some(value) = editor.instruction(label).and_then(short_constant) {
                     editor.replace(label, Instruction::ldc_i4(value))?;
@@ -155,7 +184,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "branches",
         about: "a branch over nothing before every third instruction that is fallen into",
-        edit: |_, shape, editor| {
+        edit: |_, shape, _, editor| {
             for label in shape.fallen_into(editor).into_iter().step_by(3) {
                 editor.insert_branch_before(label, Opcode::BR_S, label)?;
             }
@@ -167,7 +196,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "entry-probe",
         about: "a call of the probe at entry",
-        edit: |probes, _, editor| {
+        edit: |probes, _, _, editor| {
             let first = editor.labels().next().expect("a method has an instruction");
             editor.insert_probe_before(first, &probes.call)?;
             Ok(())
@@ -178,7 +207,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "return-probe",
         about: "a call of the probe before every ret",
-        edit: |probes, _, editor| {
+        edit: |probes, _, _, editor| {
             for label in returns(editor) {
                 editor.insert_probe_before(label, &probes.call)?;
             }
@@ -190,7 +219,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "deep-probe",
         about: "a probe three values deep at entry and before every ret",
-        edit: |probes, _, editor| {
+        edit: |probes, _, _, editor| {
             let first = editor.labels().next().expect("a method has an instruction");
             editor.insert_probe_before(first, &probes.deep)?;
             for label in returns(editor) {
@@ -206,7 +235,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "attached-nop",
         about: "a nop attached before every instruction that is not part of a group",
-        edit: |_, shape, editor| {
+        edit: |_, shape, _, editor| {
             for label in shape.attachable(editor) {
                 editor.insert_before_with(label, InsertPolicy::ATTACHED, [Instruction::nop()])?;
             }
@@ -218,7 +247,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "attached-padding",
         about: "300 nops attached before every seventh such instruction",
-        edit: |_, shape, editor| {
+        edit: |_, shape, _, editor| {
             for label in shape.attachable(editor).into_iter().step_by(7) {
                 let nops = vec![Instruction::nop(); 300];
                 editor.insert_before_with(label, InsertPolicy::ATTACHED, nops)?;
@@ -231,7 +260,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "attached-probe",
         about: "a call of the probe attached before every such instruction",
-        edit: |probes, shape, editor| {
+        edit: |probes, shape, _, editor| {
             for label in shape.attachable(editor) {
                 editor.insert_probe_before_with(label, InsertPolicy::ATTACHED, &probes.call)?;
             }
@@ -243,7 +272,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "attached-deep-probe",
         about: "a probe three values deep attached before every third such instruction",
-        edit: |probes, shape, editor| {
+        edit: |probes, shape, _, editor| {
             for label in shape.attachable(editor).into_iter().step_by(3) {
                 editor.insert_probe_before_with(label, InsertPolicy::ATTACHED, &probes.deep)?;
             }
@@ -255,7 +284,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "attached-return-probe",
         about: "a call of the probe attached before every ret, where branches to it run it",
-        edit: |probes, _, editor| {
+        edit: |probes, _, _, editor| {
             for label in returns(editor) {
                 editor.insert_probe_before_with(label, InsertPolicy::ATTACHED, &probes.call)?;
             }
@@ -270,7 +299,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "attached-after-branch",
         about: "a branch before every third instruction that is fallen into, to a nop attached there",
-        edit: |_, shape, editor| {
+        edit: |_, shape, _, editor| {
             for label in shape.fallen_into(editor).into_iter().step_by(3) {
                 editor.insert_branch_before(label, Opcode::BR_S, label)?;
                 editor.insert_before_with(label, InsertPolicy::ATTACHED, [Instruction::nop()])?;
@@ -283,7 +312,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "attach-remove",
         about: "a nop attached before every such instruction, removed again with what went to it",
-        edit: |_, shape, editor| {
+        edit: |_, shape, _, editor| {
             let original: HashSet<_> = editor.labels().collect();
             for label in shape.attachable(editor) {
                 editor.insert_before_with(label, InsertPolicy::ATTACHED, [Instruction::nop()])?;
@@ -302,7 +331,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "inverted-branches",
         about: "every brtrue, brfalse, beq and bne.un inverted, with its two ways out exchanged",
-        edit: |_, _, editor| {
+        edit: |_, _, _, editor| {
             let labels: Vec<Label> = editor.labels().collect();
             for (index, label) in labels.iter().enumerate() {
                 let inverse = editor.instruction(*label).and_then(|i| inverse(i.opcode));
@@ -323,7 +352,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "retargeted",
         about: "a nop before every instruction that branches from its region go to, and the branches sent to the nop",
-        edit: |_, shape, editor| {
+        edit: |_, shape, _, editor| {
             let labels: Vec<Label> = editor.labels().collect();
             let position = |label: &Label| labels.iter().position(|other| other == label);
             for (index, label) in labels.iter().enumerate().skip(1) {
@@ -346,7 +375,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "replaced-returns",
         about: "every ret replaced by a branch to one ret after the last instruction",
-        edit: |_, _, editor| {
+        edit: |_, _, _, editor| {
             let returns = returns(editor);
             let (Some(last), false) = (editor.labels().last(), returns.is_empty()) else {
                 return Ok(());
@@ -368,7 +397,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "extended-switches",
         about: "every switch given one more case, which goes where the switch falls through to",
-        edit: |_, _, editor| {
+        edit: |_, _, _, editor| {
             let labels: Vec<Label> = editor.labels().collect();
             for (index, label) in labels.iter().enumerate() {
                 let (Some(cases), Some(next)) =
@@ -392,7 +421,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "switch-over-nothing",
         about: "ldc.i4.0 and a switch with one case before every third instruction that is fallen into, to that instruction",
-        edit: |_, shape, editor| {
+        edit: |_, shape, _, editor| {
             for label in shape.fallen_into(editor).into_iter().step_by(3) {
                 editor.insert_before(label, [Instruction::ldc_i4_0()])?;
                 editor.insert_switch_before(label, [label])?;
@@ -407,7 +436,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "re-added-regions",
         about: "every exception region removed, and added again from what the editor said of it",
-        edit: |_, _, editor| {
+        edit: |_, _, _, editor| {
             let regions: Vec<ExceptionRegion> = editor.regions().collect();
             for region in &regions {
                 editor.remove_region(region.id)?;
@@ -423,7 +452,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "guarded-entry",
         about: "a try block of two nops with a finally in front of the first instruction",
-        edit: |_, _, editor| {
+        edit: |_, _, _, editor| {
             let Some(first) = editor.labels().next() else {
                 return Ok(());
             };
@@ -443,7 +472,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "filtered-entry",
         about: "a try block of a nop with a filter that declines, in front of the first instruction",
-        edit: |_, _, editor| {
+        edit: |_, _, _, editor| {
             let Some(first) = editor.labels().next() else {
                 return Ok(());
             };
@@ -473,7 +502,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "nested-regions",
         about: "a try block of a nop with a fault at the start of every try block, finally and fault",
-        edit: |_, _, editor| {
+        edit: |_, _, _, editor| {
             // Where a block starts that control enters with nothing on the stack.
             let mut starts: Vec<Label> = Vec::new();
             for region in editor.regions() {
@@ -499,11 +528,38 @@ const CATALOGUE: [Transformation; 29] = [
         calls_probe: false,
         expected: Expected::Holds,
     },
+    Transformation {
+        name: "wrapped-finally",
+        about: "the body in a try block with a finally handler that calls the probe, and one return after it",
+        edit: |probes, _, result, editor| {
+            let result = ResultLocal::declare(result, editor);
+            editor.wrap_in_try_finally(result, &probes.call)?;
+            Ok(())
+        },
+        calls_probe: true,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "wrapped-fault",
+        about: "a call of the probe, then the body in a try block with a fault handler that calls it",
+        edit: |probes, _, result, editor| {
+            let Some(first) = editor.labels().next() else {
+                return Ok(());
+            };
+            let result = ResultLocal::declare(result, editor);
+            editor.wrap_in_try_fault(result, &probes.deep)?;
+            // In front of the block, which starts where the body started.
+            editor.insert_probe_before(first, &probes.call)?;
+            Ok(())
+        },
+        calls_probe: true,
+        expected: Expected::Holds,
+    },
     // No method verifies with a pop where the stack is empty.
     Transformation {
         name: "underflow",
         about: "a pop at entry, where the stack is empty",
-        edit: |_, _, editor| {
+        edit: |_, _, _, editor| {
             let first = editor.labels().next().expect("a method has an instruction");
             editor.insert_before(first, [Instruction::pop()])?;
             Ok(())
@@ -515,7 +571,7 @@ const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "wrong-constants",
         about: "every short int32 constant replaced by the four-byte form of the next one",
-        edit: |_, _, editor| {
+        edit: |_, _, _, editor| {
             for label in editor.labels().collect::<Vec<_>>() {
                 if let Some(value) = editor.instruction(label).and_then(short_constant) {
                     editor.replace(label, Instruction::ldc_i4(value + 1))?;
@@ -772,35 +828,61 @@ struct Exported {
     token: String,
     name: String,
     signature: Vec<u8>,
+    /// The signature of the locals of the body, if it has locals.
+    locals: Option<Vec<u8>>,
     body: Vec<u8>,
 }
 
-/// Read the tool's `methods.txt` (token, signature in hexadecimal, name) and the body
-/// that it wrote beside it for each method.
+impl Exported {
+    /// The local for what the method returns, and the signature of the locals that has
+    /// it, which gets row `row` of the StandAloneSig table.
+    fn result_local(&self, row: u32) -> Result<Option<(ResultLocal, Vec<u8>)>> {
+        let Signature::Method(signature) = Signature::parse(&self.signature)? else {
+            return Err(format!("{} has no method signature", self.name).into());
+        };
+        let mut locals = match &self.locals {
+            Some(locals) => LocalSignature::parse(locals)?,
+            None => LocalSignature::new(),
+        };
+        let local = locals.push_result(&signature)?.map(|index| ResultLocal {
+            index,
+            signature: Token::from_raw(0x1100_0000 | row),
+        });
+        Ok(local.map(|local| (local, locals.to_bytes())))
+    }
+}
+
+/// The bytes that `digits` are the hexadecimal form of.
+fn bytes(digits: &str) -> Option<Vec<u8>> {
+    (0..digits.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(digits.get(at..at + 2)?, 16).ok())
+        .collect()
+}
+
+/// Read the tool's `methods.txt` (token, signature in hexadecimal, signature of the
+/// locals in hexadecimal or `-`, name) and the body that it wrote beside it for each
+/// method.
 fn exported(directory: &Path) -> Result<Vec<Exported>> {
     let listing = fs::read_to_string(directory.join("methods.txt"))?;
     listing
         .lines()
         .map(|line| {
-            let mut fields = line.splitn(3, ' ');
-            let (Some(token), Some(signature), Some(name)) =
-                (fields.next(), fields.next(), fields.next())
+            let mut fields = line.splitn(4, ' ');
+            let (Some(token), Some(signature), Some(locals), Some(name)) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
             else {
                 return Err(format!("malformed method line: {line}").into());
             };
-            let signature = (0..signature.len())
-                .step_by(2)
-                .map(|at| {
-                    signature
-                        .get(at..at + 2)
-                        .and_then(|byte| u8::from_str_radix(byte, 16).ok())
-                        .ok_or_else(|| format!("malformed signature: {line}"))
-                })
-                .collect::<std::result::Result<_, _>>()?;
+            let malformed = || format!("malformed signature: {line}");
             Ok(Exported {
                 token: token.into(),
                 name: name.into(),
-                signature,
+                signature: bytes(signature).ok_or_else(malformed)?,
+                locals: match locals {
+                    "-" => None,
+                    locals => Some(bytes(locals).ok_or_else(malformed)?),
+                },
                 body: fs::read(directory.join(format!("{token}.bin")))?,
             })
         })
@@ -927,11 +1009,13 @@ struct Outcome {
 }
 
 /// Rewrite every method with `transformation`, patch the bodies into a copy of the
-/// fixture, verify the copy and run it.
+/// fixture, verify the copy and run it. The fixture has `signatures` rows in its
+/// StandAloneSig table, and the copy gets one more for each body that takes a local.
 fn apply(
     session: &Session<'_>,
     transformation: &Transformation,
     methods: &[Exported],
+    signatures: u32,
     probes: &Probes,
     baseline: &BTreeMap<String, BTreeSet<String>>,
     baseline_output: &str,
@@ -948,25 +1032,38 @@ fn apply(
 
     let mut rejected = BTreeMap::new();
     let mut changed = 0;
+    // The signatures that bodies took, each with its token, in the order of their rows.
+    let mut added = Vec::new();
     for method in methods {
         // A probe inside the method that probes call would call itself.
         if transformation.calls_probe && method.name == PROBE {
             continue;
         }
         let shape = Shape::new(&method.body)?;
+        let next = signatures + 1 + u32::try_from(added.len())?;
+        let (local, signature) = method.result_local(next)?.unzip();
         let rewritten = MethodEditor::parse(&method.body).and_then(|mut editor| {
-            (transformation.edit)(probes, &shape, &mut editor)?;
-            editor.emit()
+            (transformation.edit)(probes, &shape, local, &mut editor)?;
+            Ok((editor.local_signature(), editor.emit()?))
         });
         match rewritten {
-            Ok(body) => {
+            Ok((locals, body)) => {
                 changed += usize::from(body != method.body);
                 fs::write(bodies.join(format!("{}.bin", method.token)), body)?;
+                let taken = local.is_some_and(|local| local.signature == locals);
+                if let Some(signature) = signature.filter(|_| taken) {
+                    let digits: String =
+                        signature.iter().map(|byte| format!("{byte:02x}")).collect();
+                    added.push(format!("{:08x} {digits}", locals.as_raw()));
+                }
             }
             Err(error) => {
                 rejected.insert(method.token.clone(), error.to_string());
             }
         }
+    }
+    if !added.is_empty() {
+        fs::write(bodies.join("locals.txt"), added.join("\n"))?;
     }
     let patched = application.join(format!("{FIXTURE}.dll"));
     session.tool(
@@ -1043,6 +1140,9 @@ pub(crate) fn run(root: &Path, args: &VerifyIlArgs) -> Result<()> {
     let original = session.out.join("original");
     session.tool("export.log", &[Path::new("export"), &fixture, &original])?;
     let methods = exported(&original)?;
+    let signatures: u32 = fs::read_to_string(original.join("signatures.txt"))?
+        .trim()
+        .parse()?;
     let probe = methods
         .iter()
         .find(|method| method.name == PROBE)
@@ -1080,6 +1180,7 @@ pub(crate) fn run(root: &Path, args: &VerifyIlArgs) -> Result<()> {
             &session,
             transformation,
             &methods,
+            signatures,
             &probes,
             &baseline,
             &baseline_output,
@@ -1292,7 +1393,7 @@ mod tests {
         let original = MethodEditor::parse(&body()).unwrap().emit().unwrap();
         for transformation in &CATALOGUE {
             let mut editor = MethodEditor::parse(&body()).unwrap();
-            (transformation.edit)(&probes, &shape, &mut editor).unwrap();
+            (transformation.edit)(&probes, &shape, None, &mut editor).unwrap();
             let emitted = editor.emit().unwrap();
             let again = MethodEditor::parse(&emitted).unwrap();
             let same = emitted == original;
@@ -1322,7 +1423,7 @@ mod tests {
         let mut editor = MethodEditor::parse(&switched).unwrap();
         let extend = CATALOGUE.iter().find(|t| t.name == "extended-switches");
         let shape = Shape::new(&switched).unwrap();
-        (extend.unwrap().edit)(&probes, &shape, &mut editor).unwrap();
+        (extend.unwrap().edit)(&probes, &shape, None, &mut editor).unwrap();
         let labels: Vec<_> = editor.labels().collect();
         // The new case goes to the nop, where the switch falls through to.
         assert_eq!(
@@ -1499,6 +1600,102 @@ mod tests {
             fat.extend(field.to_le_bytes());
         }
         assert_eq!(places(&fat), places(&filtered));
+    }
+
+    #[test]
+    fn a_method_that_returns_something_gets_a_local_after_its_own() {
+        let method = |signature: &[u8], locals: Option<&[u8]>| Exported {
+            token: "06000001".into(),
+            name: "Type::Method".into(),
+            signature: signature.to_vec(),
+            locals: locals.map(<[u8]>::to_vec),
+            body: body(),
+        };
+        // static void (), with an int32 local
+        let nothing = method(&[0, 0, 1], Some(&[7, 1, 8]));
+        assert_eq!(nothing.result_local(5).unwrap(), None);
+        // static int32 (), without locals
+        let (first, signature) = method(&[0, 0, 8], None).result_local(5).unwrap().unwrap();
+        let expected = ResultLocal {
+            index: 0,
+            signature: Token::from_raw(0x1100_0005),
+        };
+        assert_eq!((first, signature.as_slice()), (expected, &[7, 1, 8][..]));
+        // instance string (int32), with two int32 locals
+        let returning = method(&[0x20, 1, 0x0e, 8], Some(&[7, 2, 8, 8]));
+        let (third, signature) = returning.result_local(0x14).unwrap().unwrap();
+        let expected = ResultLocal {
+            index: 2,
+            signature: Token::from_raw(0x1100_0014),
+        };
+        assert_eq!(
+            (third, signature.as_slice()),
+            (expected, &[7, 3, 8, 8, 0x0e][..])
+        );
+        // A field signature, and locals that are no signature of locals.
+        assert!(method(&[6, 8], None).result_local(5).is_err());
+        assert!(method(&[0, 0, 8], Some(&[6, 8])).result_local(5).is_err());
+
+        // A body without locals has them cleared when it takes the signature.
+        let mut editor = MethodEditor::parse(&body()).unwrap();
+        assert_eq!(ResultLocal::declare(None, &mut editor), None);
+        assert!(editor.local_signature().is_nil() && !editor.initializes_locals());
+        assert_eq!(ResultLocal::declare(Some(first), &mut editor), Some(0));
+        assert_eq!(editor.local_signature(), first.signature);
+        assert!(editor.initializes_locals());
+        // A body with locals keeps what it says of clearing them.
+        for initialize in [false, true] {
+            let mut editor = MethodEditor::parse(&body()).unwrap();
+            editor.set_local_signature(Token::from_raw(0x1100_0001), initialize);
+            assert_eq!(ResultLocal::declare(Some(third), &mut editor), Some(2));
+            assert_eq!(editor.local_signature(), third.signature);
+            assert_eq!(editor.initializes_locals(), initialize);
+        }
+
+        // Only the rewrites that wrap a body take the signature. ldc.i4.1; ret
+        let returning = [(2 << 2) | 2, 0x17, 0x2a];
+        let probes = Probes::new(Token::from_raw(0x0600_0001), &[0, 0, 1]).unwrap();
+        let shape = Shape::new(&returning).unwrap();
+        for transformation in &CATALOGUE {
+            let mut editor = MethodEditor::parse(&returning).unwrap();
+            (transformation.edit)(&probes, &shape, Some(first), &mut editor).unwrap();
+            let name = transformation.name;
+            let taken = editor.local_signature() == first.signature;
+            assert_eq!(taken, name.starts_with("wrapped-"), "{name}");
+            if !taken {
+                continue;
+            }
+            // The value goes to the local, and the one ret loads it after the handler.
+            let codes: Vec<_> = editor
+                .labels()
+                .filter_map(|label| editor.instruction(label))
+                .map(|instruction| instruction.opcode)
+                .collect();
+            assert_eq!(codes.iter().filter(|code| **code == Opcode::RET).count(), 1);
+            assert_eq!(
+                codes[codes.len() - 2..],
+                [Opcode::LDLOC_0, Opcode::RET],
+                "{name}"
+            );
+            assert!(codes.contains(&Opcode::STLOC_0), "{name}");
+            let kinds: Vec<_> = editor.regions().map(|region| region.kind).collect();
+            let fault = name == "wrapped-fault";
+            let kind = if fault {
+                RegionKind::Fault
+            } else {
+                RegionKind::Finally
+            };
+            assert_eq!(kinds, [kind], "{name}");
+        }
+    }
+
+    #[test]
+    fn hexadecimal_digits_are_read_in_pairs() {
+        assert_eq!(bytes("0703080e"), Some(vec![7, 3, 8, 0x0e]));
+        assert_eq!(bytes(""), Some(Vec::new()));
+        for digits in ["070", "0g", "-"] {
+            assert_eq!(bytes(digits), None, "{digits}");
+        }
     }
 
     #[test]
