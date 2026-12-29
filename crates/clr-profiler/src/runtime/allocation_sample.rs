@@ -239,7 +239,10 @@ impl<'a> AllocationSample<'a> {
                 // none of them with the chance (1 - 1/MEAN)^size. A size is far below
                 // the 2^53 that a double holds exactly.
                 let size = self.object_size as f64;
-                let sampled = -(size * (-1.0 / MEAN).ln_1p()).exp_m1();
+                // The functions are good to a unit in the last place, which near
+                // certainty could make the chance more than one, and a sample stand
+                // for less than the object that it is.
+                let sampled = (-(size * (-1.0 / MEAN).ln_1p()).exp_m1()).min(1.0);
                 if sampled > 0.0 { size / sampled } else { 0.0 }
             }
             AllocationSampleSource::Tick {
@@ -605,7 +608,9 @@ mod tests {
         };
         // The chance that none of `size` independent bytes is picked, the long way.
         let chance = |size: i32| 1.0 - (1.0 - 1.0 / 102_400.0_f64).powi(size);
-        for size in [24, 80, 4096, 102_400, 160_024, 10_000_000] {
+        // The largest of these is sampled with a chance that a double cannot tell
+        // from one, where the estimate is the size and never below it.
+        for size in [24, 80, 4096, 102_400, 160_024, 3_000_000, 10_000_000] {
             let expected = f64::from(size) / chance(size);
             let actual = estimate(u64::from(size.unsigned_abs()));
             assert!((actual / expected - 1.0).abs() < 1e-9, "{size}: {actual}");
