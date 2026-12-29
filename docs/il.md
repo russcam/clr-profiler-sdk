@@ -11,6 +11,7 @@
   An insertion says whether the branches that went to its place run the inserted code and which exception regions that code joins; see [insertion policies](#insertion-policies).
   Branches and switches are read and changed by label; see [branches and switches](#branches-and-switches).
   Exception regions are listed, added, changed and removed by name; see [exception regions](#exception-regions).
+  A whole body is put in a `try` block with a finally or fault handler by one call; see [wrapping a body](#wrapping-a-body).
   `MethodEditor::new` starts a body from instructions instead of parsing one.
 
 ```rust
@@ -246,6 +247,99 @@ That is enough for code in which every instruction is reached with one stack dep
 The body has no local signature until `set_local_signature` gives it one.
 The managed assembly loader builds its two methods this way; see `crates/clr-profiler/src/runtime/assembly_loader.rs`.
 
+### Wrapping a body
+
+`wrap_in_try_finally` puts the whole body in a protected block with a finally handler, so that a `Probe` runs however the method ends: when it returns and when an exception leaves it.
+`wrap_in_try_fault` does the same with a fault handler, which runs only when an exception leaves the method.
+
+A method cannot return from inside a protected block; the JIT [rejects a `ret` there](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/fgbasic.cpp#L4143-L4147).
+So the wrap adds one place that returns, after the handler, and makes every `ret` of the body leave the block for it.
+A value that the method returns waits in a local while the handler runs.
+
+```text
+    ldarg.0                 .try {
+    brtrue.s other              ldarg.0
+    ldc.i4.1                    brtrue.s other
+    ret                         ldc.i4.1
+other:                          stloc.2
+    ldc.i4.2                    leave.s done
+    ret                     other:
+                                ldc.i4.2
+                                stloc.2
+                                leave.s done
+                            } finally {
+                                <the probe>
+                                endfinally
+                            }
+                            done:
+                                ldloc.2
+                                ret
+```
+
+```rust
+use clr_profiler_il::{Error, Instruction, LocalSignature, MethodEditor, Probe, Signature};
+
+fn main() -> Result<(), Error> {
+    // static int32 (), and a body without locals: ldc.i4.1; ret
+    let Signature::Method(method) = Signature::parse(&[0x00, 0x00, 0x08])? else {
+        unreachable!()
+    };
+    let mut body = MethodEditor::parse(&[0x0a, 0x17, 0x2a])?;
+
+    // One more local, of the type that the method returns, after the locals of the body.
+    let mut locals = LocalSignature::new();
+    let result = locals.push_result(&method)?;
+    assert_eq!((result, locals.to_bytes()), (Some(0), vec![0x07, 0x01, 0x08]));
+    // A profiler defines a token for the blob with `define_local_signature`, and then:
+    // body.set_local_signature(token, true);
+
+    let probe = Probe::builder()
+        .instructions([Instruction::ldnull(), Instruction::pop()])?
+        .build()?;
+    let wrapped = body.wrap_in_try_finally(result, &probe)?;
+    assert_eq!(wrapped.epilogue.len(), 2);
+    // After a fat header: ldc.i4.1; stloc.0; leave.s; ldnull; pop; endfinally; ldloc.0; ret
+    let code = [0x17, 0x0a, 0xde, 0x03, 0x14, 0x26, 0xdc, 0x06, 0x2a];
+    assert_eq!(body.emit()?[12..21], code);
+    Ok(())
+}
+```
+
+- `result` is the index of a local of the method's return type that nothing else uses, and `None` for a method that returns nothing.
+  The editor knows neither the return type nor the locals and checks neither.
+  `LocalSignature::push_result` adds such a local to the signature of a body, and answers `None` for a method that returns nothing; see [signatures](#signatures).
+- Every label keeps its instruction, where a `ret` counts as what took its place: the `stloc`, or the `leave` when there is no result.
+  A branch to a `ret` therefore still leaves the method through the handler.
+- The exception regions of the body lie inside the new protected block, and the new region is the last of the table, as [the order of the table](#exception-regions) requires.
+- The protected block starts at the first instruction of the body.
+  To run code before it and outside it, such as an entry probe, insert that code afterwards with `insert_before` at the first instruction.
+  That leaves the start of the block, and the branches to it, where they are.
+- The stack bound grows only as far as it must: to the depth of the probe, and to one for a result.
+  Both start from an empty stack, so nothing is added to what the body needed.
+- `WrappedBody` names the new region and the labels of the handler and of the instructions that return, so each can be edited further.
+
+A body is not wrapped, and the wrap fails with `ErrorKind::Unwrappable`, when it has
+
+- a `jmp`, which leaves the method without returning to it and which the JIT [rejects in a protected block](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/importer.cpp#L7062-L7067);
+- a `tail.` call, which has to be [followed by the `ret`](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/fgbasic.cpp#L3181-L3186) that the wrap would replace;
+- a `ret` inside a block of an exception region, which no valid body has.
+
+A handler written by hand has the same shape: `add_region` with a block that ends in a `leave`, as in [exception regions](#exception-regions).
+A catch handler around a body is built that way, because what it does with the exception, and where control goes afterwards, is for the profiler to decide.
+
+#### Locals that a rewrite adds
+
+A body names the signature of its locals with a StandAloneSig token, and a local is added by giving the body another signature.
+`LocalSignature` holds the locals of a body: start it with `new` for a body without locals, or with `parse` from the blob that `ModuleMetadata::standalone_signature` reads for `MethodEditor::local_signature`.
+`push` adds a local of a type and `push_result` one of the type that a method returns, and each answers the index of the new local.
+The locals that were there keep their indexes and their bytes.
+`to_bytes` gives the blob for `ModuleMetadata::define_local_signature`, whose token goes to `set_local_signature`.
+
+The header of a body says whether the runtime clears the locals before the method starts, and `initializes_locals` reads that flag.
+A new local is cleared like the others when the flag is set.
+Without the flag it holds whatever the stack held, so the rewrite has to write to it before reading it, as the wrap does with the result.
+A method with locals that are not cleared does not verify, so give a body that had no locals the flag, and let a body that had locals keep what it says: the flag also decides whether `localloc` clears what it allocates.
+
 ### Where inserted code is valid
 
 The editor moves what the policy says and does not check that control may flow the way the result has it.
@@ -360,6 +454,7 @@ A rejected edit changes nothing, and its kind says what was wrong with it:
 | `ErrorKind::UnknownRegion` | names an exception region that the editor does not have, as after the region was removed |
 | `ErrorKind::InvalidRegion` | states a region with a block that ends before it starts, a handler in the protected block, or a filter that is not before the handler and apart from the protected block |
 | `ErrorKind::OverlappingRegion` | states a region whose blocks do not lie with those of another region as the [rules](#exception-regions) require |
+| `ErrorKind::Unwrappable` | would [wrap a body](#wrapping-a-body) that has a `jmp`, a `tail.` call, or a `ret` inside an exception region |
 | `ErrorKind::InvalidCil` | was given an instruction that it cannot take, such as a branch without a label, a prefix or an operand that the opcode does not take, was given an opcode that is not a branch where it makes one, or would remove the only instruction left |
 | `ErrorKind::InvalidCilOpcode` | was given an internal or reserved opcode |
 
@@ -376,9 +471,15 @@ Parsing bounds counts by the input length and nesting depth by 64.
 It does not resolve tokens, check generic constraints or verify legality.
 A malformed blob is reported as `ErrorKind::InvalidSignature` with the offset at which decoding stopped.
 
+`Signature::to_bytes` encodes a signature as a blob, with every number in its shortest form.
+A blob that the compilers write is encoded as it was parsed.
+A value that is no signature, such as a method with more parameters than it has types for, or types nested deeper than the parser reads, is rejected with `ErrorKind::InvalidSignature`.
+`MethodSignature::returns_void` says whether a method returns nothing.
+`LocalSignature` adds locals to the signature of a body without decoding the locals that are there; see [locals that a rewrite adds](#locals-that-a-rewrite-adds).
+
 ## Metadata
 
-The callback-scoped `ModuleMetadata` supports type and method lookup, method enumeration, user strings, type, member and assembly references and local signature emission.
+The callback-scoped `ModuleMetadata` supports type and method lookup, method enumeration, user strings, type, member and assembly references, and reading and emitting local signatures.
 Native enumeration handles are closed automatically, including on errors.
 Emitted metadata belongs to the CLR; copied names and signatures belong to Rust.
 No wrapper keeps a module loaded.
@@ -408,6 +509,8 @@ They cover chains of short branches in which widening one pushes the next out of
 Whenever a body is emitted, what the editor says about where control goes (`branch_target`, `switch_targets` and `incoming`) is compared with the model as well, and so is every region that it lists.
 Region edits are tested for each rule of where blocks lie, which the model states over sets of instructions and the editor over positions, for where a new region goes in the table, and for bodies built from instructions.
 The model also checks that no edit of instructions turns an exception table that follows the rules into one that does not.
+Wrapping is tested with a finally and a fault handler, with and without a result, for each body that is rejected, for the regions that the body has, and for how far the stack bound grows; the model wraps a body by its own reading of what a `ret`, a `jmp` and a `tail.` prefix are.
+Signature encoding is tested by parsing blobs of every kind of signature and type and encoding them to the same bytes, and `LocalSignature` up to the number of locals that a body can have.
 The stack bound is part of what the model predicts: it has its own table of what each instruction takes from the stack and puts on it, written out from ECMA-335, and reads call signatures from their blobs.
 The same table is compared with the generated opcode table for every opcode.
 Probes are tested for each call form, for every kind of instruction they reject, and at the largest bound a header can state.

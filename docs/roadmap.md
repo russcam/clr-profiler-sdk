@@ -26,8 +26,12 @@ Discuss larger items in an issue before starting.
 
 ## IL rewriting
 
-- Wrapping a method body in a `try` block with a finally or fault handler, with its returns rewritten, and a helper for the local signature that needs.
-  The pieces exist: insertion policies, branch and switch editing, and exception region editing; see the [IL guide](il.md#editing-method-bodies).
+- Wrapping a method body with a catch handler, which has to say what follows the handler: a rethrow, or a return of some value.
+  `wrap_in_try_finally` and `wrap_in_try_fault` cover the handlers that end by themselves, and a catch around a body is built with `add_region`; see [wrapping a body](il.md#wrapping-a-body).
+- Wrapping a body that has a `tail.` call or a `jmp`, which needs the prefix removed or the `jmp` turned into a call with the signature of the method.
+  Such a body is rejected with `ErrorKind::Unwrappable`.
+- A typed builder for the types of new locals.
+  `LocalSignature::push` takes a `TypeSignature`, which is built by hand or parsed from a blob.
 - A place in the exception table for a new handler other than last among the handlers of one protected block.
   `add_region` puts the new region after the regions that protect the same block, so the runtime asks it last; see [exception regions](il.md#exception-regions).
 - Policies for inserted branches and switches, which are always inserted detached.

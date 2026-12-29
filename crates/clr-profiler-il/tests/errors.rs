@@ -619,6 +619,7 @@ fn each_kind_of_rejected_edit_has_its_own_message() {
         ErrorKind::UnknownRegion,
         ErrorKind::InvalidRegion,
         ErrorKind::OverlappingRegion,
+        ErrorKind::Unwrappable,
         ErrorKind::StackDepth,
     ]
     .iter()
@@ -649,9 +650,82 @@ fn each_kind_of_rejected_edit_has_its_own_message() {
         messages[7],
         "exception region that overlaps another or is nested in it in part"
     );
+    assert_eq!(
+        messages[8],
+        "body with a jmp, a tail call or a return inside an exception region"
+    );
     for (index, message) in messages.iter().enumerate() {
         assert!(!messages[..index].contains(message), "{message}");
     }
+}
+
+#[test]
+fn a_body_that_cannot_be_wrapped_says_why_and_stays_as_it_was() {
+    let unwrappable = (ErrorKind::Unwrappable, None);
+    let probe = Probe::builder().build().unwrap();
+    let method = Token::from_raw(0x0a00_0001);
+
+    // jmp, which leaves for another method.
+    let mut code = Instruction::jmp(method).to_bytes();
+    let mut editor = MethodEditor::parse(&fat_body(false, &code)).unwrap();
+    assert_eq!(
+        failure(editor.wrap_in_try_finally(None, &probe)),
+        unwrappable
+    );
+    assert_eq!(failure(editor.wrap_in_try_fault(None, &probe)), unwrappable);
+    // tail. call; ret, which returns from the method that it calls.
+    code = [
+        Instruction::tailcall(),
+        Instruction::call(method),
+        Instruction::ret(),
+    ]
+    .iter()
+    .flat_map(Instruction::to_bytes)
+    .collect();
+    let mut editor = MethodEditor::parse(&fat_body(false, &code)).unwrap();
+    assert_eq!(
+        failure(editor.wrap_in_try_fault(Some(0), &probe)),
+        unwrappable
+    );
+
+    // A `ret` in a block: nop; ret; pop; leave.s to the last ret; ret, where a catch
+    // region protects the first two instructions and handles in the next two.
+    let code = [0x00, 0x2a, 0x26, 0xde, 0x00, 0x2a];
+    let mut body = fat_body(true, &code);
+    body.extend([0x01, 0x10, 0x00, 0x00]);
+    body.extend([0, 0, 0, 0, 2, 2, 0, 3, 1, 0, 0, 1]);
+    let mut editor = MethodEditor::parse(&body).unwrap();
+    let before = editor.emit().unwrap();
+    assert_eq!(
+        failure(editor.wrap_in_try_finally(None, &probe)),
+        unwrappable
+    );
+    assert_eq!(editor.emit().unwrap(), before);
+    assert_eq!(editor.regions().count(), 1);
+
+    // A region that the parser took whose protected block is the whole body, handler
+    // included, leaves no block for the body to be put in.
+    let mut body = fat_body(true, &code);
+    body.extend([0x01, 0x10, 0x00, 0x00]);
+    body.extend([0, 0, 0, 0, 6, 2, 0, 3, 1, 0, 0, 1]);
+    let mut editor = MethodEditor::parse(&body).unwrap();
+    let labels: Vec<Label> = editor.labels().collect();
+    let before = editor.emit().unwrap();
+    // Its first `ret` is in that block, and without it the two blocks are one.
+    assert_eq!(
+        failure(editor.wrap_in_try_finally(None, &probe)),
+        unwrappable
+    );
+    editor.replace(labels[1], Instruction::nop()).unwrap();
+    editor.replace(labels[4], Instruction::nop()).unwrap();
+    let replaced = editor.emit().unwrap();
+    assert_eq!(
+        failure(editor.wrap_in_try_finally(None, &probe)),
+        (ErrorKind::OverlappingRegion, None)
+    );
+    assert_eq!(editor.emit().unwrap(), replaced);
+    assert_ne!(replaced, before);
+    assert!(editor.labels().eq(labels));
 }
 
 #[test]

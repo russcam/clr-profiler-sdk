@@ -2197,6 +2197,268 @@ fn a_region_keeps_its_place_in_the_table_while_the_order_allows_it() {
     both.emit();
 }
 
+/// Two ways to return a value, and a branch to one of the returns:
+///
+/// ```text
+/// 0 ldc.i4.0     offset 0
+/// 1 brtrue.s 4   offset 1
+/// 2 ldc.i4.1     offset 3
+/// 3 ret          offset 4
+/// 4 ldc.i4.2     offset 5
+/// 5 br.s 3       offset 6
+/// ```
+fn returning() -> Vec<u8> {
+    let code = [
+        Instruction::ldc_i4_0(),
+        Instruction::brtrue_s(2),
+        Instruction::ldc_i4_1(),
+        Instruction::ret(),
+        Instruction::ldc_i4_2(),
+        Instruction::br_s(-4),
+    ];
+    body(&code, &[])
+}
+
+#[test]
+fn a_wrapped_body_returns_its_result_from_one_place_after_the_handler() {
+    let mut both = Differential::parse(&returning()).unwrap();
+    let (region, handler, epilogue) = both.wrap_in_try_finally(Some(1), &shallow_probe()).unwrap();
+    // Six new instructions: the handler, the two that return, and a leave.
+    assert_eq!((region, both.count()), (0, 12));
+    assert_eq!(
+        (&handler[..], &epilogue[..]),
+        (&[6, 7, 8][..], &[9, 10][..])
+    );
+    let emitted = both.emit();
+    assert_eq!(
+        opcodes(&emitted),
+        [
+            Opcode::LDC_I4_0,
+            Opcode::BRTRUE_S,
+            Opcode::LDC_I4_1,
+            // The `ret`, under its label, and the leave after it.
+            Opcode::STLOC_1,
+            Opcode::LEAVE_S,
+            Opcode::LDC_I4_2,
+            Opcode::BR_S,
+            Opcode::LDC_I4_0,
+            Opcode::POP,
+            Opcode::ENDFINALLY,
+            Opcode::LDLOC_1,
+            Opcode::RET,
+        ]
+    );
+    // The branch to the `ret` stores the value that it brings and leaves with it.
+    assert_eq!(displacements(&emitted), [4, 6, -6]);
+    assert_eq!(clauses(&emitted), [[0, 10, 10, 3, 0]]);
+    assert_eq!(
+        clause_flags(&emitted),
+        [CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FINALLY]
+    );
+    let wrapped = Region {
+        number: 0,
+        handler: Handler::Finally,
+        protected: (0, 5),
+        handled: (6, 8),
+    };
+    assert_eq!(both.regions(), [wrapped]);
+    // The bound of eight had room for the probe and for the result.
+    assert_eq!(max_stack(&emitted), 8);
+
+    // Code put in front of the first instruction afterwards is outside the block, and
+    // code that takes the place of the first instruction that returns runs on the way
+    // out, after the handler.
+    assert!(both.insert_before(0, &[Instruction::nop()]));
+    assert!(both.insert_before_with(epilogue[0], InsertPolicy::ATTACHED, &[Instruction::nop()]));
+    let emitted = both.emit();
+    assert_eq!(clauses(&emitted), [[1, 10, 11, 3, 0]]);
+    assert_eq!(displacements(&emitted), [4, 6, -6]);
+    assert_eq!(
+        opcodes(&emitted)[11..],
+        [Opcode::NOP, Opcode::LDLOC_1, Opcode::RET]
+    );
+}
+
+#[test]
+fn a_body_that_returns_nothing_is_wrapped_without_a_local() {
+    // The same body with nothing to return: 0 nop; 1 br.s 3; 2 ret; 3 nop; 4 br.s 2
+    let code = [
+        Instruction::nop(),
+        Instruction::br_s(1),
+        Instruction::ret(),
+        Instruction::nop(),
+        Instruction::br_s(-4),
+    ];
+    let mut both = Differential::parse(&body(&code, &[])).unwrap();
+    // A fault with nothing in it but the instruction that ends it.
+    let (region, handler, epilogue) = both.wrap_in_try_fault(None, &[]).unwrap();
+    assert_eq!((region, handler, epilogue), (0, vec![5], vec![6]));
+    let emitted = both.emit();
+    assert_eq!(
+        opcodes(&emitted),
+        [
+            Opcode::NOP,
+            Opcode::BR_S,
+            Opcode::LEAVE_S,
+            Opcode::NOP,
+            Opcode::BR_S,
+            Opcode::ENDFINALLY,
+            Opcode::RET,
+        ]
+    );
+    assert_eq!(displacements(&emitted), [2, 4, -5]);
+    assert_eq!(clauses(&emitted), [[0, 8, 8, 1, 0]]);
+    assert_eq!(
+        clause_flags(&emitted),
+        [CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FAULT]
+    );
+
+    // A body that never returns gets the instructions that return all the same, where
+    // nothing reaches them: 0 nop; 1 br.s 0
+    let code = [Instruction::nop(), Instruction::br_s(-3)];
+    let mut both = Differential::parse(&body(&code, &[])).unwrap();
+    assert!(both.wrap_in_try_finally(Some(300), &[]).is_some());
+    let emitted = both.emit();
+    assert_eq!(
+        opcodes(&emitted),
+        [
+            Opcode::NOP,
+            Opcode::BR_S,
+            Opcode::ENDFINALLY,
+            Opcode::LDLOC,
+            Opcode::RET
+        ]
+    );
+}
+
+#[test]
+fn the_regions_of_a_wrapped_body_lie_inside_the_new_one() {
+    for flag in sampled().0 {
+        // The handler of `guarded` runs to instruction 6, and 7 and 8 follow it.
+        let mut both = Differential::parse(&guarded(flag)).unwrap();
+        let (region, handler, epilogue) = both.wrap_in_try_finally(None, &shallow_probe()).unwrap();
+        // The region of the body is first in the table, as the runtime requires of a
+        // region inside another, and its blocks are where they were.
+        assert_eq!(table(&both), [0, 1]);
+        assert_eq!(region, 1);
+        let regions = both.regions();
+        assert_eq!((regions[0].protected, regions[0].handled), ((1, 2), (5, 6)));
+        assert_eq!(regions[1].protected, (0, 8));
+        assert_eq!(regions[1].handled, (handler[0], handler[2]));
+        let emitted = both.emit();
+        assert_eq!(
+            clause_flags(&emitted)[1],
+            CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FINALLY
+        );
+        // The `ret` at offset 11 is a leave of two bytes, so the block is 13 bytes.
+        assert_eq!(clauses(&emitted)[1][..4], [0, 13, 13, 3]);
+        assert_eq!(opcodes(&emitted).last(), Some(&Opcode::RET));
+        assert_eq!(epilogue.len(), 1);
+    }
+    // A handler that ran to the end of the code ends in front of the new handler:
+    // 0 nop; 1 leave.s 4; 2 pop; 3 leave.s 4; 4 ret, turned round so that the handler
+    // is last: 0 br.s 2; 1 ret; 2 nop; 3 leave.s 1; 4 pop; 5 leave.s 1
+    let code = resolve_leaves(vec![
+        Instruction::br_s(1),
+        Instruction::ret(),
+        Instruction::nop(),
+        Instruction::leave_s(1),
+        Instruction::pop(),
+        Instruction::leave_s(1),
+    ]);
+    let catch = CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE;
+    let last = region(&code, catch, 2..4, 4..6, 0x0100_0002);
+    // `region` reads the end of the last block from an offset that the code has none
+    // for, so the code gets one more instruction to measure to.
+    let mut both = Differential::parse(&body(&code, &[last])).unwrap();
+    let (_, handler, _) = both.wrap_in_try_fault(None, &[]).unwrap();
+    let regions = both.regions();
+    assert_eq!(regions[0].handled, (4, 5));
+    assert_eq!(regions[1].protected, (0, 5));
+    assert_eq!(regions[1].handled, (handler[0], handler[0]));
+    both.emit();
+}
+
+#[test]
+fn a_wrap_raises_the_stack_bound_only_as_far_as_it_must() {
+    let code: Vec<u8> = [Instruction::nop(), Instruction::ret()]
+        .iter()
+        .flat_map(Instruction::to_bytes)
+        .collect();
+    let stated = |bound: u16| {
+        let mut body = MethodHeader::fat(false, false, bound, 2, Token::NIL).to_bytes();
+        body.extend(&code);
+        body
+    };
+    // The calling probe has three values on the stack, the shallow one has one.
+    let (shallow, calling) = (shallow_probe(), calling_probe());
+    // Miri takes seconds for each emission of a crate that has no unsafe code.
+    let bounds: &[u16] = if cfg!(miri) { &[1] } else { &[0, 1, 2, 3, 9] };
+    for &bound in bounds {
+        for (result, steps, needed) in [
+            (None, &[][..], 0),
+            (Some(0), &[][..], 1),
+            (None, &shallow[..], 1),
+            (Some(4), &calling[..], 3),
+            (None, &calling[..], 3),
+        ] {
+            let mut both = Differential::parse(&stated(bound)).unwrap();
+            assert!(both.wrap_in_try_finally(result, steps).is_some());
+            assert_eq!(max_stack(&both.emit()), bound.max(needed));
+            // An edit afterwards adds to the bound as it does in any body.
+            assert!(both.insert_before(0, &[Instruction::ldnull(), Instruction::pop()]));
+            assert_eq!(max_stack(&both.emit()), bound.max(needed) + 1);
+        }
+    }
+    // Edits before the wrap count as the body that the bound has to hold.
+    let mut both = Differential::parse(&stated(1)).unwrap();
+    assert!(both.insert_probe_before(0, &calling));
+    assert!(both.wrap_in_try_fault(Some(0), &shallow).is_some());
+    assert_eq!(max_stack(&both.emit()), 4);
+}
+
+#[test]
+fn a_body_that_leaves_another_way_or_returns_from_a_block_is_not_wrapped() {
+    let method = Token::from_raw(0x0a00_0001);
+    let wraps = |code: &[Instruction], clauses: &[SmallSectionClause]| {
+        let mut both = Differential::parse(&body(code, clauses)).unwrap();
+        let before = both.emit();
+        let wrapped = both.wrap_in_try_finally(None, &shallow_probe()).is_some()
+            && both.wrap_in_try_fault(Some(2), &[]).is_some();
+        // A body that is not wrapped is as it was.
+        assert!(wrapped || both.emit() == before);
+        wrapped
+    };
+    assert!(wraps(&[Instruction::nop(), Instruction::ret()], &[]));
+    assert!(!wraps(&[Instruction::jmp(method)], &[]));
+    let tail = [
+        Instruction::tailcall(),
+        Instruction::call(method),
+        Instruction::ret(),
+    ];
+    assert!(!wraps(&tail, &[]));
+
+    // 0 nop; 1 ret; 2 pop; 3 endfilter; 4 pop; 5 leave.s 6; 6 ret
+    let code = resolve_leaves(vec![
+        Instruction::nop(),
+        Instruction::ret(),
+        Instruction::pop(),
+        Instruction::endfilter(),
+        Instruction::pop(),
+        Instruction::leave_s(6),
+        Instruction::ret(),
+    ]);
+    let catch = CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE;
+    let filter = CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FILTER;
+    // The `ret` at 1 in the protected block, in the handler and in the filter.
+    assert!(!wraps(&code, &[region(&code, catch, 0..2, 4..6, 1)]));
+    assert!(!wraps(&code, &[region(&code, catch, 0..1, 1..3, 1)]));
+    assert!(!wraps(&code, &[region(&code, filter, 0..1, 2..4, 1)]));
+    // Between the blocks it is a `ret` like the last one.
+    assert!(wraps(&code, &[region(&code, catch, 0..1, 4..6, 1)]));
+    assert!(wraps(&code, &[region(&code, filter, 0..1, 4..6, 2)]));
+}
+
 /// The body that the editor emits for `body` when nothing is edited.
 fn original_emission(body: &[u8]) -> Vec<u8> {
     Differential::parse(body).unwrap().emit()
@@ -2347,6 +2609,8 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
     let (mut retargeted, mut handed_over, mut branches, mut switches) = (0, 0, 0, 0);
     // How many regions the bodies have, and how many were added and refused.
     let (mut listed, mut added, mut refused) = (0, 0, 0);
+    // How many instructions returned from the bodies that were wrapped.
+    let mut returned = 0;
     for line in manifest.lines().filter(|line| !line.starts_with('#')) {
         let name = line.split_whitespace().next().unwrap();
         let original = std::fs::read(directory.join(format!("{name}.bin"))).unwrap();
@@ -2375,6 +2639,50 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
             assert!(both.set_region_kind(region.number, region.handler));
         }
         assert_eq!(both.emit(), parse().emit(), "{name}");
+        // The body in a protected block of each kind, with and without a result to
+        // keep. A compiler returns from no block and leaves no other way, so every body
+        // is wrapped, and it returns from one place afterwards.
+        let returns = |body: &[u8]| opcodes(body).iter().filter(|o| **o == Opcode::RET).count();
+        let leaves = |body: &[u8]| {
+            let leave = |opcode: &&Opcode| **opcode == Opcode::LEAVE_S || **opcode == Opcode::LEAVE;
+            opcodes(body).iter().filter(leave).count()
+        };
+        let unwrapped = parse().emit();
+        for (fault, result, steps) in [
+            (false, None, &shallow[..]),
+            (false, Some(0), &calling[..]),
+            (true, Some(7), &[][..]),
+            (true, None, &calling[..]),
+        ] {
+            let mut both = parse();
+            let wrapped = if fault {
+                both.wrap_in_try_fault(result, steps)
+            } else {
+                both.wrap_in_try_finally(result, steps)
+            };
+            let (region, handler, epilogue) = wrapped.expect(name);
+            let emitted = both.emit();
+            assert_eq!(returns(&emitted), 1, "{name}");
+            assert_eq!(
+                leaves(&emitted),
+                leaves(&unwrapped) + returns(&unwrapped),
+                "{name}"
+            );
+            // The new region is the last of the table and holds every other one.
+            assert_eq!(table(&both).last(), Some(&region), "{name}");
+            assert_eq!(region, regions.len(), "{name}");
+            let listed = both.regions();
+            assert_eq!(listed[region].handled, (handler[0], handler[steps.len()]));
+            assert_eq!(listed[region].protected.0, 0, "{name}");
+            // A wrapped body is edited like any other: at the instructions that were
+            // there, in the handler and where the method returns.
+            for at in [0, count - 1, handler[0], epilogue[0]] {
+                both.insert_before_with(at, InsertPolicy::ATTACHED, &one);
+                both.insert_probe_after(at, &shallow);
+            }
+            both.emit();
+            returned += returns(&unwrapped);
+        }
         for at in 0..count {
             for instructions in [&one[..], &many[..]] {
                 for after in [false, true] {
@@ -2593,6 +2901,9 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
             }
         }
         both.emit();
+        // Whatever the edits left is wrapped or is not, as the reference says.
+        both.wrap_in_try_finally(Some(1), &shallow);
+        both.emit();
     }
     assert!(bodies >= 10, "the sweep covered {bodies} bodies");
     for (what, reached) in [
@@ -2609,6 +2920,7 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
         ("listed a region of", listed),
         ("added a region at", added),
         ("refused a region at", refused),
+        ("wrapped a body that returned from", returned),
     ] {
         assert!(reached > 0, "no edit {what} an instruction");
     }

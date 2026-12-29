@@ -145,6 +145,21 @@ pub struct ExceptionRegion {
     pub handler: RangeInclusive<Label>,
 }
 
+/// What [`MethodEditor::wrap_in_try_finally`] and [`MethodEditor::wrap_in_try_fault`]
+/// added to a body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WrappedBody {
+    /// The new region, whose protected block is the body as it was.
+    pub region: RegionId,
+    /// The instructions of the handler in order: those of the probe, and the
+    /// `endfinally` that ends the handler.
+    pub handler: Vec<Label>,
+    /// The instructions that return, which follow the handler: the load of the result
+    /// when the method returns one, and the only `ret` of the body.
+    pub epilogue: Vec<Label>,
+}
+
 /// One of the blocks of an exception region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -667,7 +682,19 @@ impl MethodEditor {
     pub fn local_signature(&self) -> Token {
         self.locals
     }
+    /// Whether the header says that the runtime clears the locals before the method
+    /// starts, which a body without a fat header does not say.
+    ///
+    /// A local that is added to the signature is cleared like the others when the flag
+    /// is set. Without the flag it holds whatever the stack held, so code has to write
+    /// to it before reading it, and no method with locals verifies.
+    pub fn initializes_locals(&self) -> bool {
+        self.init_locals
+    }
     /// Set an emitted StandAloneSig token. Semantic validity is the emitter's responsibility.
+    ///
+    /// `initialize` is the flag that [`Self::initializes_locals`] returns. To add locals
+    /// to a body, build the blob with [`LocalSignature`] and define a token for it.
     pub fn set_local_signature(&mut self, token: Token, initialize: bool) {
         self.locals = token;
         self.init_locals = initialize;
@@ -1582,6 +1609,218 @@ impl MethodEditor {
         let mut region = self.regions[index].clone();
         self.kinded(&mut region, kind)?;
         self.replace_region(index, region)
+    }
+
+    /// Put the whole body in a protected block with a finally handler, which runs the
+    /// probe however the method ends: when it returns, and when an exception leaves it.
+    ///
+    /// A method cannot return from inside a protected block, so every `ret` becomes a
+    /// `leave` to one `ret` after the handler, and a returned value is kept in a local
+    /// on the way. With `result` naming local 2, a body that is
+    ///
+    /// ```text
+    ///     ldarg.0
+    ///     brtrue.s other
+    ///     ldc.i4.1
+    ///     ret
+    /// other:
+    ///     ldc.i4.2
+    ///     ret
+    /// ```
+    ///
+    /// becomes
+    ///
+    /// ```text
+    /// .try {
+    ///     ldarg.0
+    ///     brtrue.s other
+    ///     ldc.i4.1
+    ///     stloc.2
+    ///     leave.s done
+    /// other:
+    ///     ldc.i4.2
+    ///     stloc.2
+    ///     leave.s done
+    /// } finally {
+    ///     <the probe>
+    ///     endfinally
+    /// }
+    /// done:
+    ///     ldloc.2
+    ///     ret
+    /// ```
+    ///
+    /// `result` is the index of a local of the method's return type that nothing else
+    /// uses, and `None` for a method that returns nothing; the editor knows neither the
+    /// return type nor the locals, so it checks neither. [`LocalSignature::push_result`]
+    /// adds such a local to the signature of a body and answers `None` for a method
+    /// that returns nothing. The local is written before it is read on every path, so
+    /// it needs no clearing.
+    ///
+    /// Each label keeps its instruction, where a `ret` counts as the instruction that
+    /// took its place: the `stloc`, or the `leave` when there is no result. Branches to
+    /// a `ret` therefore still leave the method through the handler. The exception
+    /// regions of the body lie inside the new protected block, and the new region is
+    /// the last of the table.
+    ///
+    /// The protected block starts at the first instruction of the body. To run code
+    /// before it and outside it, insert that code afterwards with
+    /// [`Self::insert_before`] at the first instruction, which leaves the start of the
+    /// block and the branches to it where they are.
+    ///
+    /// The stack bound grows only as far as it must: to the depth of the probe, and to
+    /// one for a result, both of which start from an empty stack.
+    ///
+    /// # Examples
+    /// ```
+    /// use clr_profiler_il::{Instruction, MethodEditor, Probe, RegionKind};
+    ///
+    /// // A method that returns nothing: nop; ret
+    /// let mut editor = MethodEditor::parse(&[0x0a, 0x00, 0x2a])?;
+    /// let probe = Probe::builder()
+    ///     .instructions([Instruction::ldnull(), Instruction::pop()])?
+    ///     .build()?;
+    /// let wrapped = editor.wrap_in_try_finally(None, &probe)?;
+    /// assert_eq!(editor.region(wrapped.region).unwrap().kind, RegionKind::Finally);
+    /// assert_eq!(wrapped.handler.len(), 3);
+    /// // After a fat header: nop; leave.s; ldnull; pop; endfinally; ret
+    /// assert_eq!(editor.emit()?[12..19], [0x00, 0xde, 0x03, 0x14, 0x26, 0xdc, 0x2a]);
+    /// # Ok::<(), clr_profiler_il::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// A rejected wrap changes nothing.
+    /// - [`ErrorKind::Unwrappable`]: the body has a `jmp` or a `tail.` call, which leave
+    ///   the method without returning to it and are not allowed in a protected block,
+    ///   or a `ret` inside an exception region, where no valid body has one.
+    /// - [`ErrorKind::OverlappingRegion`]: the first instruction of the body starts a
+    ///   handler or a filter, which the new protected block cannot start with.
+    pub fn wrap_in_try_finally(
+        &mut self,
+        result: Option<u16>,
+        handler: &Probe,
+    ) -> Result<WrappedBody, Error> {
+        self.wrap(RegionKind::Finally, result, handler)
+    }
+
+    /// Put the whole body in a protected block with a fault handler, which runs the
+    /// probe only when an exception leaves the method.
+    ///
+    /// Everything else is as [`Self::wrap_in_try_finally`] describes: the returns are
+    /// rewritten in the same way, because the protected block is the same.
+    ///
+    /// # Errors
+    /// Those of [`Self::wrap_in_try_finally`].
+    pub fn wrap_in_try_fault(
+        &mut self,
+        result: Option<u16>,
+        handler: &Probe,
+    ) -> Result<WrappedBody, Error> {
+        self.wrap(RegionKind::Fault, result, handler)
+    }
+
+    fn wrap(
+        &mut self,
+        kind: RegionKind,
+        result: Option<u16>,
+        handler: &Probe,
+    ) -> Result<WrappedBody, Error> {
+        let places = self.places();
+        let blocks: Vec<Span> = self
+            .regions
+            .iter()
+            .flat_map(|region| region.blocks(&places))
+            .map(|(_, block)| block)
+            .collect();
+        let mut returns = Vec::new();
+        for (index, node) in self.nodes.iter().enumerate() {
+            let opcode = node.instruction.opcode;
+            let leaves = opcode == Opcode::JMP || opcode == Opcode::TAILCALL;
+            let inside = |block: &Span| block.start <= index && index < block.end;
+            if leaves || (opcode == Opcode::RET && blocks.iter().any(inside)) {
+                return Err(ErrorKind::Unwrappable.into());
+            }
+            if opcode == Opcode::RET {
+                returns.push(node.label);
+            }
+        }
+        // The edit is made on a copy, which takes the place of the body once the new
+        // region is accepted.
+        let mut wrapped = self.clone();
+        // The handler and the instructions that return start with an empty stack, and
+        // a `stloc` takes the value that the `ret` in its place took. So the bound that
+        // the body has is enough unless the probe or the result alone needs more.
+        let needed = handler.max_stack().max(u16::from(result.is_some()));
+        wrapped.added += needed.saturating_sub(self.max_stack());
+
+        // Each new instruction takes the next label.
+        let mut next = wrapped.next;
+        let mut added = |instruction: Instruction, origin: Origin| {
+            next += 1;
+            Node {
+                label: Label(next - 1),
+                instruction,
+                target: Target::None,
+                origin,
+            }
+        };
+        let mut handler_nodes: Vec<Node> = handler
+            .steps()
+            .map(|(instruction, pops)| added(instruction.clone(), Origin::Probe(pops)))
+            .collect();
+        handler_nodes.push(added(Instruction::endfinally(), Origin::Added));
+        let epilogue_nodes: Vec<Node> = result
+            .map(Instruction::load_local)
+            .into_iter()
+            .chain([Instruction::ret()])
+            .map(|instruction| added(instruction, Origin::Added))
+            .collect();
+        let handler_labels: Vec<Label> = handler_nodes.iter().map(|node| node.label).collect();
+        let epilogue_labels: Vec<Label> = epilogue_nodes.iter().map(|node| node.label).collect();
+        let done = epilogue_labels[0];
+
+        let leave = branch(Opcode::LEAVE_S)?;
+        for label in returns {
+            let index = wrapped.position(label)?;
+            match result {
+                // The label stays with the store, so that a branch to the `ret` does
+                // not lose the value.
+                Some(local) => {
+                    wrapped.nodes[index].instruction = Instruction::store_local(local);
+                    let mut node = added(leave.clone(), Origin::Added);
+                    node.target = Target::Branch(done);
+                    wrapped.nodes.insert(index + 1, node);
+                }
+                None => {
+                    wrapped.nodes[index].instruction = leave.clone();
+                    wrapped.nodes[index].target = Target::Branch(done);
+                }
+            }
+        }
+        wrapped.next = next;
+
+        let first = wrapped.nodes[0].label;
+        let last = wrapped.nodes[wrapped.nodes.len() - 1].label;
+        // The regions that ran to the end of the code end where the handler starts.
+        let outside = InsertPolicy {
+            incoming: Incoming::Keep,
+            regions: RegionMembership::Following,
+        };
+        wrapped.attach(
+            wrapped.nodes.len(),
+            handler_labels.first().copied(),
+            outside,
+        );
+        wrapped.nodes.extend(handler_nodes);
+        wrapped.nodes.extend(epilogue_nodes);
+        let handled = handler_labels[0]..=handler_labels[handler_labels.len() - 1];
+        let region = wrapped.add_region(kind, first..=last, handled)?;
+        *self = wrapped;
+        Ok(WrappedBody {
+            region,
+            handler: handler_labels,
+            epilogue: epilogue_labels,
+        })
     }
 
     /// The position of each instruction, and of the end of the code after the last.

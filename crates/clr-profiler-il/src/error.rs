@@ -61,6 +61,10 @@ pub enum ErrorKind {
     /// block holds part of another region, or two regions share a block that they
     /// cannot share.
     OverlappingRegion,
+    /// A body cannot be put in a protected block as it is: it has a `jmp` or a `tail.`
+    /// call, which leave the method without returning to it, or a `ret` inside an
+    /// exception region.
+    Unwrappable,
 }
 
 impl ErrorKind {
@@ -89,6 +93,9 @@ impl fmt::Display for ErrorKind {
             Self::InvalidRegion => "exception region whose blocks are empty or share instructions",
             Self::OverlappingRegion => {
                 "exception region that overlaps another or is nested in it in part"
+            }
+            Self::Unwrappable => {
+                "body with a jmp, a tail call or a return inside an exception region"
             }
             Self::InvalidCilOpcode => "unknown or unsupported opcode",
             Self::InvalidSignature => "truncated, malformed or unsupported signature",

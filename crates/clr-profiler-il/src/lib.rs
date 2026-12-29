@@ -14,7 +14,7 @@ mod editor;
 mod error;
 pub use editor::{
     ExceptionRegion, Incoming, InsertPolicy, Label, MethodEditor, RegionId, RegionKind,
-    RegionMembership,
+    RegionMembership, WrappedBody,
 };
 mod probe;
 pub use probe::{Probe, ProbeBuilder};

@@ -41,6 +41,12 @@ const TWO_BYTE: u8 = 0xfe;
 const PREFIXES: [u8; 6] = [0x12, 0x13, 0x14, 0x16, 0x19, 0x1e];
 /// `ret`.
 const RET: u8 = 0x2a;
+/// `jmp`.
+const JMP: u8 = 0x27;
+/// `endfinally`, which is also `endfault`.
+const ENDFINALLY: u8 = 0xdc;
+/// The second byte of `tail.`.
+const TAIL: u8 = 0x14;
 /// The largest stack bound that a method header can state.
 const LARGEST_BOUND: usize = 0xffff;
 
@@ -294,6 +300,7 @@ enum Block {
     Filter,
 }
 
+#[derive(Clone)]
 struct Clause {
     /// The index of the clause in the original body, or a later number for an added one.
     id: usize,
@@ -306,7 +313,27 @@ struct Clause {
     token: u32,
 }
 
+/// What a wrap added: the identity of the clause, and the identities of the instructions
+/// of the handler and of those that return.
+struct Wrap {
+    clause: usize,
+    handler: Vec<usize>,
+    epilogue: Vec<usize>,
+}
+
+/// The shortest instruction that names local `index`, of the three whose encodings are
+/// given: a one-byte form for each of the first four locals, a form with a one-byte
+/// index, and a two-byte opcode with a two-byte index (ECMA-335 III.3.43 and III.3.63).
+fn local(index: u16, first: u8, short: u8, long: u8) -> Vec<u8> {
+    match index.to_le_bytes() {
+        [low @ 0..=3, 0] => vec![first + low],
+        [low, 0] => vec![short, low],
+        [low, high] => vec![TWO_BYTE, long, low, high],
+    }
+}
+
 /// A method body as a list of instructions with identities, and what refers to them.
+#[derive(Clone)]
 struct Model {
     /// The stack bound that was last stated, by the header or by `set_max_stack`.
     stated: usize,
@@ -931,6 +958,116 @@ impl Model {
         self.rename(at, next, everything);
         self.items.remove(position);
         true
+    }
+
+    /// Put every instruction in a new protected block whose handler is `probe` and an
+    /// `endfinally`, with one way out of the method after the handler: a load of local
+    /// `result`, if the method returns a value, and a `ret`. Every other `ret` stores
+    /// to that local and leaves the block for the way out.
+    ///
+    /// A body cannot be wrapped when control leaves it other than by `ret` or an
+    /// exception, or when a `ret` is in a block already.
+    fn wrap(&mut self, fault: bool, result: Option<u16>, probe: &Checked) -> Option<Wrap> {
+        let departs = |item: &Item| matches!(item.bytes[..], [JMP, ..] | [TWO_BYTE, TAIL, ..]);
+        if self.items.iter().any(departs) {
+            return None;
+        }
+        let guarded: BTreeSet<usize> = self
+            .clauses
+            .iter()
+            .flat_map(|clause| self.blocks(clause))
+            .flat_map(|(_, block)| block)
+            .collect();
+        let returns: Vec<usize> = (0..self.items.len())
+            .filter(|position| self.items[*position].bytes[0] == RET)
+            .collect();
+        if returns.iter().any(|position| guarded.contains(position)) {
+            return None;
+        }
+        let mut wrapped = self.clone();
+        // Nothing is on the stack where the handler starts or after a leave, so the
+        // probe and the result need what they need by themselves, and no more than the
+        // body had if it had that much.
+        let needed = probe.depth.max(usize::from(result.is_some()));
+        wrapped.added += needed.saturating_sub(self.bound());
+
+        let mut next = self.next;
+        let mut identity = || {
+            next += 1;
+            next - 1
+        };
+        let handler: Vec<usize> = (0..=probe.steps.len()).map(|_| identity()).collect();
+        let epilogue: Vec<usize> = (0..=usize::from(result.is_some()))
+            .map(|_| identity())
+            .collect();
+        let leave = |id: usize| Item {
+            id,
+            bytes: vec![LEAVE_S],
+            flow: Flow::Branch {
+                target: epilogue[0],
+                long: false,
+            },
+            counted: Counted::Added,
+        };
+        // From the last `ret`, so that the positions of the others stay.
+        for position in returns.into_iter().rev() {
+            match result {
+                Some(index) => {
+                    wrapped.items[position].bytes = local(index, 0x0a, 0x13, 0x0e);
+                    wrapped.items.insert(position + 1, leave(identity()));
+                }
+                None => {
+                    let item = &mut wrapped.items[position];
+                    *item = Item {
+                        counted: item.counted,
+                        ..leave(item.id)
+                    };
+                }
+            }
+        }
+        wrapped.next = next;
+        let first = wrapped.items[0].id;
+        let last = wrapped.items[wrapped.items.len() - 1].id;
+        // The clauses that ran to the end of the code end in front of the handler.
+        let boundaries = Moves {
+            branches: false,
+            boundaries: true,
+        };
+        wrapped.rename(END, handler[0], boundaries);
+        let plain = |id: usize, bytes: Vec<u8>, counted: Counted| Item {
+            id,
+            bytes,
+            flow: Flow::Plain,
+            counted,
+        };
+        let steps = probe.steps.iter().zip(&handler);
+        wrapped.items.extend(
+            steps.map(|((bytes, taken), id)| plain(*id, bytes.clone(), Counted::Probe(*taken))),
+        );
+        wrapped.items.push(plain(
+            handler[probe.steps.len()],
+            vec![ENDFINALLY],
+            Counted::Added,
+        ));
+        if let Some(index) = result {
+            let load = local(index, 0x06, 0x11, 0x0c);
+            wrapped.items.push(plain(epilogue[0], load, Counted::Added));
+        }
+        let ret = epilogue[epilogue.len() - 1];
+        wrapped.items.push(plain(ret, vec![RET], Counted::Added));
+        let kind = if fault {
+            Handler::Fault
+        } else {
+            Handler::Finally
+        };
+        let ends = (handler[0], handler[handler.len() - 1]);
+        let clause = wrapped.add_region(kind, (first, last), ends)?;
+        *self = wrapped;
+        Some(Wrap {
+            clause,
+            handler,
+            epilogue,
+        })
     }
 
     /// The positions of the instructions from the one with the identity `start` up to
@@ -1923,6 +2060,27 @@ impl Differential {
         policy: Option<InsertPolicy>,
         steps: &[Step],
     ) -> bool {
+        let Some((probe, expected)) = Self::probe(steps) else {
+            return false;
+        };
+        let label = self.labels[at];
+        let edited = match (policy, after) {
+            (None, false) => self.editor.insert_probe_before(label, &probe),
+            (None, true) => self.editor.insert_probe_after(label, &probe),
+            (Some(policy), false) => self.editor.insert_probe_before_with(label, policy, &probe),
+            (Some(policy), true) => self.editor.insert_probe_after_with(label, policy, &probe),
+        };
+        let moves = policy.map_or(Moves::NONE, Moves::of);
+        let accepted = self.model.insert_probe(at, after, moves, &expected);
+        assert_eq!(edited.is_ok(), accepted, "insert probe at {at}: {edited:?}");
+        self.number(edited, steps.len());
+        accepted
+    }
+
+    /// Build the probe that `steps` describe, which the editor and the model have to
+    /// accept or reject together.
+    #[track_caller]
+    fn probe(steps: &[Step]) -> Option<(Probe, Checked)> {
         let built = steps
             .iter()
             .try_fold(Probe::builder(), |builder, (instruction, signature)| {
@@ -1938,21 +2096,94 @@ impl Differential {
         let expected = Checked::new(steps);
         assert_eq!(built.is_ok(), expected.is_some(), "probe: {built:?}");
         let (Ok(probe), Some(expected)) = (built, expected) else {
-            return false;
+            return None;
         };
         assert_eq!(usize::from(probe.max_stack()), expected.depth);
-        let label = self.labels[at];
-        let edited = match (policy, after) {
-            (None, false) => self.editor.insert_probe_before(label, &probe),
-            (None, true) => self.editor.insert_probe_after(label, &probe),
-            (Some(policy), false) => self.editor.insert_probe_before_with(label, policy, &probe),
-            (Some(policy), true) => self.editor.insert_probe_after_with(label, policy, &probe),
+        Some((probe, expected))
+    }
+
+    /// Put the body in a protected block with a finally handler made of `steps`, keeping
+    /// a returned value in local `result`. Returns the number of the new region, the
+    /// numbers of the instructions of the handler, and the numbers of those that return.
+    #[track_caller]
+    pub fn wrap_in_try_finally(
+        &mut self,
+        result: Option<u16>,
+        steps: &[Step],
+    ) -> Option<(usize, Vec<usize>, Vec<usize>)> {
+        self.wrap(false, result, steps)
+    }
+
+    /// Put the body in a protected block with a fault handler made of `steps`, as
+    /// `wrap_in_try_finally` does with a finally handler.
+    #[track_caller]
+    pub fn wrap_in_try_fault(
+        &mut self,
+        result: Option<u16>,
+        steps: &[Step],
+    ) -> Option<(usize, Vec<usize>, Vec<usize>)> {
+        self.wrap(true, result, steps)
+    }
+
+    #[track_caller]
+    fn wrap(
+        &mut self,
+        fault: bool,
+        result: Option<u16>,
+        steps: &[Step],
+    ) -> Option<(usize, Vec<usize>, Vec<usize>)> {
+        let (probe, checked) = Self::probe(steps)?;
+        let before: Vec<Label> = self.editor.labels().collect();
+        let edited = if fault {
+            self.editor.wrap_in_try_fault(result, &probe)
+        } else {
+            self.editor.wrap_in_try_finally(result, &probe)
         };
-        let moves = policy.map_or(Moves::NONE, Moves::of);
-        let accepted = self.model.insert_probe(at, after, moves, &expected);
-        assert_eq!(edited.is_ok(), accepted, "insert probe at {at}: {edited:?}");
-        self.number(edited, steps.len());
-        accepted
+        let expected = self.model.wrap(fault, result, &checked);
+        assert_eq!(
+            edited.is_ok(),
+            expected.is_some(),
+            "wrap with {result:?}: {edited:?}"
+        );
+        let (Ok(edited), Some(expected)) = (edited, expected) else {
+            // A rejected wrap changes nothing.
+            assert!(
+                self.editor.labels().eq(before),
+                "a rejected wrap moved labels"
+            );
+            return None;
+        };
+        // The editor does not say which label each new `leave` got, so the new
+        // instructions are numbered by where they are. An instruction that was there
+        // keeps its label and its place among the others.
+        let after: Vec<Label> = self.editor.labels().collect();
+        assert_eq!(after.len(), self.model.items.len());
+        let known = self.labels.len();
+        let mut added = HashMap::new();
+        for (label, item) in after.iter().zip(&self.model.items) {
+            if item.id < known {
+                assert_eq!(
+                    self.labels[item.id], *label,
+                    "instruction {} moved",
+                    item.id
+                );
+            } else {
+                added.insert(item.id, *label);
+            }
+        }
+        for id in known..self.model.next {
+            let label = added[&id];
+            assert!(!self.labels.contains(&label), "{label:?} was given twice");
+            self.labels.push(label);
+        }
+        let labelled = |ids: &[usize]| ids.iter().map(|id| self.labels[*id]).collect::<Vec<_>>();
+        assert_eq!(edited.handler, labelled(&expected.handler));
+        assert_eq!(edited.epilogue, labelled(&expected.epilogue));
+        assert!(!self.regions.contains(&edited.region));
+        self.regions.push(edited.region);
+        assert_eq!(expected.clause, self.regions.len() - 1);
+        self.sound = self.model.sound();
+        Some((expected.clause, expected.handler, expected.epilogue))
     }
 
     /// State the stack bound of the body as it is.

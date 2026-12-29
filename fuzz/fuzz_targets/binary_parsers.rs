@@ -4,8 +4,8 @@
 //! Fuzz binary decoders and structural IL editing with arbitrary input bytes.
 #![no_main]
 use clr_profiler_il::{
-    Error, ErrorKind, Incoming, InsertPolicy, Instruction, Method, MethodEditor, Opcode,
-    RegionMembership, Section, Signature, Token,
+    Error, ErrorKind, Incoming, InsertPolicy, Instruction, LocalSignature, Method, MethodEditor,
+    Opcode, RegionMembership, Section, Signature, Token,
 };
 
 #[path = "../../crates/clr-profiler-il/tests/support/reference.rs"]
@@ -14,6 +14,32 @@ use reference::{Differential, Handler, Step};
 
 /// Return the parsed value, checking that a failure names a position inside the input
 /// or at its end.
+/// Encode a signature that parsed. The encoding is no longer than the input, parses as
+/// the same signature and is encoded as itself.
+fn encode(signature: &Signature, input: &[u8]) {
+    let encoded = signature.to_bytes().expect("a parsed signature is encoded");
+    assert!(encoded.len() <= input.len());
+    assert_eq!(Signature::parse(&encoded).as_ref(), Ok(signature));
+    if let Signature::Locals(types) = signature {
+        // The locals of a body, and one more of the type of each.
+        let mut locals = LocalSignature::parse(input).ok();
+        assert_eq!(locals.is_some(), types.len() <= 0xfffe);
+        if let Some(locals) = &mut locals {
+            assert_eq!(locals.len(), types.len());
+            assert_eq!(Signature::parse(&locals.to_bytes()).as_ref(), Ok(signature));
+            for local in types.iter().take(4) {
+                let index = locals.push(local).expect("the type of a local is one");
+                assert_eq!(usize::from(index) + 1, locals.len());
+            }
+            let Ok(Signature::Locals(more)) = Signature::parse(&locals.to_bytes()) else {
+                panic!("a local signature with more locals is not one");
+            };
+            assert_eq!(more[..types.len()], types[..]);
+            assert_eq!(more[types.len()..], types[..more.len() - types.len()]);
+        }
+    }
+}
+
 fn checked<T>(result: Result<T, Error>, input: &[u8]) -> Option<T> {
     match result {
         Ok(value) => Some(value),
@@ -72,6 +98,9 @@ fn edit(bytes: &[u8]) {
             Handler::Filter(other),
             Handler::Fault,
         ][usize::from(step[2] >> 6)];
+        // The local that a wrap keeps a returned value in, of each width of index.
+        let result = [None, Some(1), Some(200), Some(u16::from(step[1]) * 257)]
+            [usize::from(step[2] >> 4 & 3)];
         // What an insertion moves to its first instruction, for the steps that say.
         let policy = InsertPolicy {
             incoming: if step[2] & 1 == 0 {
@@ -85,7 +114,7 @@ fn edit(bytes: &[u8]) {
                 RegionMembership::Following
             },
         };
-        match step[0] % 41 {
+        match step[0] % 43 {
             0 => drop(both.insert_before(at, &one)),
             1 => drop(both.insert_after(at, &one)),
             2 => drop(both.insert_before(at, &many)),
@@ -134,13 +163,16 @@ fn edit(bytes: &[u8]) {
             36 => drop(both.add_region(Handler::Filter(at), (other, other), (after, after))),
             37..=39 => {
                 if let Some(region) = region {
-                    match step[0] % 41 {
+                    match step[0] % 43 {
                         37 => both.remove_region(region),
                         38 => both.set_region_bounds(region, (at, at), (other, after)),
                         _ => both.set_region_kind(region, handler),
                     };
                 }
             }
+            // The whole body in a protected block, with a local for a result or none.
+            40 => drop(both.wrap_in_try_finally(result, &shallow)),
+            41 => drop(both.wrap_in_try_fault(result, &calling[..usize::from(step[2] % 2) * 5])),
             _ => assert!(!both.insert_probe_before(at, &[(Instruction::ret(), None)])),
         }
         both.emit();
@@ -173,7 +205,8 @@ fn build(bytes: &[u8]) {
         let at = step[1] as usize % both.count();
         let other = step[2] as usize % both.count();
         let after = (other + 1) % both.count();
-        match step[0] % 6 {
+        match step[0] % 7 {
+            6 => drop(both.wrap_in_try_finally(Some(u16::from(step[2])), &[])),
             0 => drop(both.insert_branch_after(at, Opcode::LEAVE_S, other)),
             1 => drop(both.insert_branch_before(at, Opcode::BRTRUE, other)),
             2 => drop(both.add_region(Handler::Finally, (at, other), (after, after))),
@@ -189,7 +222,9 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
     checked(Instruction::parse(bytes), bytes);
     checked(Section::parse(bytes), bytes);
     checked(Method::parse(bytes), bytes);
-    checked(Signature::parse(bytes), bytes);
+    if let Some(signature) = checked(Signature::parse(bytes), bytes) {
+        encode(&signature, bytes);
+    }
     let editor = MethodEditor::parse(bytes);
     if let Err(error) = &editor {
         // The header is the whole of what failed; every other failure has a position.
