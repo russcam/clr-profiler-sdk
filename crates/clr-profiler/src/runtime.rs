@@ -92,6 +92,9 @@ pub(crate) struct Runtime {
     pub info13: Option<sys::ICorProfilerInfo13>,
     pub description: RuntimeInfo,
     pub capabilities: Capabilities,
+    /// Whether the runtime loaded the profiler into a process that was already
+    /// running, which limits the events that it may ask for.
+    pub attached: bool,
 }
 
 // SAFETY: ICorProfilerInfo is documented as free-threaded. Interface fields are
@@ -120,7 +123,10 @@ impl Runtime {
     pub(crate) fn shutdown(&self) {
         self.operations.close_and_wait();
     }
-    pub unsafe fn initialize(raw: <sys::IUnknown as AbiTransferable>::Abi) -> Result<Self> {
+    pub unsafe fn initialize(
+        raw: <sys::IUnknown as AbiTransferable>::Abi,
+        attached: bool,
+    ) -> Result<Self> {
         // SAFETY: CLR lends a live IUnknown; ManuallyDrop prevents releasing the borrowed reference.
         let unknown = ManuallyDrop::new(unsafe { sys::IUnknown::from_abi(raw) });
         // SAFETY: CLR supplies a live IUnknown for the duration of Initialize.
@@ -208,6 +214,7 @@ impl Runtime {
                 revision,
                 kind: RuntimeKind::from(kind),
             },
+            attached,
         })
     }
 }
@@ -251,6 +258,17 @@ impl ProfilerContext<'_> {
     pub fn capabilities(&self) -> Capabilities {
         self.runtime.capabilities
     }
+    /// Whether the profiler is being attached to a process that is already running,
+    /// which is so in [`Profiler::initialize_for_attach`](crate::Profiler::initialize_for_attach).
+    ///
+    /// An attached profiler was not there for what happened before: the modules that
+    /// are loaded, the methods that are compiled and the objects that are allocated
+    /// were not reported to it. It may ask only for the events of
+    /// [`EventMask::ALLOWED_AFTER_ATTACH`].
+    #[must_use]
+    pub fn is_attached(&self) -> bool {
+        self.runtime.attached
+    }
     /// Require at least `minimum` as the negotiated profiling information interface version.
     ///
     /// Returns [`Error::Unsupported`] if that interface version is unavailable.
@@ -266,7 +284,19 @@ impl ProfilerContext<'_> {
     /// Combine [`EventMask`] flags with `|`. This replaces the mask rather than adding to it.
     /// The CLR validates combinations; high-word flags on a runtime without Info5 return
     /// [`Error::Unsupported`]. Native failures are returned as [`Error::HResult`].
+    ///
+    /// A profiler that is being attached may ask only for the flags of
+    /// [`EventMask::ALLOWED_AFTER_ATTACH`]. Any other flag is refused with
+    /// [`Error::InvalidInput`] before the runtime is called. With [`EventMask::GC`] the
+    /// runtime turns concurrent collection off for as long as the profiler is loaded,
+    /// and waits for a collection in progress, for at most the time that the request
+    /// to attach allows.
     pub fn set_event_mask(&self, mask: EventMask) -> Result {
+        if self.runtime.attached && !EventMask::ALLOWED_AFTER_ATTACH.contains(mask) {
+            return Err(Error::InvalidInput(
+                "the event mask has flags that an attached profiler cannot ask for",
+            ));
+        }
         let (low, high) = (mask.low().bits(), mask.high().bits());
         let _operation = self.runtime.operations.enter()?;
         // SAFETY: this context exists only during Initialize, when immutable mask bits may be set.

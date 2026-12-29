@@ -1217,8 +1217,10 @@ unsafe extern "system" fn initialize_for_attach<P: Profiler>(
     // SAFETY: CLR calls the vtable with this live COM object's first field.
     let object = unsafe { &*this.as_ptr().cast::<Object<P>>() };
 
-    object.invoke(true, || {
-        Err(crate::Error::Unsupported("dynamic attachment"))
+    // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
+    // arguments and borrowed interfaces remain valid until this call returns.
+    object.invoke(true, || unsafe {
+        object.initialize_for_attach(pCorProfilerInfoUnk, pvClientData, cbClientData)
     })
 }
 unsafe extern "system" fn profiler_attach_complete<P: Profiler>(
@@ -1227,11 +1229,7 @@ unsafe extern "system" fn profiler_attach_complete<P: Profiler>(
     // SAFETY: CLR calls the vtable with this live COM object's first field.
     let object = unsafe { &*this.as_ptr().cast::<Object<P>>() };
 
-    // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
-    // arguments and borrowed interfaces remain valid until this call returns.
-    object.invoke(false, || unsafe {
-        object.user()?.raw_profiler_attach_complete()
-    })
+    object.invoke(false, || object.user()?.attach_complete())
 }
 unsafe extern "system" fn profiler_detach_succeeded<P: Profiler>(
     this: NonNull<NonNull<ICorProfilerCallback3VTable>>,

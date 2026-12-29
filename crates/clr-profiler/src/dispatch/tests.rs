@@ -2,6 +2,7 @@
 // Copyright Russ Cam and contributors.
 
 use super::*;
+use crate::EventMask;
 static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 struct Empty;
@@ -546,6 +547,222 @@ fn a_profiler_is_not_told_about_the_providers_and_events_that_the_sdk_makes_for_
     // SAFETY: the reference that the test owns is the last one.
     unsafe {
         assert_eq!(object_release::<EventPipeReports>(this.cast()), 0);
+    }
+    assert_eq!(can_unload(), 0);
+}
+
+/// A profiling interface that answers what an initialization asks of the runtime, and
+/// keeps the event masks that it is given.
+#[repr(C)]
+struct Loading {
+    object: crate::runtime::fake::Object,
+    masks: std::sync::Mutex<Vec<(u32, u32)>>,
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the arguments are those of the native function"
+)]
+unsafe extern "system" fn runtime_information(
+    _: NonNull<NonNull<sys::ICorProfilerInfo3VTable>>,
+    instance: *mut u16,
+    kind: *mut sys::COR_PRF_RUNTIME_TYPE,
+    major: *mut u16,
+    minor: *mut u16,
+    build: *mut u16,
+    revision: *mut u16,
+    capacity: u32,
+    length: *mut u32,
+    version: *mut u16,
+) -> i32 {
+    let text: Vec<u16> = "11.0.1\0".encode_utf16().collect();
+    assert!(text.len() <= capacity as usize);
+    // SAFETY: the SDK supplies writable storage for each value and a buffer of
+    // `capacity` units.
+    unsafe {
+        *instance = 1;
+        *kind = sys::COR_PRF_RUNTIME_TYPE::COR_PRF_CORE_CLR;
+        (*major, *minor, *build, *revision) = (11, 0, 1, 0);
+        *length = text.len() as u32;
+        ptr::copy_nonoverlapping(text.as_ptr(), version, text.len());
+    }
+    0
+}
+
+unsafe extern "system" fn set_event_mask(
+    this: NonNull<NonNull<sys::ICorProfilerInfo5VTable>>,
+    low: u32,
+    high: u32,
+) -> i32 {
+    // SAFETY: the test keeps the fake alive while a reference to it exists.
+    let fake: &Loading = unsafe { crate::runtime::fake::fake(this) };
+    fake.masks.lock().unwrap().push((low, high));
+    0
+}
+
+impl Loading {
+    fn new() -> Box<Self> {
+        use crate::runtime::fake;
+        static TABLE: OnceLock<Box<fake::Table>> = OnceLock::new();
+        // SAFETY: each function has the signature of the slot that it is written to;
+        // the table of a newer interface starts with the table of each older one.
+        let table = TABLE.get_or_init(|| unsafe {
+            fake::table(|table| {
+                let third = table.cast::<sys::ICorProfilerInfo3VTable>();
+                (&raw mut (*third).GetRuntimeInformation).write(runtime_information);
+                let fifth = table.cast::<sys::ICorProfilerInfo5VTable>();
+                (&raw mut (*fifth).SetEventMask2).write(set_event_mask);
+            })
+        });
+        Box::new(Self {
+            object: fake::Object::new(table),
+            masks: std::sync::Mutex::default(),
+        })
+    }
+
+    /// The fake as the interface that the runtime lends to an initialization.
+    fn unknown(&self) -> NonNull<NonNull<sys::IUnknownVTable>> {
+        NonNull::from(self).cast()
+    }
+
+    fn masks(&self) -> Vec<(u32, u32)> {
+        self.masks.lock().unwrap().clone()
+    }
+}
+
+/// A profiler that attaches, and keeps what it was given.
+struct Attaching {
+    attached: bool,
+    data: Vec<u8>,
+    completed: AtomicU32,
+}
+const ATTACH_MASK: EventMask = EventMask::EXCEPTIONS.union(EventMask::EVENT_PIPE);
+impl Profiler for Attaching {
+    fn initialize(context: &ProfilerContext<'_>) -> Result<Self> {
+        assert!(!context.is_attached());
+        // At startup every flag can be asked for.
+        context.set_event_mask(EventMask::OBJECT_ALLOCATED | EventMask::ENABLE_OBJECT_ALLOCATED)?;
+        Ok(Self {
+            attached: false,
+            data: Vec::new(),
+            completed: AtomicU32::new(0),
+        })
+    }
+    fn initialize_for_attach(context: &ProfilerContext<'_>, data: &[u8]) -> Result<Self> {
+        assert!(context.is_attached());
+        assert_eq!(context.runtime_info().version, "11.0.1");
+        // A flag that cannot be turned on in a running process does not reach the runtime.
+        assert_eq!(
+            context.set_event_mask(ATTACH_MASK | EventMask::OBJECT_ALLOCATED),
+            Err(Error::InvalidInput(
+                "the event mask has flags that an attached profiler cannot ask for"
+            ))
+        );
+        context.set_event_mask(ATTACH_MASK)?;
+        if data == b"no" {
+            return Err(Error::InvalidInput("the request says no"));
+        }
+        Ok(Self {
+            attached: true,
+            data: data.to_vec(),
+            completed: AtomicU32::new(0),
+        })
+    }
+    fn attach_complete(&self) -> Result {
+        self.completed.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_profiler_that_was_not_written_for_attach_refuses_it() {
+    let _serial = TEST_LOCK.lock().unwrap();
+    let fake = Loading::new();
+    let object = Box::into_raw(Object::<Empty>::new());
+    let this = NonNull::new(object.cast()).unwrap();
+    let table = &Object::<Empty>::ICORPROFILERCALLBACK3;
+    // SAFETY: the object and the fake are live, and the buffer holds what its count says.
+    unsafe {
+        let data = [1_u8, 2, 3];
+        assert_eq!(
+            (table.InitializeForAttach)(this, fake.unknown(), data.as_ptr().cast(), 3),
+            NOT_ATTACHABLE
+        );
+        // No profiler was made, and nothing is called on what is not there.
+        assert!((*object).user.get().is_none());
+        assert_eq!((table.ProfilerAttachComplete)(this), 0);
+        assert_eq!(object_release::<Empty>(this.cast()), 0);
+    }
+    assert!(fake.masks().is_empty());
+    assert_eq!(fake.object.references(), 0);
+    assert_eq!(can_unload(), 0);
+}
+
+#[test]
+fn an_attached_profiler_gets_the_data_of_the_request_and_the_events_that_attach_allows() {
+    let _serial = TEST_LOCK.lock().unwrap();
+    let table = &Object::<Attaching>::ICORPROFILERCALLBACK3;
+    let allowed = (ATTACH_MASK.low().bits(), ATTACH_MASK.high().bits());
+
+    // SAFETY: each object and fake is live until its release, and each buffer holds
+    // what its count says.
+    unsafe {
+        // The data of the request reaches the profiler, and an empty request is empty
+        // whatever its pointer is.
+        for (data, length) in [(b"abc".as_ptr(), 3), (ptr::null(), 0), (b"x".as_ptr(), 0)] {
+            let fake = Loading::new();
+            let object = Box::into_raw(Object::<Attaching>::new());
+            let this = NonNull::new(object.cast()).unwrap();
+            assert_eq!(
+                (table.InitializeForAttach)(this, fake.unknown(), data.cast(), length),
+                0
+            );
+            let user = (*object).user.get().unwrap();
+            assert!(user.attached);
+            assert_eq!(user.data, &b"abc"[..length as usize]);
+            assert_eq!(fake.masks(), [allowed]);
+
+            // The runtime says when the callbacks are on, once.
+            assert_eq!(user.completed.load(Ordering::Relaxed), 0);
+            assert_eq!((table.ProfilerAttachComplete)(this), 0);
+            assert_eq!(user.completed.load(Ordering::Relaxed), 1);
+            assert_eq!(object_release::<Attaching>(this.cast()), 0);
+            assert_eq!(fake.object.references(), 0);
+        }
+
+        // A request that the profiler refuses, and one whose data is not there, make
+        // no profiler; the first fails with the error of the profiler.
+        for (data, length) in [(b"no".as_ptr(), 2), (ptr::null(), 2)] {
+            let fake = Loading::new();
+            let object = Box::into_raw(Object::<Attaching>::new());
+            let this = NonNull::new(object.cast()).unwrap();
+            assert_eq!(
+                (table.InitializeForAttach)(this, fake.unknown(), data.cast(), length),
+                E_FAIL
+            );
+            assert!((*object).user.get().is_none());
+            assert_eq!((table.ProfilerAttachComplete)(this), 0);
+            assert_eq!(object_release::<Attaching>(this.cast()), 0);
+            assert_eq!(fake.object.references(), 0);
+        }
+
+        // The same profiler at startup is not attached and may ask for every event.
+        let fake = Loading::new();
+        let object = Box::into_raw(Object::<Attaching>::new());
+        let this: NonNull<NonNull<sys::ICorProfilerCallbackVTable>> =
+            NonNull::new(object.cast()).unwrap();
+        assert_eq!(
+            (Object::<Attaching>::ICORPROFILERCALLBACK.Initialize)(this, fake.unknown()),
+            0
+        );
+        assert!(!(*object).user.get().unwrap().attached);
+        let startup = EventMask::OBJECT_ALLOCATED | EventMask::ENABLE_OBJECT_ALLOCATED;
+        assert_eq!(
+            fake.masks(),
+            [(startup.low().bits(), startup.high().bits())]
+        );
+        assert_eq!(object_release::<Attaching>(this.cast()), 0);
+        assert_eq!(fake.object.references(), 0);
     }
     assert_eq!(can_unload(), 0);
 }

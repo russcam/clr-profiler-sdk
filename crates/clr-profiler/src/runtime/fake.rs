@@ -41,13 +41,28 @@ unsafe extern "system" fn release(this: NonNull<NonNull<sys::IUnknownVTable>>) -
     object.references.fetch_sub(1, Ordering::Relaxed) - 1
 }
 
+/// Every interface that is asked for is the fake itself, with one more reference.
+unsafe extern "system" fn query(
+    this: NonNull<NonNull<sys::IUnknownVTable>>,
+    _: *const sys::GUID,
+    output: *mut *mut c_void,
+) -> sys::HRESULT {
+    // SAFETY: as for `add`, and the caller supplies writable storage for the pointer.
+    unsafe {
+        add(this);
+        output.write(this.as_ptr().cast());
+    }
+    0
+}
+
 /// Stands in every slot that no test calls.
 unsafe extern "system" fn uncalled() {
     unreachable!("a function of the fake that no test calls");
 }
 
-/// A table that counts references, in which `fill` sets the functions that a test
-/// implements and every other function must not be called.
+/// A table that counts references and answers every query for an interface with the
+/// fake itself, in which `fill` sets the functions that a test implements and every
+/// other function must not be called.
 ///
 /// # Safety
 /// `fill` writes functions of the signatures of their slots, and nothing else.
@@ -64,6 +79,7 @@ pub(crate) unsafe fn table(fill: impl FnOnce(*mut Table)) -> Box<Table> {
             first.add(slot).write(uncalled);
         }
         let unknown = table.as_mut_ptr().cast::<sys::IUnknownVTable>();
+        (&raw mut (*unknown).QueryInterface).write(query);
         (&raw mut (*unknown).AddRef).write(add);
         (&raw mut (*unknown).Release).write(release);
         fill(table.as_mut_ptr());
@@ -122,6 +138,7 @@ impl Object {
                 info13: newer.then(|| Self::interface(fake)),
                 description: RuntimeInfo::default(),
                 capabilities: Capabilities::default(),
+                attached: false,
             }
         }
     }

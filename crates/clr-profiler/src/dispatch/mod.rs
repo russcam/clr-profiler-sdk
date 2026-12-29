@@ -35,6 +35,8 @@ const ICLASSFACTORY: sys::GUID = parse_guid("00000001-0000-0000-C000-00000000004
 const NOT_INITIALIZED: Error = Error::InvalidState("the profiler is not initialized");
 /// The CLR called `Initialize` on an object that already holds a runtime or a profiler.
 const ALREADY_INITIALIZED: Error = Error::InvalidState("the profiler is already initialized");
+/// `CORPROF_E_PROFILER_NOT_ATTACHABLE`: the profiler does not attach to a live process.
+const NOT_ATTACHABLE: sys::HRESULT = 0x8013_1368_u32 as i32;
 
 /// The `count` elements at `pointer`, which may be null when there are none.
 ///
@@ -47,7 +49,7 @@ unsafe fn borrowed<'a, T>(pointer: *const T, count: u32) -> Result<&'a [T]> {
     }
     if pointer.is_null() || !pointer.is_aligned() {
         return Err(Error::InvalidNativeData(
-            "an EventPipe buffer is null or misaligned and its count is not zero",
+            "a buffer of a callback is null or misaligned and its count is not zero",
         ));
     }
     // SAFETY: the caller says so, and the pointer is aligned and not null.
@@ -144,13 +146,46 @@ impl<P: Profiler> Object<P> {
     }
     unsafe fn initialize(&self, raw: <sys::IUnknown as AbiTransferable>::Abi) -> Result {
         // SAFETY: Initialize supplies a live borrowed IUnknown for this synchronous callback.
-        let runtime = unsafe { Runtime::initialize(raw) }?;
+        unsafe { self.start(raw, None) }
+    }
+    /// The data is what the program that asked for the attach sent with the request,
+    /// which the runtime lends for this callback.
+    unsafe fn initialize_for_attach(
+        &self,
+        raw: <sys::IUnknown as AbiTransferable>::Abi,
+        data: *const c_void,
+        length: u32,
+    ) -> Result {
+        // SAFETY: InitializeForAttach supplies a live borrowed IUnknown and a buffer of
+        // `length` bytes for this synchronous callback.
+        unsafe {
+            let data = borrowed(data.cast::<u8>(), length)?;
+            self.start(raw, Some(data))
+        }
+        // The runtime and the program that asked know this status as the answer of a
+        // profiler that does not attach.
+        .map_err(|error| match error {
+            crate::Error::Unsupported(_) => crate::Error::native(NOT_ATTACHABLE),
+            error => error,
+        })
+    }
+    /// Create the profiler, at startup or with the data of a request to attach.
+    unsafe fn start(
+        &self,
+        raw: <sys::IUnknown as AbiTransferable>::Abi,
+        attach: Option<&[u8]>,
+    ) -> Result {
+        // SAFETY: the caller supplies a live borrowed IUnknown for this synchronous callback.
+        let runtime = unsafe { Runtime::initialize(raw, attach.is_some()) }?;
         self.runtime.set(runtime).map_err(|_| ALREADY_INITIALIZED)?;
         let context = ProfilerContext {
             runtime: self.runtime()?,
             _scope: PhantomData,
         };
-        let user = P::initialize(&context)?;
+        let user = match attach {
+            None => P::initialize(&context),
+            Some(data) => P::initialize_for_attach(&context, data),
+        }?;
         self.user.set(user).map_err(|_| ALREADY_INITIALIZED)?;
         self.active.store(true, Ordering::Release);
         Ok(())

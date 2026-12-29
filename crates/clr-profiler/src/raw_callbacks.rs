@@ -41,6 +41,43 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     /// cannot be kept. Returning an error or panicking fails the CLR callback: no profiler is
     /// created and no other callback, including [`Profiler::shutdown`], runs.
     fn initialize(context: &crate::ProfilerContext<'_>) -> Result<Self>;
+    /// Create the profiler when the runtime attaches it to a process that is already running, during the CLR `InitializeForAttach` callback.
+    ///
+    /// The default refuses, with the status that the runtime knows as the answer of a
+    /// profiler that does not attach, and so does any implementation that returns
+    /// [`Error::Unsupported`](crate::Error::Unsupported). A profiler that was written only
+    /// for startup is then not loaded into a running process by a request that names it.
+    ///
+    /// `client_data` is what the program that asked for the attach sent with its request,
+    /// borrowed for this callback. It comes from outside the process: check it.
+    ///
+    /// The context is that of [`Profiler::initialize`], and
+    /// [`ProfilerContext::is_attached`](crate::ProfilerContext::is_attached) is true. An
+    /// attached profiler may ask only for the events of
+    /// [`EventMask::ALLOWED_AFTER_ATTACH`](crate::EventMask::ALLOWED_AFTER_ATTACH), and was
+    /// not there for what happened before: the modules that are loaded, the methods that
+    /// are compiled and the objects that are allocated are not reported to it.
+    ///
+    /// The callback runs on the thread of the runtime that serves diagnostic requests, and
+    /// the program that asked waits for it. The runtime makes no other callback until this
+    /// one has returned. Returning an error or panicking fails the attach: no profiler is
+    /// created, no other callback runs, and the runtime releases the callback object and
+    /// unloads the library of the profiler while the process runs on. An implementation
+    /// that fails must first stop whatever it started that runs code of the library, such
+    /// as a thread.
+    fn initialize_for_attach(
+        context: &crate::ProfilerContext<'_>,
+        client_data: &[u8],
+    ) -> Result<Self> {
+        Err(crate::Error::Unsupported("dynamic attachment"))
+    }
+    /// The runtime has attached the profiler: the callbacks that it asked for in [`Profiler::initialize_for_attach`] are now made, on every thread.
+    ///
+    /// This runs once, on the thread that ran `initialize_for_attach`, and callbacks can
+    /// arrive on other threads before it and during it.
+    fn attach_complete(&self) -> Result {
+        Ok(())
+    }
     /// Release profiler-owned resources after SDK native operations have drained. Other user callbacks may still overlap; do not call CLR APIs here.
     fn shutdown(&self) -> Result {
         Ok(())
@@ -1790,16 +1827,6 @@ pub trait Profiler: Send + Sync + Sized + 'static {
         &self,
         handleId: <GCHandleID as AbiTransferable>::Abi,
     ) -> Result {
-        Ok(())
-    }
-    /// Native ICorProfilerCallback3::ProfilerAttachComplete.
-    ///
-    /// Native contract: [ICorProfilerCallback3::ProfilerAttachComplete](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/inc/corprof.idl#L2347).
-    ///
-    /// # Safety
-    /// Arguments are valid only for this callback. Obey the official thread/GC rules.
-    #[allow(unused_variables)]
-    unsafe fn raw_profiler_attach_complete(&self) -> Result {
         Ok(())
     }
     /// Native ICorProfilerCallback3::ProfilerDetachSucceeded.

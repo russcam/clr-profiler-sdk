@@ -15,8 +15,9 @@ const SPECIAL: &[(&str, &str)] = &[
     ("Shutdown", "object.shutdown()"),
     (
         "InitializeForAttach",
-        "Err(crate::Error::Unsupported(\"dynamic attachment\"))",
+        "object.initialize_for_attach(pCorProfilerInfoUnk, pvClientData, cbClientData)",
     ),
+    ("ProfilerAttachComplete", "object.user()?.attach_complete()"),
     (
         "JITCompilationStarted",
         "object.jit_started(functionId, fIsSafeToBlock != 0)",
@@ -93,6 +94,8 @@ const TRAIT: &[&str] = &[
     "/// Implement the synchronous CLR notifications your profiler needs; defaults do nothing.\n///\n/// The SDK creates the profiler by calling [`Profiler::initialize`], shares it by reference\n/// with every callback, and drops it when the CLR releases its last reference to the callback\n/// object. A process exit normally skips that release, so finish work in [`Profiler::shutdown`].\n///\n/// Callbacks can be concurrent and reentrant. Keep blocking, allocation and locks\n/// within each callback's CLR restrictions; borrowed contexts cannot escape.\n/// Returned errors become HRESULTs and do not automatically disable later callbacks.\n/// An unwinding panic is contained and disables subsequent user callbacks, including\n/// user shutdown. Abort-mode panics and native faults cannot be contained.\n/// Raw callbacks retain the full native pointer, GC and thread contracts.\n#[allow(unused_variables, non_snake_case, clippy::too_many_arguments)]\n",
     "pub trait Profiler: Send + Sync + Sized + 'static {\n",
     "    /// Create the profiler during the CLR `Initialize` callback, before any other callback is dispatched.\n    ///\n    /// Set the event mask, check requirements and build the profiler's state here; the context\n    /// cannot be kept. Returning an error or panicking fails the CLR callback: no profiler is\n    /// created and no other callback, including [`Profiler::shutdown`], runs.\n    fn initialize(context: &crate::ProfilerContext<'_>) -> Result<Self>;\n",
+    "    /// Create the profiler when the runtime attaches it to a process that is already running, during the CLR `InitializeForAttach` callback.\n    ///\n    /// The default refuses, with the status that the runtime knows as the answer of a\n    /// profiler that does not attach, and so does any implementation that returns\n    /// [`Error::Unsupported`](crate::Error::Unsupported). A profiler that was written only\n    /// for startup is then not loaded into a running process by a request that names it.\n    ///\n    /// `client_data` is what the program that asked for the attach sent with its request,\n    /// borrowed for this callback. It comes from outside the process: check it.\n    ///\n    /// The context is that of [`Profiler::initialize`], and\n    /// [`ProfilerContext::is_attached`](crate::ProfilerContext::is_attached) is true. An\n    /// attached profiler may ask only for the events of\n    /// [`EventMask::ALLOWED_AFTER_ATTACH`](crate::EventMask::ALLOWED_AFTER_ATTACH), and was\n    /// not there for what happened before: the modules that are loaded, the methods that\n    /// are compiled and the objects that are allocated are not reported to it.\n    ///\n    /// The callback runs on the thread of the runtime that serves diagnostic requests, and\n    /// the program that asked waits for it. The runtime makes no other callback until this\n    /// one has returned. Returning an error or panicking fails the attach: no profiler is\n    /// created, no other callback runs, and the runtime releases the callback object and\n    /// unloads the library of the profiler while the process runs on. An implementation\n    /// that fails must first stop whatever it started that runs code of the library, such\n    /// as a thread.\n    fn initialize_for_attach(context: &crate::ProfilerContext<'_>, client_data: &[u8]) -> Result<Self> { Err(crate::Error::Unsupported(\"dynamic attachment\")) }\n",
+    "    /// The runtime has attached the profiler: the callbacks that it asked for in [`Profiler::initialize_for_attach`] are now made, on every thread.\n    ///\n    /// This runs once, on the thread that ran `initialize_for_attach`, and callbacks can\n    /// arrive on other threads before it and during it.\n    fn attach_complete(&self) -> Result { Ok(()) }\n",
     "    /// Release profiler-owned resources after SDK native operations have drained. Other user callbacks may still overlap; do not call CLR APIs here.\n    fn shutdown(&self) -> Result { Ok(()) }\n",
     "    /// Observe initial JIT compilation and optionally replace its IL. Metadata access requires `event.safe_to_block`.\n    fn jit_compilation_started(&self, context: &crate::JitContext<'_>, event: crate::JitCompilationStarted) -> Result { Ok(()) }\n",
     "    /// Observe a completed JIT attempt. Inspect its status; repeated compilation of a function is possible.\n    fn jit_compilation_finished(&self, event: crate::JitCompilationFinished) -> Result { Ok(()) }\n",
@@ -260,6 +263,7 @@ pub(super) fn generate(root: &Path, contracts: &Contracts) -> Result<()> {
                 || matches!(
                     method.as_str(),
                     "Initialize"
+                        | "InitializeForAttach"
                         | "GarbageCollectionStarted"
                         | "GetReJITParameters"
                         | "EventPipeEventDelivered"
