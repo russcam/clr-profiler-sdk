@@ -490,6 +490,125 @@ fn an_edit_of_where_control_goes_says_what_was_wrong() {
 }
 
 #[test]
+fn a_rejected_region_says_what_was_wrong() {
+    let unknown_region = (ErrorKind::UnknownRegion, None);
+    let unknown_label = (ErrorKind::UnknownLabel, None);
+    let invalid = (ErrorKind::InvalidRegion, None);
+    let overlapping = (ErrorKind::OverlappingRegion, None);
+    let split = (ErrorKind::SplitPrefix, None);
+
+    // Twelve nops and a ret, with a catch region that protects instructions 2 to 5 and
+    // handles in 6 to 8.
+    let mut code = vec![Instruction::nop(); 12];
+    code.push(Instruction::ret());
+    let mut editor = MethodEditor::new(code).unwrap();
+    let at: Vec<Label> = editor.labels().collect();
+    let catch = RegionKind::Catch(Token::from_raw(0x0100_0002));
+    let first = editor
+        .add_region(catch, at[2]..=at[5], at[6]..=at[8])
+        .unwrap();
+    let gone = editor.insert_after(at[12], [Instruction::nop()]).unwrap()[0];
+    editor.remove(gone).unwrap();
+    let removed = editor
+        .add_region(catch, at[10]..=at[10], at[11]..=at[11])
+        .unwrap();
+    editor.remove_region(removed).unwrap();
+    let before: Vec<ExceptionRegion> = editor.regions().collect();
+
+    // Blocks that make no region by themselves.
+    for result in [
+        editor.add_region(catch, at[10]..=at[9], at[11]..=at[11]),
+        editor.add_region(catch, at[9]..=at[10], at[11]..=at[10]),
+        editor.add_region(catch, at[9]..=at[10], at[10]..=at[11]),
+        editor.add_region(catch, at[9]..=at[11], at[10]..=at[10]),
+        // A filter that starts at its handler, after it, and in the protected block.
+        editor.add_region(RegionKind::Filter(at[11]), at[9]..=at[9], at[11]..=at[11]),
+        editor.add_region(RegionKind::Filter(at[12]), at[9]..=at[9], at[11]..=at[11]),
+        editor.add_region(RegionKind::Filter(at[9]), at[9]..=at[9], at[11]..=at[11]),
+    ] {
+        assert_eq!(failure(result), invalid);
+    }
+    for result in [
+        editor.set_region_bounds(first, at[2]..=at[6], at[6]..=at[8]),
+        editor.set_region_bounds(first, at[5]..=at[2], at[6]..=at[8]),
+        editor.set_region_kind(first, RegionKind::Filter(at[7])),
+        editor.set_region_kind(first, RegionKind::Filter(at[3])),
+    ] {
+        assert_eq!(failure(result), invalid);
+    }
+    // Blocks that do not lie with those of the region that is there.
+    for result in [
+        editor.add_region(catch, at[4]..=at[6], at[9]..=at[10]),
+        editor.add_region(catch, at[3]..=at[4], at[9]..=at[10]),
+        editor.add_region(catch, at[0]..=at[1], at[6]..=at[8]),
+        editor.add_region(RegionKind::Finally, at[2]..=at[5], at[9]..=at[10]),
+        editor.add_region(RegionKind::Filter(at[1]), at[0]..=at[0], at[9]..=at[10]),
+    ] {
+        assert_eq!(failure(result), overlapping);
+    }
+    let second = editor
+        .add_region(catch, at[2]..=at[5], at[9]..=at[10])
+        .unwrap();
+    for result in [
+        editor.set_region_kind(second, RegionKind::Fault),
+        editor.set_region_bounds(second, at[2]..=at[5], at[7]..=at[10]),
+    ] {
+        assert_eq!(failure(result), overlapping);
+    }
+    editor.remove_region(second).unwrap();
+    // A name that names no region, and a label that names no instruction.
+    for result in [
+        editor.remove_region(removed),
+        editor.set_region_bounds(removed, at[10]..=at[10], at[11]..=at[11]),
+        editor.set_region_kind(removed, RegionKind::Finally),
+    ] {
+        assert_eq!(failure(result), unknown_region);
+    }
+    assert_eq!(editor.region(removed), None);
+    for result in [
+        editor.add_region(catch, gone..=at[10], at[11]..=at[11]),
+        editor.add_region(catch, at[10]..=gone, at[11]..=at[11]),
+        editor.add_region(catch, at[10]..=at[10], gone..=at[11]),
+        editor.add_region(catch, at[10]..=at[10], at[11]..=gone),
+        editor.add_region(RegionKind::Filter(gone), at[11]..=at[11], at[10]..=at[10]),
+    ] {
+        assert_eq!(failure(result), unknown_label);
+    }
+    for result in [
+        editor.set_region_bounds(first, gone..=at[5], at[6]..=at[8]),
+        editor.set_region_kind(first, RegionKind::Filter(gone)),
+    ] {
+        assert_eq!(failure(result), unknown_label);
+    }
+    // Nothing changed.
+    assert_eq!(editor.regions().collect::<Vec<_>>(), before);
+
+    // 0 nop; 1 volatile.; 2 ldsfld; 3 pop; 4 ret: no block starts between the prefix and
+    // its instruction or ends there, and no filter starts there.
+    // The tiny header is for ten bytes of code.
+    let prefixed = [0x2a, 0x00, 0xfe, 0x13, 0x7e, 1, 0, 0, 4, 0x26, 0x2a];
+    let mut editor = MethodEditor::parse(&prefixed).unwrap();
+    let at: Vec<Label> = editor.labels().collect();
+    for result in [
+        editor.add_region(catch, at[2]..=at[2], at[3]..=at[3]),
+        editor.add_region(catch, at[0]..=at[1], at[3]..=at[3]),
+        editor.add_region(catch, at[3]..=at[3], at[2]..=at[2]),
+        editor.add_region(catch, at[3]..=at[3], at[0]..=at[1]),
+        editor.add_region(RegionKind::Filter(at[2]), at[4]..=at[4], at[3]..=at[3]),
+    ] {
+        assert_eq!(failure(result), split);
+    }
+    let whole = editor
+        .add_region(catch, at[1]..=at[2], at[3]..=at[3])
+        .unwrap();
+    assert_eq!(
+        failure(editor.set_region_bounds(whole, at[2]..=at[2], at[3]..=at[3])),
+        split
+    );
+    assert_eq!(editor.regions().count(), 1);
+}
+
+#[test]
 fn each_kind_of_rejected_edit_has_its_own_message() {
     let messages: Vec<String> = [
         ErrorKind::InvalidCil,
@@ -497,6 +616,9 @@ fn each_kind_of_rejected_edit_has_its_own_message() {
         ErrorKind::SplitPrefix,
         ErrorKind::ReferencedLabel,
         ErrorKind::NotBranch,
+        ErrorKind::UnknownRegion,
+        ErrorKind::InvalidRegion,
+        ErrorKind::OverlappingRegion,
         ErrorKind::StackDepth,
     ]
     .iter()
@@ -514,6 +636,18 @@ fn each_kind_of_rejected_edit_has_its_own_message() {
     assert_eq!(
         messages[4],
         "not a branch, not a switch or not a case of the switch"
+    );
+    assert_eq!(
+        messages[5],
+        "name of a removed exception region or of another editor's"
+    );
+    assert_eq!(
+        messages[6],
+        "exception region whose blocks are empty or share instructions"
+    );
+    assert_eq!(
+        messages[7],
+        "exception region that overlaps another or is nested in it in part"
     );
     for (index, message) in messages.iter().enumerate() {
         assert!(!messages[..index].contains(message), "{message}");

@@ -12,10 +12,10 @@
 //! `managed_reference.rs` compares with System.Reflection.Metadata.
 
 use clr_profiler_il::{
-    Error, Incoming, InsertPolicy, Instruction, Label, Method, MethodEditor, Opcode, Probe,
-    RegionMembership, Signature,
+    Error, ExceptionRegion, Incoming, InsertPolicy, Instruction, Label, Method, MethodEditor,
+    Opcode, Probe, RegionId, RegionKind, RegionMembership, Signature, Token,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 #[path = "effects.rs"]
 mod effects;
@@ -249,7 +249,54 @@ impl Moves {
     }
 }
 
+/// When the handler of an exception region runs, with a filter named by the number of its
+/// first instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handler {
+    /// For an exception of the type with this token.
+    Catch(u32),
+    /// For an exception that the filter starting at this instruction accepts.
+    Filter(usize),
+    /// However control leaves the protected block.
+    Finally,
+    /// When an exception leaves the protected block.
+    Fault,
+}
+
+impl Handler {
+    /// The flags of a clause of this kind, its filter and its last field (ECMA-335
+    /// II.25.4.6).
+    fn fields(self) -> (u32, Option<usize>, u32) {
+        match self {
+            Self::Catch(token) => (0, None, token),
+            Self::Filter(filter) => (1, Some(filter), 0),
+            Self::Finally => (2, None, 0),
+            Self::Fault => (4, None, 0),
+        }
+    }
+}
+
+/// An exception region as the tests see it: its number, its kind, and the numbers of the
+/// first and the last instruction of its protected block and of its handler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Region {
+    pub number: usize,
+    pub handler: Handler,
+    pub protected: (usize, usize),
+    pub handled: (usize, usize),
+}
+
+/// One of the blocks of a clause.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Block {
+    Protected,
+    Handler,
+    Filter,
+}
+
 struct Clause {
+    /// The index of the clause in the original body, or a later number for an added one.
+    id: usize,
     flags: u32,
     /// The identities of the try start, try end, handler start and handler end.
     bounds: [usize; 4],
@@ -273,6 +320,8 @@ struct Model {
     clauses: Vec<Clause>,
     /// The identity that the next inserted instruction gets.
     next: usize,
+    /// The identity that the next added clause gets.
+    next_clause: usize,
 }
 
 impl Model {
@@ -364,6 +413,7 @@ impl Model {
                 };
                 let boundary = |offset: u32| starts[&(offset as usize)];
                 clauses.push(Clause {
+                    id: clauses.len(),
                     flags,
                     bounds: [
                         boundary(try_start),
@@ -386,8 +436,42 @@ impl Model {
             init_locals: fat && body[0] & 0x10 != 0,
             next: items.len(),
             items,
+            next_clause: clauses.len(),
             clauses,
         }
+    }
+
+    /// A body made of instructions alone, each given by its encoding, or `None` if a
+    /// body cannot start from them: there are none, one is a branch, a switch or a
+    /// prefix, or they put more on the stack than a header can state.
+    fn started(instructions: &[Vec<u8>]) -> Option<Self> {
+        let mut put = 0;
+        for bytes in instructions {
+            if kind(bytes) != Kind::Plain {
+                return None;
+            }
+            put += stack_effect(bytes)?.1.unwrap_or(1);
+        }
+        if instructions.is_empty() || put > LARGEST_BOUND {
+            return None;
+        }
+        let items = instructions.iter().enumerate().map(|(id, bytes)| Item {
+            id,
+            bytes: bytes.clone(),
+            flow: Flow::Plain,
+            counted: Counted::Added,
+        });
+        Some(Self {
+            stated: 0,
+            added: put,
+            probe: 0,
+            locals: 0,
+            init_locals: false,
+            next: instructions.len(),
+            items: items.collect(),
+            clauses: Vec::new(),
+            next_clause: 0,
+        })
     }
 
     fn position(&self, id: usize) -> Option<usize> {
@@ -828,7 +912,13 @@ impl Model {
             ]
             .contains(&(Some(at), next))
         });
-        if emptied || (next == END && self.incoming(at) > 0) {
+        // No two handlers or filters start at one instruction.
+        let starts = |id: usize| {
+            self.clauses
+                .iter()
+                .any(|clause| clause.bounds[2] == id || clause.filter == Some(id))
+        };
+        if emptied || (next == END && self.incoming(at) > 0) || (starts(at) && starts(next)) {
             return false;
         }
         if !self.raise(self.taken(position), 0) {
@@ -841,6 +931,305 @@ impl Model {
         self.rename(at, next, everything);
         self.items.remove(position);
         true
+    }
+
+    /// The positions of the instructions from the one with the identity `start` up to
+    /// the one with the identity `end`, which is not among them.
+    fn extent(&self, start: usize, end: usize) -> BTreeSet<usize> {
+        let place = |id: usize| match id {
+            END => self.items.len(),
+            id => self.position(id).expect("a boundary is an instruction"),
+        };
+        (place(start)..place(end)).collect()
+    }
+
+    /// The instructions that a clause protects.
+    fn protected(&self, clause: &Clause) -> BTreeSet<usize> {
+        self.extent(clause.bounds[0], clause.bounds[1])
+    }
+
+    /// The blocks of a clause, each as the set of its instructions. A filter runs up to
+    /// the handler, and one that has no instructions that way is left out.
+    fn blocks(&self, clause: &Clause) -> Vec<(Block, BTreeSet<usize>)> {
+        let [_, _, handler_start, handler_end] = clause.bounds;
+        let mut blocks = vec![
+            (Block::Protected, self.protected(clause)),
+            (Block::Handler, self.extent(handler_start, handler_end)),
+        ];
+        if let Some(filter) = clause.filter {
+            let filter = self.extent(filter, handler_start);
+            if !filter.is_empty() {
+                blocks.push((Block::Filter, filter));
+            }
+        }
+        blocks
+    }
+
+    /// Whether the blocks of one clause, given as `blocks` gives them, make a clause: a
+    /// filter has instructions, and the blocks share none.
+    fn apart(clause: &Clause, own: &[(Block, BTreeSet<usize>)]) -> bool {
+        (clause.filter.is_none() || own.len() == 3)
+            && own.iter().enumerate().all(|(index, (_, block))| {
+                own[..index]
+                    .iter()
+                    .all(|(_, other)| block.is_disjoint(other))
+            })
+    }
+
+    /// Whether the blocks of two clauses lie together as ECMA-335 I.12.4.2.7 and the
+    /// runtime require:
+    ///
+    /// - two blocks share no instruction, or one has all the instructions of the other
+    ///   and more, or they are the same protected block of two clauses that are each a
+    ///   catch or a filter;
+    /// - a filter holds no other block, and of two blocks that start together one is a
+    ///   protected block;
+    /// - a block that holds one block of a clause holds them all.
+    fn together(
+        (clause, own): (&Clause, &[(Block, BTreeSet<usize>)]),
+        (other, theirs): (&Clause, &[(Block, BTreeSet<usize>)]),
+    ) -> bool {
+        // A finally or a fault is the only handler of what it protects.
+        let alone = |flags: u32| flags & 6 != 0;
+        for (mine, block) in own {
+            for (yours, their_block) in theirs {
+                if block.is_disjoint(their_block) {
+                    continue;
+                }
+                let protects = *mine == Block::Protected || *yours == Block::Protected;
+                let together = block.first() == their_block.first();
+                let fine = if block == their_block {
+                    *mine == Block::Protected
+                        && *yours == Block::Protected
+                        && !alone(clause.flags)
+                        && !alone(other.flags)
+                } else if block.is_subset(their_block) {
+                    *yours != Block::Filter && (!together || protects)
+                } else if their_block.is_subset(block) {
+                    *mine != Block::Filter && (!together || protects)
+                } else {
+                    false
+                };
+                if !fine {
+                    return false;
+                }
+            }
+        }
+        // Whether every block of one clause is inside the same blocks of another.
+        let level = |inner: &[(Block, BTreeSet<usize>)], outer: &[(Block, BTreeSet<usize>)]| {
+            outer.iter().all(|(_, outer)| {
+                let mut inside = inner
+                    .iter()
+                    .map(|(_, block)| block != outer && block.is_subset(outer));
+                let first = inside.next();
+                inside.all(|block| Some(block) == first)
+            })
+        };
+        level(own, theirs) && level(theirs, own)
+    }
+
+    /// Whether the blocks of `clause` lie as they have to, by themselves and with the
+    /// blocks of every other clause.
+    fn lies(&self, clause: &Clause) -> bool {
+        let own = self.blocks(clause);
+        Self::apart(clause, &own)
+            && self
+                .clauses
+                .iter()
+                .filter(|other| other.id != clause.id)
+                .all(|other| Self::together((clause, &own), (other, &self.blocks(other))))
+    }
+
+    /// Whether the whole table is one that the runtime takes: every clause lies as it
+    /// has to, and none comes after a clause that protects what it protects and more.
+    fn sound(&self) -> bool {
+        let blocks: Vec<_> = self
+            .clauses
+            .iter()
+            .map(|clause| self.blocks(clause))
+            .collect();
+        (0..blocks.len()).all(|later| {
+            let clause = (&self.clauses[later], &blocks[later][..]);
+            Self::apart(clause.0, clause.1)
+                && (0..later).all(|earlier| {
+                    let other = (&self.clauses[earlier], &blocks[earlier][..]);
+                    // The first block of each list is the protected one.
+                    let (inner, outer) = (&blocks[later][0].1, &blocks[earlier][0].1);
+                    Self::together(clause, other) && (inner == outer || !inner.is_subset(outer))
+                })
+        })
+    }
+
+    /// Where in the table a clause that is not in it goes: in front of the first clause
+    /// with a protected block or a handler around what it protects, but behind every
+    /// clause that protects a part of what it protects, and otherwise at the end.
+    fn place(&self, clause: &Clause) -> usize {
+        let protected = self.protected(clause);
+        let around = |other: &Clause| {
+            self.blocks(other).iter().any(|(block, set)| {
+                *block != Block::Filter && *set != protected && protected.is_subset(set)
+            })
+        };
+        let within = |other: &Clause| {
+            let theirs = self.protected(other);
+            theirs != protected && theirs.is_subset(&protected)
+        };
+        let first = self.clauses.iter().position(around);
+        let last = self.clauses.iter().rposition(within);
+        first
+            .unwrap_or(self.clauses.len())
+            .max(last.map_or(0, |last| last + 1))
+    }
+
+    /// The identities that a block from the instruction `first` to the instruction
+    /// `last` starts and ends at, unless the two are not in that order or an end of the
+    /// block would part a prefix from its instruction.
+    fn block(&self, (first, last): (usize, usize)) -> Option<(usize, usize)> {
+        let (start, end) = (self.position(first)?, self.position(last)?);
+        if end < start || self.splits_prefix(start) || self.splits_prefix(end + 1) {
+            return None;
+        }
+        Some((first, self.items.get(end + 1).map_or(END, |item| item.id)))
+    }
+
+    /// Add a clause and return its identity.
+    fn add_region(
+        &mut self,
+        handler: Handler,
+        protected: (usize, usize),
+        handled: (usize, usize),
+    ) -> Option<usize> {
+        let (try_start, try_end) = self.block(protected)?;
+        let (handler_start, handler_end) = self.block(handled)?;
+        let (flags, filter, token) = handler.fields();
+        if filter.is_some_and(|filter| !self.reachable(filter)) {
+            return None;
+        }
+        let clause = Clause {
+            id: self.next_clause,
+            flags,
+            bounds: [try_start, try_end, handler_start, handler_end],
+            filter,
+            token,
+        };
+        if !self.lies(&clause) {
+            return None;
+        }
+        let place = self.place(&clause);
+        self.clauses.insert(place, clause);
+        self.next_clause += 1;
+        Some(self.next_clause - 1)
+    }
+
+    fn remove_region(&mut self, id: usize) -> bool {
+        let Some(index) = self.clauses.iter().position(|clause| clause.id == id) else {
+            return false;
+        };
+        self.clauses.remove(index);
+        true
+    }
+
+    /// Give a clause other blocks. Its flags, its filter and its token stay.
+    fn set_region_bounds(
+        &mut self,
+        id: usize,
+        protected: (usize, usize),
+        handled: (usize, usize),
+    ) -> bool {
+        let Some(index) = self.clauses.iter().position(|clause| clause.id == id) else {
+            return false;
+        };
+        let (Some((try_start, try_end)), Some((handler_start, handler_end))) =
+            (self.block(protected), self.block(handled))
+        else {
+            return false;
+        };
+        let old = &self.clauses[index];
+        let clause = Clause {
+            id,
+            flags: old.flags,
+            bounds: [try_start, try_end, handler_start, handler_end],
+            filter: old.filter,
+            token: old.token,
+        };
+        self.exchange(index, clause)
+    }
+
+    /// Give a clause another kind. Its blocks stay.
+    fn set_region_kind(&mut self, id: usize, handler: Handler) -> bool {
+        let Some(index) = self.clauses.iter().position(|clause| clause.id == id) else {
+            return false;
+        };
+        let (flags, filter, token) = handler.fields();
+        if filter.is_some_and(|filter| !self.reachable(filter)) {
+            return false;
+        }
+        let clause = Clause {
+            id,
+            flags,
+            bounds: self.clauses[index].bounds,
+            filter,
+            token,
+        };
+        self.exchange(index, clause)
+    }
+
+    /// Put `clause` in the table for the clause at `index`, which has its identity, if
+    /// its blocks may lie where they do. It stays at `index` unless a clause in front
+    /// of it then protects what it protects and more, or one behind it protects a part
+    /// of that; it goes where an added clause would go then.
+    fn exchange(&mut self, index: usize, clause: Clause) -> bool {
+        if !self.lies(&clause) {
+            return false;
+        }
+        let protected = self.protected(&clause);
+        let more = |other: &Clause| {
+            let theirs = self.protected(other);
+            theirs != protected && protected.is_subset(&theirs)
+        };
+        let less = |other: &Clause| {
+            let theirs = self.protected(other);
+            theirs != protected && theirs.is_subset(&protected)
+        };
+        let misplaced =
+            self.clauses[..index].iter().any(more) || self.clauses[index + 1..].iter().any(less);
+        self.clauses.remove(index);
+        let place = if misplaced {
+            self.place(&clause)
+        } else {
+            index
+        };
+        self.clauses.insert(place, clause);
+        true
+    }
+
+    /// The clauses in the order of the table, as the tests see them.
+    fn regions(&self) -> Vec<Region> {
+        // The last instruction of a block that ends at the identity `end`.
+        let last = |end: usize| {
+            let place = match end {
+                END => self.items.len(),
+                end => self.position(end).expect("a boundary is an instruction"),
+            };
+            self.items[place - 1].id
+        };
+        let described = self.clauses.iter().map(|clause| {
+            let [try_start, try_end, handler_start, handler_end] = clause.bounds;
+            // The runtime looks for a filter, then a finally, then a fault.
+            let handler = match clause.filter {
+                Some(filter) => Handler::Filter(filter),
+                None if clause.flags & 2 != 0 => Handler::Finally,
+                None if clause.flags & 4 != 0 => Handler::Fault,
+                None => Handler::Catch(clause.token),
+            };
+            Region {
+                number: clause.id,
+                handler,
+                protected: (try_start, last(try_end)),
+                handled: (handler_start, last(handler_end)),
+            }
+        });
+        described.collect()
     }
 
     /// Where each instruction ends, and the offset of each identity, when the branches
@@ -964,17 +1353,174 @@ pub struct Differential {
     editor: MethodEditor,
     model: Model,
     labels: Vec<Label>,
+    /// The name that the editor gave each exception region, by the number of the region:
+    /// the regions of the original body in the order of its table, then each added one.
+    regions: Vec<RegionId>,
+    /// Whether the exception table was one that the runtime takes when the regions were
+    /// last edited. No edit of instructions may change that.
+    sound: bool,
 }
 
 impl Differential {
     /// Parse `body`, or return `None` if the editor rejects it.
     pub fn parse(body: &[u8]) -> Option<Self> {
         let editor = MethodEditor::parse(body).ok()?;
+        let model = Model::new(body);
         Some(Self {
             labels: editor.labels().collect(),
-            model: Model::new(body),
+            regions: editor.regions().map(|region| region.id).collect(),
+            sound: model.sound(),
+            model,
             editor,
         })
+    }
+
+    /// Start a body from `instructions`, or return `None` if the editor and the model
+    /// both reject them.
+    #[track_caller]
+    pub fn new(instructions: &[Instruction]) -> Option<Self> {
+        let editor = MethodEditor::new(instructions.iter().cloned());
+        let encoded: Vec<_> = instructions.iter().map(Instruction::to_bytes).collect();
+        let model = Model::started(&encoded);
+        assert_eq!(
+            editor.is_ok(),
+            model.is_some(),
+            "a body of {instructions:?}: {:?}",
+            editor.as_ref().err()
+        );
+        let editor = editor.ok()?;
+        Some(Self {
+            labels: editor.labels().collect(),
+            regions: Vec::new(),
+            sound: true,
+            model: model?,
+            editor,
+        })
+    }
+
+    /// How many exception regions have a number, including those since removed.
+    pub fn region_count(&self) -> usize {
+        self.regions.len()
+    }
+
+    /// The exception regions in the order of the table, which the editor and the model
+    /// have to agree on.
+    #[track_caller]
+    pub fn regions(&self) -> Vec<Region> {
+        self.check_regions();
+        self.model.regions()
+    }
+
+    fn kind(&self, handler: Handler) -> RegionKind {
+        match handler {
+            Handler::Catch(token) => RegionKind::Catch(Token::from_raw(token)),
+            Handler::Filter(filter) => RegionKind::Filter(self.labels[filter]),
+            Handler::Finally => RegionKind::Finally,
+            Handler::Fault => RegionKind::Fault,
+        }
+    }
+
+    /// Add an exception region whose protected block and handler each run from one
+    /// instruction to another, and return the number of the region.
+    #[track_caller]
+    pub fn add_region(
+        &mut self,
+        handler: Handler,
+        protected: (usize, usize),
+        handled: (usize, usize),
+    ) -> Option<usize> {
+        let edited = self.editor.add_region(
+            self.kind(handler),
+            self.labels[protected.0]..=self.labels[protected.1],
+            self.labels[handled.0]..=self.labels[handled.1],
+        );
+        let expected = self.model.add_region(handler, protected, handled);
+        assert_eq!(
+            edited.is_ok(),
+            expected.is_some(),
+            "add {handler:?} for {protected:?} with {handled:?}: {edited:?}"
+        );
+        if let Ok(id) = edited {
+            assert!(!self.regions.contains(&id), "{id:?} was given twice");
+            self.regions.push(id);
+            assert_eq!(expected, Some(self.regions.len() - 1));
+        }
+        self.sound = self.model.sound();
+        expected
+    }
+
+    /// Remove exception region `number`.
+    #[track_caller]
+    pub fn remove_region(&mut self, number: usize) -> bool {
+        let edited = self.editor.remove_region(self.regions[number]);
+        let expected = self.model.remove_region(number);
+        assert_eq!(
+            edited.is_ok(),
+            expected,
+            "remove region {number}: {edited:?}"
+        );
+        self.sound = self.model.sound();
+        expected
+    }
+
+    /// Give exception region `number` other blocks.
+    #[track_caller]
+    pub fn set_region_bounds(
+        &mut self,
+        number: usize,
+        protected: (usize, usize),
+        handled: (usize, usize),
+    ) -> bool {
+        let edited = self.editor.set_region_bounds(
+            self.regions[number],
+            self.labels[protected.0]..=self.labels[protected.1],
+            self.labels[handled.0]..=self.labels[handled.1],
+        );
+        let expected = self.model.set_region_bounds(number, protected, handled);
+        assert_eq!(
+            edited.is_ok(),
+            expected,
+            "region {number} to {protected:?} with {handled:?}: {edited:?}"
+        );
+        self.sound = self.model.sound();
+        expected
+    }
+
+    /// Give exception region `number` another kind.
+    #[track_caller]
+    pub fn set_region_kind(&mut self, number: usize, handler: Handler) -> bool {
+        let edited = self
+            .editor
+            .set_region_kind(self.regions[number], self.kind(handler));
+        let expected = self.model.set_region_kind(number, handler);
+        assert_eq!(
+            edited.is_ok(),
+            expected,
+            "region {number} to {handler:?}: {edited:?}"
+        );
+        self.sound = self.model.sound();
+        expected
+    }
+
+    /// Compare the exception regions that the editor lists with those of the model, in
+    /// the order of the table, and each one by name.
+    #[track_caller]
+    fn check_regions(&self) {
+        let expected: Vec<ExceptionRegion> = self.editor.regions().collect();
+        let described = self.model.regions();
+        assert_eq!(expected.len(), described.len(), "the number of regions");
+        for (region, described) in expected.iter().zip(&described) {
+            let block = |(first, last): (usize, usize)| self.labels[first]..=self.labels[last];
+            assert_eq!(region.id, self.regions[described.number], "{described:?}");
+            assert_eq!(region.kind, self.kind(described.handler), "{described:?}");
+            assert_eq!(
+                region.try_block,
+                block(described.protected),
+                "{described:?}"
+            );
+            assert_eq!(region.handler, block(described.handled), "{described:?}");
+            assert_eq!(self.editor.region(region.id).as_ref(), Some(region));
+        }
     }
 
     /// How many instructions have a number, including those since removed.
@@ -1422,6 +1968,12 @@ impl Differential {
         // A tiny header states no bound, so compare the bounds as well as the bytes.
         assert_eq!(usize::from(self.editor.max_stack()), self.model.bound());
         self.check_flow();
+        self.check_regions();
+        // Instructions come and go without making a table that the runtime takes into
+        // one that it does not. Miri is spared the check, which no editor code is in.
+        if self.sound && !cfg!(miri) {
+            assert!(self.model.sound(), "an edit broke the exception table");
+        }
         let emitted = self.editor.emit().expect("an accepted edit emits");
         let expected = self.model.body();
         if emitted != expected {

@@ -6,6 +6,8 @@ Decode, edit and encode .NET CIL method bodies.
 - `MethodEditor` edits a method body through stable labels: it widens short branches, relocates branch and switch targets and exception regions, and writes exception clauses in fat sections.
   An `InsertPolicy` says whether branches to the place of an insertion run the inserted code and which exception regions that code joins.
   Branches and switches are read, retargeted, inverted, inserted and put in the place of other instructions by label.
+  Exception regions are listed, added, changed and removed, and checked against the runtime's rules for where their blocks lie.
+  `MethodEditor::new` builds a body from instructions.
 - `decode_instructions` returns owned instructions with their byte offsets.
 - `Signature` parses ECMA-335 method, field, local variable and method specification signatures with bounded recursion.
 - `Opcode` holds the opcode table as associated constants, such as `Opcode::CALL` and `Opcode::RET`, with lookups by encoding; both are generated from the .NET runtime's `opcode.def`.

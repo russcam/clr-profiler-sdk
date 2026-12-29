@@ -10,6 +10,8 @@
   It converts relative branch targets, switch targets and exception-region boundaries to stable labels before editing, widens short branches (including `leave.s`) when they no longer fit, writes every exception clause in a fat section, and rejects edits that would split a prefix from its instruction.
   An insertion says whether the branches that went to its place run the inserted code and which exception regions that code joins; see [insertion policies](#insertion-policies).
   Branches and switches are read and changed by label; see [branches and switches](#branches-and-switches).
+  Exception regions are listed, added, changed and removed by name; see [exception regions](#exception-regions).
+  `MethodEditor::new` starts a body from instructions instead of parsing one.
 
 ```rust
 use clr_profiler_il::{Error, Instruction, MethodEditor};
@@ -78,7 +80,7 @@ The ILRewriter of the CLR profiler samples, and rewriters derived from it such a
 Their try end points at the first instruction after the block and their handler end at the last instruction of the handler.
 Code that they insert before the instruction after a block therefore joins a `try` block, as `RegionMembership::Preceding` does, and stays out of a handler, as `RegionMembership::Following` does.
 Where a handler and the `try` block around it end at the same instruction, those pointers put the code in the block and outside the handler.
-One insertion here puts it in both or in neither; changing one boundary of a region is [roadmap](roadmap.md#il-rewriting) work.
+One insertion here puts it in both or in neither; `set_region_bounds` then moves the one boundary, as [exception regions](#exception-regions) describes.
 
 ### Branches and switches
 
@@ -139,11 +141,110 @@ A `ret` replaced with a `leave` to a shared epilogue is still reached by every b
 `remove` rejects an instruction that anything refers to.
 `remove_with(label, Incoming::Redirect)` removes it and moves the references to the instruction after it, which is where they are once the instruction is gone: branches and switch cases go to the next instruction, and a region that started or ended at the instruction starts or ends at the next one.
 It rejects a removal that would leave a reference with nowhere to go: a branch or a case to the last instruction of the body, or the only instruction of a `try` block, a filter or a handler.
+It also rejects one that would make a handler or a filter start where another one does, which the [rules for regions](#exception-regions) forbid.
 Removing an attached insertion this way puts back what the insertion took over.
 
 These edits change where control goes, so [where inserted code is valid](#where-inserted-code-is-valid) applies to them, and the editor does not check it.
 A branch may not go into or out of a `try` block, a filter or a handler, an instruction that is reached with different stack depths does not verify, and the body may not end with an instruction that falls through.
 After any of them the [stack bound](#stack-bound) is the caller's to state when code can be reached with more on the stack than before.
+
+### Exception regions
+
+An exception region is one clause of the exception table: a protected block, a handler, and a kind that says when the handler runs.
+The editor names each region with a `RegionId`, which stays the same while the region changes, and describes it as an `ExceptionRegion`.
+
+| Method | What it does |
+| --- | --- |
+| `regions` | The regions in the order of the exception table. |
+| `region` | One region by name, or `None` once it is removed. |
+| `add_region` | Adds a region of a kind for a protected block and a handler, and returns its name. |
+| `remove_region` | Removes a region and leaves its instructions. |
+| `set_region_bounds` | Gives a region another protected block, another handler, or both. |
+| `set_region_kind` | Gives a region another kind: another type to catch, another filter, or a finally or fault for a catch. |
+
+A block is named by its first and its last instruction, as in `first..=last`, so that no label stands for the end of the code.
+`RegionKind` is `Catch` with the token of a type, `Filter` with the first instruction of the filter, `Finally` or `Fault`.
+A filter runs from its first instruction to the first instruction of the handler, because the clause has no field for where it ends.
+An `ExceptionRegion` is a view of the body as it is: after code is inserted into a block, the same region has another last instruction.
+
+```rust
+use clr_profiler_il::{Error, Instruction, MethodEditor, Opcode, RegionKind};
+
+fn main() -> Result<(), Error> {
+    // nop; ret
+    let mut method = MethodEditor::parse(&[0x0a, 0x00, 0x2a])?;
+    let labels: Vec<_> = method.labels().collect();
+    let (nop, ret) = (labels[0], labels[1]);
+    // try { nop; leave.s } finally { endfinally } ret
+    let leave = method.insert_branch_after(nop, Opcode::LEAVE_S, ret)?;
+    let handler = method.insert_after(leave, [Instruction::endfinally()])?[0];
+    let region = method.add_region(RegionKind::Finally, nop..=leave, handler..=handler)?;
+    assert_eq!(method.region(region).unwrap().try_block, nop..=leave);
+    // After a fat header: nop; leave.s; endfinally; ret, and then the clause.
+    assert_eq!(method.emit()?[12..17], [0x00, 0xde, 0x01, 0xdc, 0x2a]);
+    Ok(())
+}
+```
+
+The editor checks where the blocks of a region lie, by themselves and with the blocks of every other region.
+The rules are those that the JIT checks for the exception table before it compiles anything, [as it lists them](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/jiteh.cpp#L3792-L3798) and [as it enforces them](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/jiteh.cpp#L3918-L4053):
+
+- A block has at least one instruction.
+  The blocks of one region share none, and its filter lies before its handler.
+- Two blocks of different regions share no instruction, or one of them holds the other.
+  Blocks that only overlap are rejected.
+- Two regions protect the same block only when each is a catch or a filter.
+  A finally or a fault is the only handler of what it protects, and no handler is shared.
+- A block that holds one block of a region [holds all of them](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/jiteh.cpp#L4138-L4240): a region lies as a whole inside one block of another, or outside it.
+- Of two blocks that start at the same instruction, one is a protected block.
+- Nothing lies in a filter.
+  The JIT [rejects that](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/jiteh.cpp#L4072-L4075) when the region inside comes first in the table, which is the order that nesting otherwise calls for.
+
+An edit that breaks a rule of the first group fails with `ErrorKind::InvalidRegion`, and one that breaks a later rule fails with `ErrorKind::OverlappingRegion`.
+The rules are checked for the region that an edit names, against every other region, so a region can be added to a parsed body whose other regions break them.
+`MethodEditor::parse` does not apply them.
+Edits of instructions keep them: an insertion moves the boundaries at its place together, and a removal that would break one is rejected.
+
+The order of the table matters twice.
+The runtime asks the regions that protect an instruction for a handler in that order, and it requires a region to come [before every region whose protected block holds it](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/jiteh.cpp#L3998-L4005).
+A region in a handler may come before or after the region that the handler belongs to; [the JIT sorts those](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/jiteh.cpp#L1896-L1963).
+`add_region` puts a region after the regions that are there, except that it puts it before the first region with a protected block or a handler around it, and never before a region inside its own protected block.
+A new handler for a block that already has one is therefore asked last, and a region around everything is last.
+`set_region_bounds` leaves a region in its place unless the required order then puts it elsewhere.
+Removing the regions of a compiler-produced body and adding them again in the order of `regions` gives the table that the compiler wrote.
+
+The editor does not check what the code in the blocks does: that control enters a protected block at its first instruction with nothing on the stack, that it leaves the block and a catch handler with `leave`, a finally or fault with `endfinally` and a filter with `endfilter`, or that the stack bound has room for the exception that a catch handler and a filter start with.
+[Where inserted code is valid](#where-inserted-code-is-valid) says what the runtime was observed to refuse.
+
+### Building a body
+
+`MethodEditor::new` starts a body from instructions that are not branches, switches or prefixes.
+The instructions get labels in order, and the body is then edited like a parsed one: branches and switches are inserted at labels, and regions are added.
+
+```rust
+use clr_profiler_il::{Error, Instruction, MethodEditor, Opcode};
+
+fn main() -> Result<(), Error> {
+    let mut method = MethodEditor::new([
+        Instruction::ldarg_0(),
+        Instruction::ldc_i4_0(),
+        Instruction::ret(),
+        Instruction::ldc_i4_1(),
+        Instruction::ret(),
+    ])?;
+    let labels: Vec<_> = method.labels().collect();
+    // Return one when the argument is not zero.
+    method.insert_branch_after(labels[0], Opcode::BRTRUE_S, labels[3])?;
+    // A tiny header, then ldarg.0; brtrue.s; ldc.i4.0; ret; ldc.i4.1; ret
+    assert_eq!(method.emit()?, [0x1e, 0x02, 0x2d, 0x02, 0x16, 0x2a, 0x17, 0x2a]);
+    Ok(())
+}
+```
+
+The stack bound of such a body starts as everything that its instructions push, with a call counted as pushing a result.
+That is enough for code in which every instruction is reached with one stack depth, and usually more than it needs, so state the exact bound with `set_max_stack` when it is known.
+The body has no local signature until `set_local_signature` gives it one.
+The managed assembly loader builds its two methods this way; see `crates/clr-profiler/src/runtime/assembly_loader.rs`.
 
 ### Where inserted code is valid
 
@@ -256,10 +357,14 @@ A rejected edit changes nothing, and its kind says what was wrong with it:
 | `ErrorKind::SplitPrefix` | would come between a prefix and the instruction it qualifies, or would replace or remove one of the two |
 | `ErrorKind::ReferencedLabel` | would remove an instruction that a branch, a switch or an exception region refers to, or with `Incoming::Redirect` one whose references have nowhere to go |
 | `ErrorKind::NotBranch` | changes the target or the opcode of an instruction that is not a branch, or a case of an instruction that is not a switch, or a case that the switch does not have |
+| `ErrorKind::UnknownRegion` | names an exception region that the editor does not have, as after the region was removed |
+| `ErrorKind::InvalidRegion` | states a region with a block that ends before it starts, a handler in the protected block, or a filter that is not before the handler and apart from the protected block |
+| `ErrorKind::OverlappingRegion` | states a region whose blocks do not lie with those of another region as the [rules](#exception-regions) require |
 | `ErrorKind::InvalidCil` | was given an instruction that it cannot take, such as a branch without a label, a prefix or an operand that the opcode does not take, was given an opcode that is not a branch where it makes one, or would remove the only instruction left |
 | `ErrorKind::InvalidCilOpcode` | was given an internal or reserved opcode |
 
 Labels are numbers, so a label of another editor is only reported when no instruction of this editor has that number.
+The same holds for the names of regions.
 `ErrorKind::StackDepth` is a probe that is not balanced, or a stack bound that a header cannot state; it has no offset either.
 `ErrorKind` is `#[non_exhaustive]`, so match it with a wildcard arm.
 The message says both the kind and the offset, as in `unknown or unsupported opcode at byte offset 12`.
@@ -300,7 +405,9 @@ Relocation is tested against a reference model in `crates/clr-profiler-il/tests/
 The model reads headers, branch operands and exception clauses from the raw bytes, knows each instruction only by where it was in the original body, and predicts every byte of the emitted body, including all six fields of every exception clause.
 The relocation tests apply each edit to the editor and to the model, which must agree on whether the edit is accepted and on the emitted body.
 They cover chains of short branches in which widening one pushes the next out of range, forward and backward, for every short branch form at its exact limit; switches with no cases, with cases before, after and at the switch, and with a large table; insertion at every boundary of catch, filter, finally and fault regions under every insertion policy, nested and adjacent regions, and small clause fields that outgrow their width; every edit of a branch and a switch, with every target that is rejected; removal with redirection at every region boundary and of the last instruction of a block; and every insertion point under every policy, removal, replacement, inserted branch and switch, retargeting and branch edit in the 15 compiler-produced bodies.
-Whenever a body is emitted, what the editor says about where control goes (`branch_target`, `switch_targets` and `incoming`) is compared with the model as well.
+Whenever a body is emitted, what the editor says about where control goes (`branch_target`, `switch_targets` and `incoming`) is compared with the model as well, and so is every region that it lists.
+Region edits are tested for each rule of where blocks lie, which the model states over sets of instructions and the editor over positions, for where a new region goes in the table, and for bodies built from instructions.
+The model also checks that no edit of instructions turns an exception table that follows the rules into one that does not.
 The stack bound is part of what the model predicts: it has its own table of what each instruction takes from the stack and puts on it, written out from ECMA-335, and reads call signatures from their blobs.
 The same table is compared with the generated opcode table for every opcode.
 Probes are tested for each call form, for every kind of instruction they reject, and at the largest bound a header can state.
@@ -311,4 +418,5 @@ These tests validate structure; they do not prove that a transformation preserve
 `cargo xtask verify-il` goes further for a compiled program: it rewrites every method body with a catalogue of transformations, and requires ILVerify to accept every method that it accepted before and the program to print what it printed before; see the [development guide](development.md#ilverify-differential-testing).
 Its catalogue attaches a probe before every instruction of every method of its fixture, apart from the sequences that have to stay whole, which is the evidence for what [where inserted code is valid](#where-inserted-code-is-valid) says about attached code, and it is how the limits on detached code were found.
 It also inverts conditional branches with their two ways out exchanged, retargets branches to inserted code, replaces every `ret` with a branch to a shared one, and extends and inserts switches.
+It removes and adds back every region, puts a new finally and a new filter region in front of every method, and nests a new fault region at the start of every `try` block, finally and fault.
 Exact max-stack inference from signatures is not implemented.

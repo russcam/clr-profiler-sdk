@@ -49,6 +49,18 @@ pub enum ErrorKind {
     /// or an edit of a switch the label of one that is not a switch or the number of a
     /// case that the switch does not have.
     NotBranch,
+    /// A name does not name an exception region of the editor, as when the region was
+    /// removed.
+    UnknownRegion,
+    /// The blocks of an exception region do not make a region: one ends before it
+    /// starts, the handler shares an instruction with the protected block, or a filter
+    /// does not lie before its handler and apart from the protected block.
+    InvalidRegion,
+    /// The blocks of an exception region do not lie with those of another region as the
+    /// runtime requires: two blocks have some instructions in common and not all, a
+    /// block holds part of another region, or two regions share a block that they
+    /// cannot share.
+    OverlappingRegion,
 }
 
 impl ErrorKind {
@@ -73,6 +85,11 @@ impl fmt::Display for ErrorKind {
             Self::SplitPrefix => "edit of a prefix and the instruction it qualifies",
             Self::ReferencedLabel => "removal of an instruction that is referred to",
             Self::NotBranch => "not a branch, not a switch or not a case of the switch",
+            Self::UnknownRegion => "name of a removed exception region or of another editor's",
+            Self::InvalidRegion => "exception region whose blocks are empty or share instructions",
+            Self::OverlappingRegion => {
+                "exception region that overlaps another or is nested in it in part"
+            }
             Self::InvalidCilOpcode => "unknown or unsupported opcode",
             Self::InvalidSignature => "truncated, malformed or unsupported signature",
             Self::CodeSize => "size, instruction index or displacement out of range",

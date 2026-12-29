@@ -6,6 +6,7 @@
 //! each edit can add to the depth of the evaluation stack.
 use crate::*;
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 
 /// Stable position in one editor. Labels remain attached to their original instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -104,6 +105,73 @@ impl InsertPolicy {
         regions: RegionMembership::Following,
     };
 }
+/// Names an exception region of the editor that returned it.
+///
+/// A region keeps its name while its bounds and its kind change, until it is removed.
+/// Like a [`Label`], a name must only be used with the editor that produced it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RegionId(usize);
+
+/// When the handler of an exception region runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RegionKind {
+    /// For an exception of the type that the token names, or of a type derived from it.
+    Catch(Token),
+    /// For an exception that the filter accepts. The label is the first instruction of
+    /// the filter, which runs up to the first instruction of the handler.
+    Filter(Label),
+    /// However control leaves the protected block.
+    Finally,
+    /// When an exception leaves the protected block.
+    Fault,
+}
+
+/// An exception region of a [`MethodEditor`]: one clause of the exception table.
+///
+/// Each block is named by its first and its last instruction. The blocks are a view of
+/// the body as it is: after an edit that puts instructions into a block or takes them
+/// out, the same region has other labels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ExceptionRegion {
+    /// The name of the region.
+    pub id: RegionId,
+    /// When the handler runs.
+    pub kind: RegionKind,
+    /// The first and the last instruction of the protected block.
+    pub try_block: RangeInclusive<Label>,
+    /// The first and the last instruction of the handler.
+    pub handler: RangeInclusive<Label>,
+}
+
+/// One of the blocks of an exception region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Try,
+    Handler,
+    Filter,
+}
+
+/// The instructions of a block, by their positions in the body: from `start` up to and
+/// not including `end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Span {
+    start: usize,
+    end: usize,
+}
+
+impl Span {
+    fn disjoint(self, other: Self) -> bool {
+        self.end <= other.start || other.end <= self.start
+    }
+
+    /// Whether `other` is inside this block and is not the whole of it.
+    fn encloses(self, other: Self) -> bool {
+        self != other && self.start <= other.start && other.end <= self.end
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Target {
     None,
@@ -130,6 +198,7 @@ struct Node {
 }
 #[derive(Debug, Clone)]
 struct Region {
+    id: RegionId,
     flags: CorExceptionFlag,
     try_start: Label,
     try_end: Label,
@@ -137,6 +206,69 @@ struct Region {
     handler_end: Label,
     filter: Option<Label>,
     token: u32,
+}
+
+impl Region {
+    /// The kind that the flags say, read as the runtime reads them: a filter first,
+    /// then a finally, then a fault, and a catch when none of the three is set.
+    fn kind(&self) -> RegionKind {
+        match self.filter {
+            Some(filter) => RegionKind::Filter(filter),
+            None if self
+                .flags
+                .contains(CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FINALLY) =>
+            {
+                RegionKind::Finally
+            }
+            None if self
+                .flags
+                .contains(CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FAULT) =>
+            {
+                RegionKind::Fault
+            }
+            None => RegionKind::Catch(Token::from_raw(self.token)),
+        }
+    }
+
+    /// Whether another region may protect the same block. Only catch and filter clauses
+    /// share one.
+    fn shares(&self) -> bool {
+        !self.flags.intersects(
+            CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FINALLY
+                | CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FAULT,
+        )
+    }
+
+    fn protected(&self, places: &HashMap<Label, usize>) -> Span {
+        Span {
+            start: places[&self.try_start],
+            end: places[&self.try_end],
+        }
+    }
+
+    /// The blocks of the region: the protected block, the handler, and the filter of a
+    /// filter clause, which ends where the handler starts. A filter that a parsed body
+    /// put anywhere else has no instructions and is left out.
+    fn blocks(&self, places: &HashMap<Label, usize>) -> Vec<(Part, Span)> {
+        let handler = Span {
+            start: places[&self.handler_start],
+            end: places[&self.handler_end],
+        };
+        let mut blocks = vec![
+            (Part::Try, self.protected(places)),
+            (Part::Handler, handler),
+        ];
+        if let Some(filter) = self.filter
+            && places[&filter] < handler.start
+        {
+            let filter = Span {
+                start: places[&filter],
+                end: handler.start,
+            };
+            blocks.push((Part::Filter, filter));
+        }
+        blocks
+    }
 }
 
 /// Edits instructions while retaining branch, switch and exception boundaries.
@@ -181,7 +313,27 @@ struct Region {
 /// the result has it. Nothing that falls through is valid after the last instruction
 /// of a body, under any policy.
 ///
-/// Exception clauses are always emitted in a fat section, whichever kind was parsed.
+/// [`Self::regions`] lists the regions, and [`Self::add_region`],
+/// [`Self::remove_region`], [`Self::set_region_bounds`] and [`Self::set_region_kind`]
+/// change them. An edit that states a region is rejected unless the blocks of the
+/// region lie as the runtime requires, by themselves and with the blocks of every other
+/// region:
+///
+/// - a block has an instruction, the blocks of one region share none, and a filter lies
+///   before its handler;
+/// - two blocks of different regions share no instruction, or one holds the other;
+/// - two regions protect the same block only when each is a catch or a filter;
+/// - a block that holds one block of a region holds all of them;
+/// - of two blocks that start at the same instruction, one is a protected block;
+/// - nothing lies in a filter.
+///
+/// Edits of instructions keep these rules: an insertion moves the boundaries at its
+/// place together, and a removal that would break one is rejected. Parsing does not
+/// apply them, so a body that breaks them is emitted as it was parsed.
+///
+/// Exception clauses are always emitted in a fat section, whichever kind was parsed, in
+/// the order of [`Self::regions`]. A region comes before every region whose protected
+/// block holds it, which the runtime requires.
 ///
 /// # Stack bound
 /// The header of a method states how many values its evaluation stack can hold, and the
@@ -230,8 +382,72 @@ pub struct MethodEditor {
     added: u16,
     /// The deepest probe inserted since the bound was stated.
     probe: u16,
+    /// The number that the next exception region is named by.
+    next_region: usize,
 }
 impl MethodEditor {
+    /// Start a body from instructions that are not branches, switches or prefixes.
+    ///
+    /// The instructions get labels in order, as the instructions of a parsed body do,
+    /// and the body is then edited like one: branches and switches are inserted with
+    /// [`Self::insert_branch_after`] and [`Self::insert_switch_after`], and exception
+    /// regions are added with [`Self::add_region`]. The body has no local signature
+    /// until [`Self::set_local_signature`] gives it one.
+    ///
+    /// The stack bound starts as everything that the instructions push, with a call
+    /// counted as pushing a result. That is never less than code needs in which every
+    /// instruction is reached with one stack depth, and it is usually more; state the
+    /// exact bound with [`Self::set_max_stack`] when it is known.
+    ///
+    /// # Examples
+    /// ```
+    /// use clr_profiler_il::{Instruction, MethodEditor, Opcode};
+    ///
+    /// let mut editor = MethodEditor::new([
+    ///     Instruction::ldarg_0(),
+    ///     Instruction::ldc_i4_0(),
+    ///     Instruction::ret(),
+    ///     Instruction::ldc_i4_1(),
+    ///     Instruction::ret(),
+    /// ])?;
+    /// let labels: Vec<_> = editor.labels().collect();
+    /// // Return one when the argument is not zero.
+    /// editor.insert_branch_after(labels[0], Opcode::BRTRUE_S, labels[3])?;
+    /// // A tiny header, then ldarg.0; brtrue.s; ldc.i4.0; ret; ldc.i4.1; ret
+    /// assert_eq!(editor.emit()?, [0x1e, 0x02, 0x2d, 0x02, 0x16, 0x2a, 0x17, 0x2a]);
+    /// # Ok::<(), clr_profiler_il::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`ErrorKind::InvalidCil`] when there are no instructions or one of them is a
+    /// branch, a switch, a prefix or malformed, [`ErrorKind::InvalidCilOpcode`] for an
+    /// internal or reserved opcode, and [`ErrorKind::StackDepth`] when the instructions
+    /// push more than a header can state.
+    pub fn new(instructions: impl IntoIterator<Item = Instruction>) -> Result<Self, Error> {
+        let instructions: Vec<Instruction> = instructions.into_iter().collect();
+        if instructions.is_empty() {
+            return Err(ErrorKind::InvalidCil.into());
+        }
+        // Number the instructions from zero and the end of the code after them, as
+        // parsing does.
+        let end = Label(instructions.len());
+        let mut editor = Self {
+            nodes: Vec::new(),
+            regions: Vec::new(),
+            end,
+            next: 0,
+            locals: Token::NIL,
+            init_locals: false,
+            max_stack: 0,
+            added: 0,
+            probe: 0,
+            next_region: 0,
+        };
+        editor.insert_at(0, InsertPolicy::DETACHED, instructions)?;
+        editor.next = end.0 + 1;
+        Ok(editor)
+    }
+
     /// Parse a complete method body and resolve branches, switches and EH boundaries to labels.
     ///
     /// Rejects malformed bodies, internal and reserved opcodes, targets outside instruction
@@ -323,6 +539,7 @@ impl MethodEditor {
                     return Err(invalid);
                 }
                 regions.push(Region {
+                    id: RegionId(regions.len()),
                     flags: clause.flag,
                     try_start: boundary(clause.try_offset as usize)?,
                     try_end: boundary(try_end as usize)?,
@@ -347,6 +564,7 @@ impl MethodEditor {
         }
         let result = Self {
             nodes,
+            next_region: regions.len(),
             regions,
             end,
             next: end.0 + 1,
@@ -1159,9 +1377,10 @@ impl MethodEditor {
     /// # Errors
     /// Those of [`Self::remove`]. With [`Incoming::Redirect`],
     /// [`ErrorKind::ReferencedLabel`] means that a reference cannot move: a branch or a
-    /// switch case goes to the last instruction of the body, or the instruction is all
-    /// there is of a protected block, a filter or a handler. A rejected removal changes
-    /// nothing.
+    /// switch case goes to the last instruction of the body, the instruction is all
+    /// there is of a protected block, a filter or a handler, or a handler or a filter
+    /// that starts at the instruction would start where another one does. A rejected
+    /// removal changes nothing.
     pub fn remove_with(&mut self, at: Label, incoming: Incoming) -> Result<(), Error> {
         match incoming {
             Incoming::Keep => return self.remove(at),
@@ -1189,7 +1408,15 @@ impl MethodEditor {
                 || (r.handler_start == at && r.handler_end == after)
                 || (r.filter == Some(at) && r.handler_start == after)
         });
-        if (targeted && next.is_none()) || emptied {
+        // A handler or a filter that starts at the instruction would start where one
+        // that starts at the next instruction does, which no two of them may.
+        let starts = |label: Label| {
+            self.regions
+                .iter()
+                .any(|r| r.handler_start == label || r.filter == Some(label))
+        };
+        let joined = starts(at) && starts(after);
+        if (targeted && next.is_none()) || emptied || joined {
             return Err(ErrorKind::ReferencedLabel.into());
         }
         self.added = self.raised(self.taken(index), 0)?;
@@ -1219,6 +1446,353 @@ impl MethodEditor {
         self.nodes.remove(index);
         Ok(())
     }
+    /// Return the exception regions in the order of the exception table, which is the
+    /// order in which the runtime looks for a handler.
+    ///
+    /// A region nested in the protected block of another comes before it.
+    pub fn regions(&self) -> impl Iterator<Item = ExceptionRegion> + '_ {
+        let places = self.places();
+        self.regions
+            .iter()
+            .map(move |region| self.view(region, &places))
+    }
+
+    /// Return an exception region by name, or `None` when the editor has no such region,
+    /// as after it was removed.
+    pub fn region(&self, id: RegionId) -> Option<ExceptionRegion> {
+        let region = self.regions.iter().find(|region| region.id == id)?;
+        Some(self.view(region, &self.places()))
+    }
+
+    /// Add an exception region whose protected block runs from the first to the last
+    /// instruction of `try_block` and whose handler runs from the first to the last
+    /// instruction of `handler`, returning its name.
+    ///
+    /// The blocks have to follow the rules that the runtime has for where blocks lie,
+    /// which the [type documentation](Self#exception-regions) lists. What the code in
+    /// them does is not checked: that control enters the protected block at its first
+    /// instruction and with an empty stack, leaves it with a `leave`, and leaves the
+    /// handler with what its kind requires.
+    ///
+    /// The region goes after the regions that the editor has, except that it goes
+    /// before the first one that has a block around it, and never before a region
+    /// inside its protected block. Among regions that protect the same block, the new
+    /// one is therefore the last that the runtime asks.
+    ///
+    /// # Examples
+    /// ```
+    /// use clr_profiler_il::{Instruction, MethodEditor, Opcode, RegionKind};
+    ///
+    /// // nop; ret
+    /// let mut editor = MethodEditor::parse(&[0x0a, 0x00, 0x2a])?;
+    /// let labels: Vec<_> = editor.labels().collect();
+    /// let (nop, ret) = (labels[0], labels[1]);
+    /// // try { nop; leave.s } finally { endfinally } ret
+    /// let leave = editor.insert_branch_after(nop, Opcode::LEAVE_S, ret)?;
+    /// let handler = editor.insert_after(leave, [Instruction::endfinally()])?[0];
+    /// let id = editor.add_region(RegionKind::Finally, nop..=leave, handler..=handler)?;
+    /// assert_eq!(editor.region(id).unwrap().try_block, nop..=leave);
+    ///
+    /// let body = editor.emit()?;
+    /// // After a fat header: nop; leave.s; endfinally; ret
+    /// assert_eq!(body[12..17], [0x00, 0xde, 0x01, 0xdc, 0x2a]);
+    /// // The clause, after the padding and the section header: a finally whose
+    /// // protected block is three bytes at offset 0 and whose handler is one at 3.
+    /// assert_eq!(
+    ///     body[24..44],
+    ///     [2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0]
+    /// );
+    /// # Ok::<(), clr_profiler_il::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// A rejected region changes nothing.
+    /// - [`ErrorKind::UnknownLabel`]: a label is not that of an instruction of this
+    ///   editor.
+    /// - [`ErrorKind::SplitPrefix`]: a block, or a filter, would start between a prefix
+    ///   and the instruction that it qualifies or end between the two.
+    /// - [`ErrorKind::InvalidRegion`]: a block ends before it starts, the handler shares
+    ///   an instruction with the protected block, or a filter does not start before
+    ///   the handler or shares an instruction with the protected block.
+    /// - [`ErrorKind::OverlappingRegion`]: the blocks do not lie with those of another
+    ///   region as the runtime requires.
+    pub fn add_region(
+        &mut self,
+        kind: RegionKind,
+        try_block: RangeInclusive<Label>,
+        handler: RangeInclusive<Label>,
+    ) -> Result<RegionId, Error> {
+        let id = RegionId(self.next_region);
+        let mut region = self.bounded(id, &try_block, &handler)?;
+        self.kinded(&mut region, kind)?;
+        let places = self.places();
+        self.check_region(&region, &places)?;
+        let index = self.placement(&region, &places);
+        self.regions.insert(index, region);
+        self.next_region += 1;
+        Ok(id)
+    }
+
+    /// Remove an exception region. Its instructions stay.
+    ///
+    /// # Errors
+    /// [`ErrorKind::UnknownRegion`] when the editor has no such region.
+    pub fn remove_region(&mut self, id: RegionId) -> Result<(), Error> {
+        let index = self.region_position(id)?;
+        self.regions.remove(index);
+        Ok(())
+    }
+
+    /// Give an exception region other blocks, named as for [`Self::add_region`]. Pass
+    /// the block that it has, from [`Self::region`], for one that stays.
+    ///
+    /// The filter of a filter region stays where it is and still has to end where the
+    /// handler starts. The region keeps its place in the exception table unless its new
+    /// blocks put it around a region that comes after it or inside one that comes
+    /// before it; it then moves to where [`Self::add_region`] would put it.
+    ///
+    /// # Errors
+    /// [`ErrorKind::UnknownRegion`] when the editor has no such region, and otherwise
+    /// those of [`Self::add_region`]. A rejected edit changes nothing.
+    pub fn set_region_bounds(
+        &mut self,
+        id: RegionId,
+        try_block: RangeInclusive<Label>,
+        handler: RangeInclusive<Label>,
+    ) -> Result<(), Error> {
+        let index = self.region_position(id)?;
+        let old = &self.regions[index];
+        let region = Region {
+            flags: old.flags,
+            filter: old.filter,
+            token: old.token,
+            ..self.bounded(id, &try_block, &handler)?
+        };
+        self.replace_region(index, region)
+    }
+
+    /// Give an exception region another kind: another type to catch, another first
+    /// instruction for its filter, or another kind of handler. Its blocks stay.
+    ///
+    /// # Errors
+    /// [`ErrorKind::UnknownRegion`] when the editor has no such region, and otherwise
+    /// those of [`Self::add_region`]. A rejected edit changes nothing.
+    pub fn set_region_kind(&mut self, id: RegionId, kind: RegionKind) -> Result<(), Error> {
+        let index = self.region_position(id)?;
+        let mut region = self.regions[index].clone();
+        self.kinded(&mut region, kind)?;
+        self.replace_region(index, region)
+    }
+
+    /// The position of each instruction, and of the end of the code after the last.
+    fn places(&self) -> HashMap<Label, usize> {
+        let mut places: HashMap<Label, usize> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| (node.label, index))
+            .collect();
+        places.insert(self.end, self.nodes.len());
+        places
+    }
+
+    fn view(&self, region: &Region, places: &HashMap<Label, usize>) -> ExceptionRegion {
+        // A block ends at the instruction after its last one, and has an instruction.
+        let last = |end: Label| self.nodes[places[&end].saturating_sub(1)].label;
+        ExceptionRegion {
+            id: region.id,
+            kind: region.kind(),
+            try_block: region.try_start..=last(region.try_end),
+            handler: region.handler_start..=last(region.handler_end),
+        }
+    }
+
+    fn region_position(&self, id: RegionId) -> Result<usize, Error> {
+        self.regions
+            .iter()
+            .position(|region| region.id == id)
+            .ok_or(Error::from(ErrorKind::UnknownRegion))
+    }
+
+    /// The labels that a block from one instruction to another starts and ends at: the
+    /// first of the two, and the instruction after the second or the end of the code.
+    fn block(&self, block: &RangeInclusive<Label>) -> Result<(Label, Label), Error> {
+        let first = self.position(*block.start())?;
+        let last = self.position(*block.end())?;
+        if last < first {
+            return Err(ErrorKind::InvalidRegion.into());
+        }
+        // Neither end may part a prefix from its instruction.
+        self.editable(first)?;
+        self.editable(last + 1)?;
+        let end = self.nodes.get(last + 1).map_or(self.end, |node| node.label);
+        Ok((self.nodes[first].label, end))
+    }
+
+    /// A catch region for no type with the given name and blocks.
+    fn bounded(
+        &self,
+        id: RegionId,
+        try_block: &RangeInclusive<Label>,
+        handler: &RangeInclusive<Label>,
+    ) -> Result<Region, Error> {
+        let (try_start, try_end) = self.block(try_block)?;
+        let (handler_start, handler_end) = self.block(handler)?;
+        Ok(Region {
+            id,
+            flags: CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE,
+            try_start,
+            try_end,
+            handler_start,
+            handler_end,
+            filter: None,
+            token: 0,
+        })
+    }
+
+    /// Give `region` the flags, the filter and the token that `kind` has.
+    fn kinded(&self, region: &mut Region, kind: RegionKind) -> Result<(), Error> {
+        let (flags, filter, token) = match kind {
+            RegionKind::Catch(token) => (
+                CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE,
+                None,
+                token.as_raw(),
+            ),
+            RegionKind::Filter(filter) => {
+                self.targetable(filter)?;
+                (
+                    CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FILTER,
+                    Some(filter),
+                    0,
+                )
+            }
+            RegionKind::Finally => (CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FINALLY, None, 0),
+            RegionKind::Fault => (CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FAULT, None, 0),
+        };
+        region.flags = flags;
+        region.filter = filter;
+        region.token = token;
+        Ok(())
+    }
+
+    /// Put `region` in the place of the region at `index`, which it shares its name
+    /// with, if its blocks may lie where they do.
+    fn replace_region(&mut self, index: usize, region: Region) -> Result<(), Error> {
+        let places = self.places();
+        self.check_region(&region, &places)?;
+        // The order that the runtime requires: a region comes before the regions whose
+        // protected block is around its own.
+        let protected = region.protected(&places);
+        let ordered = self.regions.iter().enumerate().all(|(other, theirs)| {
+            let theirs = theirs.protected(&places);
+            match other.cmp(&index) {
+                std::cmp::Ordering::Less => !theirs.encloses(protected),
+                std::cmp::Ordering::Equal => true,
+                std::cmp::Ordering::Greater => !protected.encloses(theirs),
+            }
+        });
+        if ordered {
+            self.regions[index] = region;
+        } else {
+            self.regions.remove(index);
+            let index = self.placement(&region, &places);
+            self.regions.insert(index, region);
+        }
+        Ok(())
+    }
+
+    /// Accept the blocks of `region` if they lie as the runtime requires, by themselves
+    /// and with the blocks of every region that has another name.
+    ///
+    /// The rules are those that the JIT checks when it builds its tree of blocks
+    /// (`verInsertEhNodeInTree` and `verCheckNestingLevel` in `jiteh.cpp`), and one more:
+    /// nothing lies in a filter, which the JIT accepts in one order of the clauses only.
+    fn check_region(&self, region: &Region, places: &HashMap<Label, usize>) -> Result<(), Error> {
+        let own = region.blocks(places);
+        if let Some(filter) = region.filter
+            && places[&filter] >= places[&region.handler_start]
+        {
+            return Err(ErrorKind::InvalidRegion.into());
+        }
+        for (index, (_, block)) in own.iter().enumerate() {
+            if own[index + 1..]
+                .iter()
+                .any(|(_, other)| !block.disjoint(*other))
+            {
+                return Err(ErrorKind::InvalidRegion.into());
+            }
+        }
+        // Whether a block of one region holds some blocks of another and not all.
+        let parts = |outer: &[(Part, Span)], inner: &[(Part, Span)]| {
+            outer.iter().any(|(_, outer)| {
+                let held = inner.iter().filter(|(_, block)| outer.encloses(*block));
+                let held = held.count();
+                held != 0 && held != inner.len()
+            })
+        };
+        for other in self.regions.iter().filter(|other| other.id != region.id) {
+            let theirs = other.blocks(places);
+            for &(part, block) in &own {
+                for &(their_part, their_block) in &theirs {
+                    if block.disjoint(their_block) {
+                        continue;
+                    }
+                    let either_protects = part == Part::Try || their_part == Part::Try;
+                    let allowed = if block == their_block {
+                        // Catch and filter clauses may protect the same block.
+                        part == Part::Try
+                            && their_part == Part::Try
+                            && region.shares()
+                            && other.shares()
+                    } else {
+                        let outer = if block.encloses(their_block) {
+                            Some(part)
+                        } else if their_block.encloses(block) {
+                            Some(their_part)
+                        } else {
+                            None
+                        };
+                        // Nothing lies in a filter, and of two blocks that start
+                        // together one protects the other.
+                        outer.is_some_and(|outer| outer != Part::Filter)
+                            && (block.start != their_block.start || either_protects)
+                    };
+                    if !allowed {
+                        return Err(ErrorKind::OverlappingRegion.into());
+                    }
+                }
+            }
+            // A block that holds one block of a region holds all of them.
+            if parts(&own, &theirs) || parts(&theirs, &own) {
+                return Err(ErrorKind::OverlappingRegion.into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Where in the exception table `region` goes, counted without a region that has
+    /// its name: before the first region that has a protected block or a handler around
+    /// it, but after every region inside its protected block, and otherwise last.
+    fn placement(&self, region: &Region, places: &HashMap<Label, usize>) -> usize {
+        let protected = region.protected(places);
+        let others = self.regions.iter().filter(|other| other.id != region.id);
+        let mut around = None;
+        let mut inside = 0;
+        let mut count = 0;
+        for (index, other) in others.enumerate() {
+            count = index + 1;
+            let holds =
+                |(part, block): &(Part, Span)| *part != Part::Filter && block.encloses(protected);
+            if around.is_none() && other.blocks(places).iter().any(holds) {
+                around = Some(index);
+            }
+            if protected.encloses(other.protected(places)) {
+                inside = index + 1;
+            }
+        }
+        around.unwrap_or(count).max(inside)
+    }
+
     fn referenced(&self, at: Label) -> bool {
         self.nodes.iter().any(|n| match &n.target {
             Target::Branch(t) => *t == at,

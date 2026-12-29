@@ -12,7 +12,7 @@ use std::ops::Range;
 
 #[path = "support/reference.rs"]
 mod reference;
-use reference::{Differential, Step};
+use reference::{Differential, Handler, Region, Step};
 
 /// The signature blob of `static void ()`.
 const STATIC_VOID: &[u8] = &[0x00, 0x00, 0x01];
@@ -1650,6 +1650,37 @@ fn a_block_keeps_its_last_instruction() {
 }
 
 #[test]
+fn a_removal_does_not_make_two_handlers_start_together() {
+    let token = Handler::Catch(0x0100_0002);
+    // A handler from 2 to 8 for a block before it, and inside the handler a region
+    // whose own handler comes first: no compiler lays one out this way, and it is valid.
+    let mut both = plain();
+    assert_eq!(both.add_region(token, (0, 1), (2, 8)), Some(0));
+    assert_eq!(both.add_region(token, (5, 6), (3, 4)), Some(1));
+    // Without instruction 2 the two handlers would start at instruction 3, which the
+    // runtime refuses.
+    assert!(!both.remove_with(2, Incoming::Redirect));
+    // A filter is no different: one at instruction 3, for a handler at instruction 4.
+    assert!(both.set_region_bounds(1, (5, 6), (4, 4)));
+    assert!(both.set_region_kind(1, Handler::Filter(3)));
+    assert!(!both.remove_with(2, Incoming::Redirect));
+    // A protected block may start where the handler around it does.
+    assert!(both.set_region_kind(1, token));
+    assert!(both.set_region_bounds(1, (3, 4), (5, 6)));
+    assert!(both.remove_with(2, Incoming::Redirect));
+    assert_eq!(
+        both.regions()[1],
+        Region {
+            number: 0,
+            handler: token,
+            protected: (0, 1),
+            handled: (3, 8)
+        }
+    );
+    both.emit();
+}
+
+#[test]
 fn the_editor_says_where_control_goes() {
     let mut editor = MethodEditor::parse(&switched()).unwrap();
     let labels: Vec<_> = editor.labels().collect();
@@ -1685,6 +1716,485 @@ fn the_editor_says_where_control_goes() {
     assert!(editor.incoming(labels[1]).is_empty());
     assert_eq!(editor.incoming(labels[8]), [labels[2], labels[6]]);
     assert_eq!(editor.branch_target(labels[2]), Some(labels[8]));
+}
+
+/// The kind that `guarded` gives its region for each clause flag.
+fn handler_of(flag: CorExceptionFlag) -> Handler {
+    match flag {
+        CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FILTER => Handler::Filter(3),
+        CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FINALLY => Handler::Finally,
+        CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FAULT => Handler::Fault,
+        _ => Handler::Catch(0x0100_0002),
+    }
+}
+
+/// Twelve `nop`s and a `ret`, numbered from 0 to 12, to lay blocks out in.
+fn plain() -> Differential {
+    let mut code = vec![Instruction::nop(); 12];
+    code.push(Instruction::ret());
+    Differential::new(&code).unwrap()
+}
+
+/// The numbers of the regions in the order of the exception table.
+fn table(both: &Differential) -> Vec<usize> {
+    both.regions().iter().map(|region| region.number).collect()
+}
+
+/// The flags of every clause of an emitted body, in order.
+fn clause_flags(emitted: &[u8]) -> Vec<CorExceptionFlag> {
+    let method = Method::parse(emitted).unwrap();
+    let flags = |section: &Section| match section {
+        Section::FatSection(_, clauses) => clauses.iter().map(|clause| clause.flag).collect(),
+        Section::SmallSection(_, clauses) => {
+            clauses.iter().map(|clause| clause.flag).collect::<Vec<_>>()
+        }
+    };
+    method.sections.iter().flat_map(flags).collect()
+}
+
+#[test]
+fn the_regions_of_a_body_are_listed_with_their_blocks() {
+    for flag in sampled().0 {
+        let mut both = Differential::parse(&guarded(flag)).unwrap();
+        let region = Region {
+            number: 0,
+            handler: handler_of(flag),
+            protected: (1, 2),
+            handled: (5, 6),
+        };
+        assert_eq!(both.regions(), [region]);
+        // The view is of the body as it is. Code that joins the protected block is its
+        // last instruction then, and code in front of the handler is not in it.
+        assert!(both.insert_before(3, &[Instruction::nop()]));
+        assert!(both.insert_before(5, &[Instruction::nop()]));
+        let grown = Region {
+            protected: (1, 9),
+            ..region
+        };
+        assert_eq!(both.regions(), [grown]);
+        // Code that takes the place of the first instruction of the handler is its
+        // first instruction.
+        assert!(both.insert_before_with(5, InsertPolicy::ATTACHED, &[Instruction::nop()]));
+        let attached = Region {
+            handled: (11, 6),
+            ..grown
+        };
+        assert_eq!(both.regions(), [attached]);
+        both.emit();
+    }
+    // A body without regions has none to list, and a name names nothing once its
+    // region is removed.
+    assert!(Differential::parse(&forked()).unwrap().regions().is_empty());
+    let catch = CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE;
+    let mut editor = MethodEditor::parse(&guarded(catch)).unwrap();
+    let region = editor.regions().next().unwrap();
+    assert_eq!(editor.region(region.id), Some(region.clone()));
+    editor.remove_region(region.id).unwrap();
+    assert_eq!(editor.region(region.id), None);
+    assert_eq!(editor.regions().count(), 0);
+}
+
+#[test]
+fn a_removed_region_that_is_added_again_is_the_clause_it_was() {
+    for flag in sampled().0 {
+        let original = guarded(flag);
+        let mut both = Differential::parse(&original).unwrap();
+        assert!(both.remove_region(0));
+        assert!(both.regions().is_empty());
+        // Without its region the body has no exception section, and a tiny header.
+        let emitted = both.emit();
+        assert!(Method::parse(&emitted).unwrap().sections.is_empty());
+        assert_eq!(emitted.len(), 1 + 12);
+        // What the region referred to can be removed now.
+        let mut bare = Differential::parse(&original).unwrap();
+        assert!(!bare.remove(7));
+        assert!(bare.remove_region(0));
+        assert!(bare.remove(7));
+        bare.emit();
+        // A region that is gone cannot be removed or changed.
+        assert!(!both.remove_region(0));
+        assert!(!both.set_region_bounds(0, (1, 2), (5, 6)));
+        assert!(!both.set_region_kind(0, Handler::Finally));
+
+        assert_eq!(both.add_region(handler_of(flag), (1, 2), (5, 6)), Some(1));
+        assert_eq!(both.emit(), original_emission(&original), "{flag:?}");
+        assert_eq!(clause_flags(&both.emit()), [flag]);
+    }
+}
+
+#[test]
+fn a_body_is_built_from_instructions_branches_and_regions() {
+    // The instructions of `guarded` that are not branches, numbered from 0 to 6.
+    let code = [
+        Instruction::nop(),
+        Instruction::nop(),
+        Instruction::pop(),
+        Instruction::endfilter(),
+        Instruction::pop(),
+        Instruction::nop(),
+        Instruction::ret(),
+    ];
+    for flag in sampled().0 {
+        let original = guarded(flag);
+        let mut both = Differential::new(&code).unwrap();
+        // The two leaves are instructions 7 and 8.
+        assert_eq!(both.insert_branch_after(1, Opcode::LEAVE_S, 6), Some(7));
+        assert_eq!(both.insert_branch_after(4, Opcode::LEAVE_S, 6), Some(8));
+        let handler = match handler_of(flag) {
+            Handler::Filter(_) => Handler::Filter(2),
+            handler => handler,
+        };
+        assert_eq!(both.add_region(handler, (1, 7), (4, 8)), Some(0));
+        // Nothing here pushes, so the bound is zero until it is stated.
+        assert_eq!(max_stack(&both.emit()), 0);
+        both.set_max_stack(max_stack(&original));
+        assert_eq!(both.emit(), original_emission(&original), "{flag:?}");
+    }
+
+    // A body that needs no fat header gets a tiny one: ldc.i4.1; pop; ret
+    let small = [
+        Instruction::ldc_i4_1(),
+        Instruction::pop(),
+        Instruction::ret(),
+    ];
+    let both = Differential::new(&small).unwrap();
+    assert_eq!(both.emit(), [0x0e, 0x17, 0x26, 0x2a]);
+    // The bound is everything that is pushed, with a call counted as pushing a result,
+    // and past eight values the header is a fat one.
+    let mut deep = vec![Instruction::ldc_i4_1(); 8];
+    deep.push(Instruction::call(Token::from_raw(0x0600_0001)));
+    deep.push(Instruction::ret());
+    let both = Differential::new(&deep).unwrap();
+    assert_eq!(max_stack(&both.emit()), 9);
+    // A body has an instruction, and none that goes to another or qualifies one.
+    assert!(Differential::new(&[]).is_none());
+    for instruction in [
+        Instruction::br_s(0),
+        Instruction::leave(0),
+        Instruction::switch(0, Vec::new()),
+        Instruction::volatile(),
+    ] {
+        assert!(Differential::new(&[instruction, Instruction::ret()]).is_none());
+    }
+    // More than a header can state. Miri would take most of an hour to interpret the
+    // validation of that many instructions in a crate that has no unsafe code.
+    if !cfg!(miri) {
+        let wide = vec![Instruction::ldc_i4_1(); 0x1_0000];
+        assert!(Differential::new(&wide).is_none());
+        assert!(Differential::new(&wide[1..]).is_some());
+    }
+}
+
+#[test]
+fn the_blocks_of_a_region_are_apart_and_in_order() {
+    let token = Handler::Catch(0x0100_0002);
+    for (handler, protected, handled, accepted) in [
+        // The handler follows the protected block, or comes before it.
+        (token, (1, 3), (4, 4), true),
+        (token, (9, 10), (0, 1), true),
+        (token, (0, 0), (12, 12), true),
+        // A block ends before it starts.
+        (token, (3, 2), (5, 6), false),
+        (token, (1, 3), (6, 5), false),
+        // The handler shares an instruction with the protected block, is inside it, or
+        // is around it.
+        (token, (1, 3), (3, 4), false),
+        (token, (1, 5), (2, 3), false),
+        (token, (2, 3), (1, 5), false),
+        (token, (1, 3), (1, 3), false),
+        // A filter runs from its first instruction to the handler.
+        (Handler::Filter(2), (0, 1), (4, 5), true),
+        (Handler::Filter(0), (2, 3), (1, 1), true),
+        // It has an instruction, and that is before the handler.
+        (Handler::Filter(4), (0, 1), (4, 5), false),
+        (Handler::Filter(5), (0, 1), (4, 5), false),
+        (Handler::Filter(8), (0, 1), (4, 5), false),
+        // It shares no instruction with the protected block.
+        (Handler::Filter(1), (0, 1), (4, 5), false),
+        (Handler::Filter(0), (2, 3), (5, 6), false),
+        (Handler::Finally, (0, 3), (4, 6), true),
+        (Handler::Fault, (0, 3), (4, 6), true),
+    ] {
+        let mut both = plain();
+        let added = both.add_region(handler, protected, handled);
+        assert_eq!(
+            added.is_some(),
+            accepted,
+            "{handler:?} {protected:?} {handled:?}"
+        );
+        both.emit();
+    }
+    // A removed instruction is no end of a block.
+    let mut both = plain();
+    assert!(both.remove(11));
+    assert_eq!(both.add_region(token, (9, 11), (0, 1)), None);
+    assert_eq!(both.add_region(token, (9, 10), (11, 11)), None);
+    assert_eq!(both.add_region(Handler::Filter(11), (0, 1), (12, 12)), None);
+    assert_eq!(both.add_region(token, (9, 10), (0, 1)), Some(0));
+
+    // 0 br.s to 1; 1 volatile.; 2 ldsfld; 3 pop; 4 ret: no block parts the prefix from
+    // its instruction, by starting after it or by ending with it.
+    for (handler, protected, handled, accepted) in [
+        (token, (0, 2), (3, 3), true),
+        (token, (1, 2), (3, 3), true),
+        (token, (2, 2), (3, 3), false),
+        (token, (0, 1), (3, 3), false),
+        (token, (3, 3), (2, 2), false),
+        (token, (3, 3), (0, 1), false),
+        (Handler::Filter(1), (4, 4), (3, 3), true),
+        (Handler::Filter(2), (4, 4), (3, 3), false),
+    ] {
+        let mut both = Differential::parse(&prefixed()).unwrap();
+        let added = both.add_region(handler, protected, handled);
+        assert_eq!(
+            added.is_some(),
+            accepted,
+            "{handler:?} {protected:?} {handled:?}"
+        );
+        both.emit();
+    }
+}
+
+#[test]
+fn a_region_lies_apart_from_another_or_inside_one_of_its_blocks() {
+    let token = Handler::Catch(0x0100_0002);
+    // With a catch region that protects instructions 2 to 5 and handles in 6 to 8.
+    for (handler, protected, handled, accepted) in [
+        // Apart from it, on either side or on both.
+        (token, (0, 1), (9, 10), true),
+        (token, (9, 10), (0, 1), true),
+        (Handler::Fault, (10, 11), (12, 12), true),
+        // Inside its protected block, and inside its handler.
+        (token, (2, 3), (4, 4), true),
+        (token, (3, 4), (5, 5), true),
+        (Handler::Finally, (7, 7), (8, 8), true),
+        // Of two blocks that start together one is a protected block.
+        (token, (6, 6), (7, 8), true),
+        (token, (7, 7), (6, 6), false),
+        // Around all of it, with the protected block or with the handler.
+        (token, (1, 9), (10, 11), true),
+        (token, (2, 8), (9, 9), true),
+        (token, (0, 1), (2, 9), true),
+        (token, (0, 0), (1, 8), true),
+        // Some instructions of a block and not all of them.
+        (token, (4, 6), (9, 10), false),
+        (token, (0, 2), (9, 10), false),
+        (token, (9, 10), (8, 8), false),
+        (token, (0, 1), (5, 6), false),
+        // Inside a block with one block and not with the other.
+        (token, (3, 4), (9, 10), false),
+        (token, (9, 10), (3, 4), false),
+        (token, (3, 4), (7, 7), false),
+        // Around one of its blocks and not the other.
+        (token, (1, 5), (9, 10), false),
+        (token, (6, 9), (10, 11), false),
+        (token, (0, 0), (1, 5), false),
+        // The same protected block, for another catch or a filter.
+        (token, (2, 5), (9, 10), true),
+        (Handler::Filter(9), (2, 5), (10, 11), true),
+        // A finally and a fault are the only handler of what they protect.
+        (Handler::Finally, (2, 5), (9, 10), false),
+        (Handler::Fault, (2, 5), (9, 10), false),
+        // A handler is not shared, and is no protected block of another region.
+        (token, (0, 1), (6, 8), false),
+        (token, (6, 8), (9, 10), false),
+        (token, (9, 10), (2, 5), false),
+        // Nothing lies in a filter.
+        (Handler::Filter(1), (0, 0), (9, 10), false),
+        (Handler::Filter(9), (0, 1), (10, 11), true),
+    ] {
+        let mut both = plain();
+        assert_eq!(both.add_region(token, (2, 5), (6, 8)), Some(0));
+        let added = both.add_region(handler, protected, handled);
+        assert_eq!(
+            added.is_some(),
+            accepted,
+            "{handler:?} {protected:?} {handled:?}"
+        );
+        // A rejected region leaves the table as it was.
+        assert_eq!(table(&both).len(), 1 + usize::from(accepted));
+        both.emit();
+    }
+
+    // A catch does not share what a finally or a fault protects either.
+    for alone in [Handler::Finally, Handler::Fault] {
+        let mut both = plain();
+        assert_eq!(both.add_region(alone, (2, 5), (6, 8)), Some(0));
+        assert_eq!(both.add_region(token, (2, 5), (9, 10)), None);
+        assert_eq!(both.add_region(alone, (2, 5), (9, 10)), None);
+    }
+    // Nothing goes into the filter of a region that is there: one from 2 to 5.
+    let mut both = plain();
+    assert_eq!(both.add_region(Handler::Filter(2), (0, 1), (6, 8)), Some(0));
+    assert_eq!(both.add_region(token, (3, 3), (4, 4)), None);
+    assert_eq!(both.add_region(token, (9, 9), (2, 5)), None);
+    assert_eq!(both.add_region(token, (6, 6), (7, 7)), Some(1));
+    both.emit();
+}
+
+#[test]
+fn a_new_region_comes_before_the_regions_around_it() {
+    let token = Handler::Catch(0x0100_0002);
+    let mut both = plain();
+    // Region 0 protects 1 to 6 and handles in 7 to 8.
+    assert_eq!(both.add_region(token, (1, 6), (7, 8)), Some(0));
+    // Inside its protected block: before it in the table.
+    assert_eq!(both.add_region(token, (2, 3), (4, 4)), Some(1));
+    assert_eq!(table(&both), [1, 0]);
+    // Another handler for the same block: after the first one, which the runtime asks
+    // first, and before the region around both.
+    assert_eq!(both.add_region(Handler::Filter(5), (2, 3), (6, 6)), Some(2));
+    assert_eq!(table(&both), [1, 2, 0]);
+    // Inside the handler of region 0: before it as well, although only a protected
+    // block has to come after what it holds.
+    assert_eq!(both.add_region(Handler::Finally, (7, 7), (8, 8)), Some(3));
+    assert_eq!(table(&both), [1, 2, 3, 0]);
+    // Around everything: last.
+    assert_eq!(both.add_region(Handler::Fault, (0, 9), (10, 11)), Some(4));
+    assert_eq!(table(&both), [1, 2, 3, 0, 4]);
+    // A handler in the handler of region 4 for a block that is not in it is refused.
+    assert_eq!(both.add_region(token, (12, 12), (11, 11)), None);
+    assert_eq!(table(&both), [1, 2, 3, 0, 4]);
+    let emitted = both.emit();
+    // The clauses are emitted in that order: try offset and length, handler offset and
+    // length, and the token or the filter offset.
+    assert_eq!(
+        clauses(&emitted),
+        [
+            [2, 2, 4, 1, 0x0100_0002],
+            [2, 2, 6, 1, 5],
+            [7, 1, 8, 1, 0],
+            [1, 6, 7, 2, 0x0100_0002],
+            [0, 10, 10, 2, 0],
+        ]
+    );
+    assert_eq!(
+        clause_flags(&emitted),
+        [
+            CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE,
+            CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FILTER,
+            CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FINALLY,
+            CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE,
+            CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FAULT,
+        ]
+    );
+
+    // A table may list a region in a handler after the region that the handler is of.
+    // What is then added around the first goes after it, where it has to be, and not
+    // before the region whose handler holds them both.
+    let code = vec![Instruction::nop(); 11];
+    let outer = region(
+        &code,
+        CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE,
+        1..3,
+        5..9,
+        0x0100_0002,
+    );
+    let inner = region(
+        &code,
+        CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FINALLY,
+        6..7,
+        7..8,
+        0,
+    );
+    let mut both = Differential::parse(&body(&code, &[outer, inner])).unwrap();
+    assert_eq!(table(&both), [0, 1]);
+    assert_eq!(both.add_region(token, (5, 7), (8, 8)), Some(2));
+    assert_eq!(table(&both), [0, 1, 2]);
+    // With nothing inside it, a region in that handler goes before region 0.
+    assert!(both.remove_region(2));
+    assert_eq!(both.add_region(token, (5, 5), (8, 8)), Some(3));
+    assert_eq!(table(&both), [3, 0, 1]);
+    both.emit();
+}
+
+#[test]
+fn a_region_is_given_other_blocks_and_another_kind() {
+    let catch = CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE;
+    let original = guarded(catch);
+    let mut both = Differential::parse(&original).unwrap();
+    // One boundary: the protected block starts an instruction earlier.
+    assert!(both.set_region_bounds(0, (0, 2), (5, 6)));
+    assert_eq!(clauses(&both.emit()), [[0, 4, 7, 3, 0x0100_0002]]);
+    // Both blocks at once, and back.
+    assert!(both.set_region_bounds(0, (1, 1), (5, 7)));
+    assert_eq!(clauses(&both.emit()), [[1, 1, 7, 4, 0x0100_0002]]);
+    assert!(both.set_region_bounds(0, (1, 2), (5, 6)));
+    assert_eq!(both.emit(), original_emission(&original));
+    // Blocks that make no region change nothing.
+    assert!(!both.set_region_bounds(0, (1, 5), (5, 6)));
+    assert!(!both.set_region_bounds(0, (2, 1), (5, 6)));
+    assert_eq!(both.emit(), original_emission(&original));
+
+    // Another type to catch, and each other kind in turn.
+    assert!(both.set_region_kind(0, Handler::Catch(0x0200_0003)));
+    assert_eq!(clauses(&both.emit()), [[1, 3, 7, 3, 0x0200_0003]]);
+    for flag in CLAUSE_KINDS {
+        assert!(both.set_region_kind(0, handler_of(flag)));
+        assert_eq!(both.emit(), original_emission(&guarded(flag)), "{flag:?}");
+    }
+    // A filter has to lie before the handler and apart from the protected block.
+    for filter in [2, 5, 6, 8] {
+        assert!(!both.set_region_kind(0, Handler::Filter(filter)));
+    }
+    assert!(both.set_region_kind(0, Handler::Filter(4)));
+    assert_eq!(clauses(&both.emit()), [[1, 3, 7, 3, 5]]);
+    // The filter of a region stays where it is when the blocks change, and has to end
+    // where the handler then starts.
+    assert!(both.set_region_bounds(0, (0, 2), (5, 7)));
+    assert_eq!(
+        both.regions()[0],
+        Region {
+            number: 0,
+            handler: Handler::Filter(4),
+            protected: (0, 2),
+            handled: (5, 7)
+        }
+    );
+    assert!(!both.set_region_bounds(0, (0, 2), (4, 7)));
+    assert!(!both.set_region_bounds(0, (0, 4), (5, 7)));
+    both.emit();
+}
+
+#[test]
+fn a_region_keeps_its_place_in_the_table_while_the_order_allows_it() {
+    let token = Handler::Catch(0x0100_0002);
+    // Two handlers for one block: the runtime asks region 0 first.
+    let mut both = plain();
+    assert_eq!(both.add_region(token, (1, 2), (3, 4)), Some(0));
+    assert_eq!(both.add_region(token, (1, 2), (5, 6)), Some(1));
+    assert_eq!(table(&both), [0, 1]);
+    // Another handler for region 0 leaves it first.
+    assert!(both.set_region_bounds(0, (1, 2), (7, 8)));
+    assert_eq!(table(&both), [0, 1]);
+    // A kind that cannot share the block is rejected while the block is shared.
+    assert!(!both.set_region_kind(0, Handler::Finally));
+    assert!(!both.set_region_kind(1, Handler::Fault));
+    assert!(both.remove_region(1));
+    assert!(both.set_region_kind(0, Handler::Finally));
+    both.emit();
+
+    // Two regions side by side: 0 protects 1 to 2, and 1 protects 5 to 6.
+    let mut both = plain();
+    assert_eq!(both.add_region(token, (1, 2), (3, 3)), Some(0));
+    assert_eq!(both.add_region(token, (5, 6), (7, 7)), Some(1));
+    // Region 1 around region 0 is still after it.
+    assert!(both.set_region_bounds(1, (0, 8), (9, 9)));
+    assert_eq!(table(&both), [0, 1]);
+    assert!(both.set_region_bounds(1, (5, 6), (7, 7)));
+    // Region 0 around region 1 has to come after it, so it moves.
+    assert!(both.set_region_bounds(0, (4, 8), (9, 9)));
+    assert_eq!(table(&both), [1, 0]);
+    // Back where it was, it stays behind region 1: nothing requires another order.
+    assert!(both.set_region_bounds(0, (1, 2), (3, 3)));
+    assert_eq!(table(&both), [1, 0]);
+    // Inside region 1 it has to come first, which it does not, so it moves.
+    assert!(both.set_region_bounds(1, (0, 8), (9, 9)));
+    assert_eq!(table(&both), [0, 1]);
+    assert!(both.set_region_bounds(1, (5, 6), (7, 7)));
+    assert!(both.set_region_bounds(0, (5, 5), (6, 6)));
+    assert_eq!(table(&both), [0, 1]);
+    both.emit();
 }
 
 /// The body that the editor emits for `body` when nothing is edited.
@@ -1835,6 +2345,8 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
     // How many branches and cases were retargeted, how many referenced instructions were
     // removed with what referred to them, and how many branches and switches were edited.
     let (mut retargeted, mut handed_over, mut branches, mut switches) = (0, 0, 0, 0);
+    // How many regions the bodies have, and how many were added and refused.
+    let (mut listed, mut added, mut refused) = (0, 0, 0);
     for line in manifest.lines().filter(|line| !line.starts_with('#')) {
         let name = line.split_whitespace().next().unwrap();
         let original = std::fs::read(directory.join(format!("{name}.bin"))).unwrap();
@@ -1842,6 +2354,27 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
         let count = parse().count();
         let size = code_size(&parse().emit());
         bodies += 1;
+        // The regions of the body, taken out and put back in the order of its table:
+        // the table is then as the compiler wrote it, which is a table that the runtime
+        // takes.
+        let regions = parse().regions();
+        listed += regions.len();
+        let mut both = parse();
+        for region in &regions {
+            assert!(both.remove_region(region.number), "{name}: {region:?}");
+        }
+        for region in &regions {
+            let again = both.add_region(region.handler, region.protected, region.handled);
+            assert!(again.is_some(), "{name}: {region:?}");
+        }
+        assert_eq!(both.emit(), parse().emit(), "{name}");
+        // A region that is given the blocks and the kind that it has stays as it is.
+        let mut both = parse();
+        for region in &regions {
+            assert!(both.set_region_bounds(region.number, region.protected, region.handled));
+            assert!(both.set_region_kind(region.number, region.handler));
+        }
+        assert_eq!(both.emit(), parse().emit(), "{name}");
         for at in 0..count {
             for instructions in [&one[..], &many[..]] {
                 for after in [false, true] {
@@ -1967,6 +2500,22 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
             both.insert_switch_before(at, &[target, 0]);
             both.insert_switch_after(at, &[]);
             both.emit();
+            // A region of each kind wherever one may lie, each on a body of its own.
+            let next = (at + 1) % count;
+            for (protected, handled) in [
+                ((at, at), (next, next)),
+                ((at, target), (0, 0)),
+                ((0, at), (target, count - 1)),
+            ] {
+                for handler in [Handler::Finally, Handler::Catch(1), Handler::Filter(target)] {
+                    let mut both = parse();
+                    match both.add_region(handler, protected, handled) {
+                        Some(_) => added += 1,
+                        None => refused += 1,
+                    }
+                    both.emit();
+                }
+            }
         }
         // Many edits to one editor, checked as they accumulate.
         let mut both = parse();
@@ -2026,6 +2575,19 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
                 both.set_switch_targets(inserted, &[0, at * 2 % count, at]);
                 both.set_switch_target(inserted, 1, 0);
             }
+            // Regions that come, change and go while the instructions do.
+            if at % 9 == 8 {
+                let next = (at + 1) % count;
+                both.add_region(Handler::Finally, (at, at), (next, next));
+            }
+            if at % 16 == 15 && both.region_count() > 0 {
+                let number = at % both.region_count();
+                both.set_region_bounds(number, (at, at), (0, 0));
+                both.set_region_kind(number, Handler::Fault);
+                if at % 32 == 31 {
+                    both.remove_region(number);
+                }
+            }
             if at % 4 == 0 {
                 both.emit();
             }
@@ -2044,6 +2606,9 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
         ("handed what went to it over from", handed_over),
         ("changed the branch at", branches),
         ("changed the switch at", switches),
+        ("listed a region of", listed),
+        ("added a region at", added),
+        ("refused a region at", refused),
     ] {
         assert!(reached > 0, "no edit {what} an instruction");
     }

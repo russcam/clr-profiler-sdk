@@ -10,7 +10,7 @@ use clr_profiler_il::{
 
 #[path = "../../crates/clr-profiler-il/tests/support/reference.rs"]
 mod reference;
-use reference::{Differential, Step};
+use reference::{Differential, Handler, Step};
 
 /// Return the parsed value, checking that a failure names a position inside the input
 /// or at its end.
@@ -58,11 +58,20 @@ fn edit(bytes: &[u8]) {
         (Instruction::pop(), None),
     ];
     // Three bytes a step, read from the end of the input: what to do, the instruction to
-    // do it at, and a second instruction for a branch or a case to go to or, for an
-    // insertion that takes a policy, the policy.
+    // do it at, and a second instruction for a branch or a case to go to or a block to
+    // end at or, for an insertion that takes a policy, the policy.
     for step in bytes.rchunks_exact(3).take(12) {
         let at = step[1] as usize % both.count();
         let other = step[2] as usize % both.count();
+        let after = (other + 1) % both.count();
+        // An exception region, if there is one, and a kind to give it.
+        let region = (both.region_count() > 0).then(|| step[1] as usize % both.region_count());
+        let handler = [
+            Handler::Finally,
+            Handler::Catch(0x0100_0001),
+            Handler::Filter(other),
+            Handler::Fault,
+        ][usize::from(step[2] >> 6)];
         // What an insertion moves to its first instruction, for the steps that say.
         let policy = InsertPolicy {
             incoming: if step[2] & 1 == 0 {
@@ -76,7 +85,7 @@ fn edit(bytes: &[u8]) {
                 RegionMembership::Following
             },
         };
-        match step[0] % 34 {
+        match step[0] % 41 {
             0 => drop(both.insert_before(at, &one)),
             1 => drop(both.insert_after(at, &one)),
             2 => drop(both.insert_before(at, &many)),
@@ -117,7 +126,60 @@ fn edit(bytes: &[u8]) {
             30 => drop(both.retarget(at, other)),
             31 => drop(both.replace_with_branch(at, Opcode::BR_S, other)),
             32 => drop(both.remove_with(at, Incoming::Redirect)),
+            // Exception regions: one of each kind wherever one may lie, around one
+            // instruction or many, and the regions that are there changed and removed.
+            33 => drop(both.add_region(handler, (at, at), (after, after))),
+            34 => drop(both.add_region(handler, (at.min(other), at.max(other)), (0, 0))),
+            35 => drop(both.add_region(handler, (0, at), (after, both.count() - 1))),
+            36 => drop(both.add_region(Handler::Filter(at), (other, other), (after, after))),
+            37..=39 => {
+                if let Some(region) = region {
+                    match step[0] % 41 {
+                        37 => both.remove_region(region),
+                        38 => both.set_region_bounds(region, (at, at), (other, after)),
+                        _ => both.set_region_kind(region, handler),
+                    };
+                }
+            }
             _ => assert!(!both.insert_probe_before(at, &[(Instruction::ret(), None)])),
+        }
+        both.emit();
+        assert!(both.regions().len() <= both.region_count());
+    }
+}
+
+/// Start a body from instructions that the input picks, some of which no body starts
+/// from, and give it branches and regions where the input says.
+fn build(bytes: &[u8]) {
+    let pick = |byte: &u8| match byte % 11 {
+        0 => Instruction::ldnull(),
+        1 => Instruction::pop(),
+        2 => Instruction::dup(),
+        3 => Instruction::ldc_i4(i32::from(*byte)),
+        4 => Instruction::call(Token::from_raw(0x0a00_0001)),
+        5 => Instruction::ret(),
+        6 => Instruction::endfinally(),
+        // Rejected, with every body that has one: a branch and a prefix.
+        7 if *byte > 200 => Instruction::br_s(0),
+        8 if *byte > 200 => Instruction::volatile(),
+        _ => Instruction::nop(),
+    };
+    let instructions: Vec<Instruction> = bytes.iter().take(24).map(pick).collect();
+    let Some(mut both) = Differential::new(&instructions) else {
+        return;
+    };
+    both.emit();
+    for step in bytes.rchunks_exact(3).take(6) {
+        let at = step[1] as usize % both.count();
+        let other = step[2] as usize % both.count();
+        let after = (other + 1) % both.count();
+        match step[0] % 6 {
+            0 => drop(both.insert_branch_after(at, Opcode::LEAVE_S, other)),
+            1 => drop(both.insert_branch_before(at, Opcode::BRTRUE, other)),
+            2 => drop(both.add_region(Handler::Finally, (at, other), (after, after))),
+            3 => drop(both.add_region(Handler::Catch(0x0100_0001), (at, at), (other, after))),
+            4 => drop(both.insert_after(at, &[Instruction::nop()])),
+            _ => both.set_max_stack(u16::from(step[2])),
         }
         both.emit();
     }
@@ -138,4 +200,5 @@ libfuzzer_sys::fuzz_target!(|bytes: &[u8]| {
     }
     checked(editor, bytes);
     edit(bytes);
+    build(bytes);
 });
