@@ -8,6 +8,7 @@ Dispatch is monomorphized for the profiler type.
 CLR vtables remain the required native indirection.
 Callback versions 1-11 are implemented, with 95 callback slots.
 Less common callbacks currently use `unsafe raw_*` methods and the official native parameters.
+A callback that has a safe method has no raw one.
 Raw interface versions 1-15 are available.
 
 Callbacks are synchronous, concurrent and potentially reentrant.
@@ -19,11 +20,12 @@ Event masks themselves can incur substantial runtime overhead.
 
 | Context | Permitted SDK operations | Lifetime |
 | --- | --- | --- |
-| ProfilerContext | Runtime description, capabilities, initial event mask, EventPipe provider and event definition | Initialize only |
+| ProfilerContext | Runtime description, capabilities, initial event mask, EventPipe provider and event definition, EventPipe session start | Initialize only |
 | JitContext | Current method metadata/IL, initial IL replacement | JITCompilationStarted, safe-to-block required |
 | ModuleContext | Method metadata within the delivered loaded module | Successful ModuleLoadFinished |
 | ObjectContext | Delivered object's size/class snapshot, stack snapshot, handle creation, the object of a handle | ObjectAllocated or ExceptionThrown only |
 | RejitContext | Current method metadata and replacement IL | GetReJITParameters only |
+| EventPipeContext | Name of the delivered or created provider | EventPipeEventDelivered or EventPipeProviderCreated only |
 
 Contexts cannot be sent to other threads or retained.
 An object handle is what a profiler keeps when it needs an object again later, and an EventPipe event is what it keeps to write events with.
@@ -68,7 +70,45 @@ Nothing is written while no session listens, and an event that a session has no 
 | An array of any of them | A slice | A 16-bit count, then the elements |
 
 A profiler that listens to its own provider is not told about the events that it writes here, and one that monitors EventPipe is not told about the provider that it creates here, for the reason given for handles above.
-Sessions and the delivery of events are raw only for now; see the [roadmap](roadmap.md#higher-level-apis).
+
+## EventPipe sessions
+
+A profiler listens to EventPipe providers in its own process: those of the runtime, the event sources of the application, and the providers of other native code.
+`ProfilerContext::start_event_pipe_session` starts a session from a list of `EventPipeProviderConfig`, each a provider name, the keywords to listen for and the most verbose level to listen at.
+A provider need not exist yet; the session gets its events from when it is created.
+The session is started in `initialize`, for the reason that a provider is created there, and runs until the process exits unless it is stopped.
+
+The runtime calls `Profiler::event_pipe_event_delivered` for each event, on the thread that writes the event and before the write returns.
+The `EventPipeEventDelivered` value borrows what the event carries: the provider, the number and version of the event, its description, its values, its activities, the thread that it is about and the stack of the writer.
+`payload()` gives an `EventPayload`, a cursor that reads the values in the layout of the table above and checks every read against the bytes that are left; `description()` gives one over the description, which starts with the number and the name of the event.
+The reader of an event has to know its fields: nothing in the values says what they are.
+
+The callback runs wherever the event is written.
+For an event of the runtime that can be inside a collection or with locks of the runtime held, so the callback does little, takes no lock that another callback holds while it calls the runtime, and never waits.
+It can write an `EventPipeEvent`.
+`EventPipeContext::provider_name` names the provider of the event.
+A profiler asks once and keeps the answer by `EventPipeProviderId`, for a provider that it knows will live; the runtime can delete a provider that nothing listens to and give its identifier to another.
+
+Three things about delivery are not obvious.
+
+- The callback does not say which session an event is for.
+  A profiler with two sessions that name one provider gets each of its events twice.
+- Every session also gets the events of the runtime's own `Microsoft-DotNETCore-EventPipe` provider, which describes the process whenever any session stops.
+- A profiler is not told about an event that the runtime writes on a thread that is inside an operation of the SDK.
+  That is every event that the profiler writes through `EventPipeEvent`, and the few that the runtime writes of its own accord during such a call.
+
+`Profiler::event_pipe_provider_created` reports each provider that is created after the profiler loads, if the event mask has `EventMask::EVENT_PIPE`.
+The providers of the runtime exist before that and are not reported.
+
+`EventPipeSession::stop` stops a session, and is unsafe.
+The runtime waits for the events that are being delivered and then tells each provider that the session is gone, which for an event source of the application runs managed code on the calling thread.
+Call it on a thread that the profiler owns and never in a callback: a profiler that stops a session while it handles one of its events waits for itself.
+The SDK cannot hold shutdown off during the call, because callbacks of the profiler run inside it, so the profiler has to know that the process is not exiting.
+A session that is never stopped ends with the process, which is what most profilers want.
+
+The safe API leaves two functions of the runtime out.
+A session does not ask for rundown events, and a provider cannot be added to a running session: the runtime's function for that has no effect on a provider that already exists.
+`EventPipeSession::as_raw` gives the session number for the raw interface.
 
 ## Shutdown
 

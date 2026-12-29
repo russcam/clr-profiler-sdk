@@ -194,7 +194,55 @@ See [decision 0006](decisions/0006-owned-runtime-handles.md).
 
 Unit tests check the layout of every field type and of arrays against the sizes that the runtime's test profiler writes, the definition that reaches the runtime, the refusal of values that do not match, native failures, use from many threads and refusal after shutdown.
 A dispatch test checks that the two callbacks reach the profiler from a thread that is outside an operation and not from one that is inside.
-No example runs these functions on a real runtime yet: that needs a session to read the events back, and arrives with the safe session API; see the [roadmap](roadmap.md#higher-level-apis).
+The `eventpipe-profiler` example runs them on a real runtime; see the next section.
+
+## EventPipe session evidence
+
+At pinned runtime revision `db819c2bdb5aa4c2efc4de8d935de245dd100e36`:
+
+1. [EventPipeStartSession](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L6972) and [EventPipeStopSession](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7080) are asynchronous entry points that may trigger a collection, and a release runtime does not refuse them inside a callback that must not, as for the provider functions above.
+   A session of a profiler is [synchronous](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7004-L7012): it has no buffer and no thread, and the runtime calls the profiler from inside each write.
+2. Starting a session [takes the lock of the EventPipe configuration](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep.c#L1030), enables each provider that the session names, and then, with the lock released, [calls the providers](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep.c#L1227-L1228) on the calling thread to tell them.
+   The callback of an event source of the application is managed code.
+   The runtime [starts its profilers](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/ceemain.cpp#L852) before any managed code runs, so no such provider exists during `Initialize`, and the runtime's own test [starts its session there](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/tests/profiler/native/eventpipeprofiler/eventpipereadingprofiler.cpp#L37-L44).
+3. A session names its providers, and need not find them: a provider that is created later is [looked up by name in the sessions](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-config.c#L101-L149) and enabled for the ones that name it.
+4. [EventPipeAddProviderToSession](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7032) only [adds a name to the list of the session](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-session.c#L586-L592).
+   The provider is enabled for the session if it is created afterwards, by item 3, and never if it already exists.
+5. Every session is given [the runtime's own EventPipe provider](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-event-source.c#L195-L208) whether or not it names it, and the runtime [writes an event that describes the process](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep.c#L649) through it whenever a session stops.
+6. Stopping a session [makes the calling thread a thread of the runtime](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep.c#L714-L719), takes the configuration lock, [waits for every thread that is writing to the session](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-session.c#L496-L533) and then, with the lock released, [calls the providers](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep.c#L737-L738) on the calling thread as in item 2.
+   A thread that is [inside a write](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep.c#L837-L866) to the session, which is where the profiler's callback runs, is one of the threads that are waited for.
+   With rundown requested, the runtime also [writes the rundown events](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep.c#L656-L673) on the calling thread before it returns.
+7. A write that is made from inside the profiler's callback [marks its thread as no longer writing](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep.c#L865) when it ends.
+   The outer write is then not waited for by a session that stops, but it [uses nothing of the session](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-session.c#L938-L975) after the callback returns, and the provider, the description and the values of the event do not belong to the session.
+8. [EventPipeGetProviderInfo](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7178) is an asynchronous entry point that does not trigger a collection.
+   It [dereferences the provider that it is given](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7200-L7214) and [copies its name](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eventpipeadapter.h#L395-L419), with no lock.
+   A provider [can be deleted](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep.c#L1373-L1412) when nothing listens to it, so the identifier of one is good only while the runtime says so.
+9. [EventPipeEventDelivered](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L5869) must not trigger a collection and runs wherever the event is written, which for events of the runtime includes threads that hold locks of the runtime or are inside a collection.
+   The callback [does not say which session](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7333-L7370) the event is for.
+
+`ProfilerContext::start_event_pipe_session` is the only way to start a session, for the reasons of items 1 and 2, and holds the operation gate for the native call.
+What the runtime writes on the calling thread during that call is not delivered to the profiler, by the rule of decision 0006.
+The session never asks for rundown, whose events would arrive inside the call that stops it.
+
+`EventPipeSession::stop` is unsafe.
+Item 6 makes it an operation of a thread that the profiler owns: inside the delivery of an event it waits for itself, and inside most other callbacks it takes a lock and triggers where the runtime must not.
+The types cannot tell such a thread from another.
+It also runs managed code of the application on the calling thread, and the callbacks that this causes reach the profiler.
+A gate guard held across the call would cover those callbacks, which [decision 0003](decisions/0003-shutdown-operations.md) forbids, so `stop` checks the gate, releases it and then calls the runtime: it returns `Error::Shutdown` once shutdown has begun, and a shutdown that begins during the call is the caller's to prevent, as for a ReJIT request.
+The runtime checks the session number against its sessions under its lock, so a session that is already gone is not an invalid pointer.
+
+The SDK does not offer `EventPipeAddProviderToSession`, because of item 4: a profiler names every provider when it starts the session, and `EventPipeSession::as_raw` gives the number for the raw function.
+
+`EventPipeContext::provider_name` is the only safe use of a provider identifier that the runtime reported, and exists only inside the callback that reported it, because of item 8.
+It holds the gate for the native call.
+
+`Profiler::event_pipe_event_delivered` borrows the description, the values and the stack of the event for the length of the callback, and checks that a buffer with a count is not null before it makes a slice of it.
+An `EventPipeEvent` can be written from inside the callback, on the grounds of item 7.
+
+The `eventpipe-profiler` example creates a provider with three events, starts a session on an event source of its fixture and on its own provider, reads the events of the fixture, writes two events of its own for each from inside the callback and a third from a thread of its own, and stops the session from that thread when the fixture asks.
+The fixture reads the provider of the example through a session on the diagnostics port of the runtime with the reader that `dotnet-trace` uses, and compares every value with what it expects: integers, a floating-point number, a Boolean, a string with characters outside ASCII, a GUID, a date and time, a character, and arrays of numbers and of strings, of which some are empty.
+An oracle compares what the fixture wrote, what the profiler was told and wrote, and what the fixture read, and requires that the profiler was told of no event of its own provider and of none that the fixture wrote after the session stopped, and that a write after shutdown was refused.
+A control run without a profiler reads nothing.
 
 ## Failure policy
 

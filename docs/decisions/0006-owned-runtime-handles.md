@@ -114,11 +114,36 @@ The events of every other writer reach the profiler on the threads that write th
 
 The rule also covers an event that some other operation of the SDK makes the runtime write on the calling thread, such as the event that the runtime writes for a new handle.
 A profiler that listens for those is not told about the ones that its own calls cause.
-The safe session API has to state that, and to decide what the operations that start and stop a session report from inside themselves.
+
+## EventPipe sessions
+
+A session is started during `Initialize`, for the reasons that a provider is created there, and holds the gate for the native call.
+The session that results is owned, like a handle, but there is little to do with it: the runtime gives a session no operation that is safe from every thread.
+
+Stopping a session is the first operation of an owned value that the gate cannot cover.
+The runtime tells each provider that the session is gone from inside the call, on the calling thread, and for an event source of the application that is managed code, which the profiler has callbacks for.
+Three ways to treat those callbacks were considered.
+
+- Hold the gate and keep the callbacks from the profiler, as for a handle.
+  A profiler that is not told of a method that is compiled, or of a module that is loaded, on that thread has lost something that it cannot get back.
+- Hold the gate and deliver the callbacks.
+  Decision 0003 forbids it: shutdown would wait for code of the profiler, which can be waiting for shutdown.
+- Do not hold the gate, and make the call unsafe.
+  This is what decision 0003 already says of a request from a thread of the profiler, and it is the one that was chosen.
+
+`EventPipeSession::stop` therefore checks the gate and releases it before it calls the runtime.
+It is refused once shutdown has begun, and the caller answers for a shutdown that begins during the call.
+It is also the caller that keeps it out of callbacks, where the runtime would wait for itself or take a lock that it must not; the types cannot tell a thread of the profiler from a thread of the runtime.
+
+A session does not ask for the rundown events of the runtime.
+They are written inside the call that stops the session, or inside the shutdown of the runtime, after the profiler's own.
+
+The runtime's function that adds a provider to a session has no effect on a provider that exists, so the SDK does not offer it.
 
 ## Evidence
 
 Unit tests drive a handle through a fake `ICorProfilerInfo13`: creation of each kind, resolution, native failures, use from other threads, and refusal after shutdown without a native call.
-Unit tests drive a provider and its events through the same fake; see the [safety model](../safety.md#eventpipe-provider-and-event-evidence).
+Unit tests drive a provider, its events and a session through the same fake; see the [safety model](../safety.md#eventpipe-provider-and-event-evidence).
 Dispatch tests check that each of the four callbacks reaches the profiler from an unmarked thread and not from a marked one.
+The `handle-profiler` and `eventpipe-profiler` examples check the same on real runtimes: neither is told of a handle, a provider or an event that it made through the SDK.
 The handle example checks the same on a real runtime against a managed fixture that refers to its own objects only weakly; see the [safety model](../safety.md#object-handle-evidence).

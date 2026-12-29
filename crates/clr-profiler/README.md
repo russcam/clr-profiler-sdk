@@ -91,14 +91,16 @@ Callbacks can run concurrently and reentrantly, so `Profiler` implementations mu
 Contexts borrow runtime state for the duration of one callback and cannot be stored or sent to other threads.
 An `ObjectHandle`, made by `ObjectContext::create_handle`, is the value to keep when an object is needed again later: it can be stored, sent to other threads, and is refused once shutdown has begun.
 An `EventPipeEvent`, defined during `initialize`, is kept in the same way and writes an event of the profiler's own EventPipe provider from any callback or thread.
+An EventPipe session, started during `initialize`, delivers the events of the providers that it names to `event_pipe_event_delivered`.
 
 | Context | Callback | Operations |
 | --- | --- | --- |
-| `ProfilerContext` | `initialize` | Runtime identity, interface capabilities, event mask, ReJIT requester, EventPipe providers and events |
+| `ProfilerContext` | `initialize` | Runtime identity, interface capabilities, event mask, ReJIT requester, EventPipe providers, events and sessions |
 | `JitContext` | `jit_compilation_started` | Method identity, module metadata, IL body and instructions, IL replacement |
 | `ModuleContext` | `module_load_finished` | Module identity, metadata, assembly loader definition |
 | `ObjectContext` | `object_allocated`, `exception_thrown` | Object size and class, synchronous stack snapshots, object handles |
 | `RejitContext` | `get_rejit_parameters` | Method identity and replacement IL |
+| `EventPipeContext` | `event_pipe_event_delivered`, `event_pipe_provider_created` | Name of the provider of the event |
 
 `ModuleMetadata`, obtained from a JIT or module context, reads and emits metadata: type and method lookup, module, scope and type snapshots, assembly manifests and references, user strings, type and member references, local signatures and readable IL listings with `ModuleMetadata::il_listing`.
 A lookup by name, such as `find_type`, `find_method` or `assembly`, returns `Ok(None)` when the module has no such record, so only a real failure is an error.

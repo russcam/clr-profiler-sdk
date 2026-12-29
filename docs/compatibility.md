@@ -33,7 +33,8 @@ The structure layouts were recorded on x64, and the ARM64 probes must measure th
 | Stack snapshots | Available | Synchronous snapshots of the current thread during allocation and exception callbacks |
 | Object handles (`ICorProfilerInfo13`) | Available | Weak, strong and pinned handles made in allocation and exception callbacks, usable from any thread until shutdown |
 | EventPipe providers and events (`ICorProfilerInfo12`) | Available | Providers and typed events defined during initialization, written from any thread until shutdown |
-| EventPipe sessions, event delivery, allocation sampling | Available | None yet |
+| EventPipe sessions and event delivery (`ICorProfilerInfo12`, `ICorProfilerCallback10`) | Available | Sessions started during initialization, events delivered with borrowed values and a checked reader, stop as an unsafe operation of a profiler thread |
+| Allocation sampling | Available | None yet |
 | Attach and detach | Raw interfaces | `InitializeForAttach` is rejected |
 | Enter/leave/tail-call hooks | Function-pointer declarations | None; register-preserving stubs are not provided |
 
