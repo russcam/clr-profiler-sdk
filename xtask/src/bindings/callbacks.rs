@@ -49,6 +49,16 @@ const SPECIAL: &[(&str, &str)] = &[
     ),
 ];
 
+/// Raw callbacks that reach the profiler through a method of the callback object, which
+/// decides whether the profiler is told. The raw trait method stays.
+const FILTERED: &[(&str, &str)] = &[
+    (
+        "HandleCreated",
+        "object.handle_created(handleId, initialObjectId)",
+    ),
+    ("HandleDestroyed", "object.handle_destroyed(handleId)"),
+];
+
 /// Callback outputs the CLR expects initialized when the profiler does not decide.
 const DEFAULTS: &[(&str, &str)] = &[
     (
@@ -219,7 +229,7 @@ pub(super) fn generate(root: &Path, contracts: &Contracts) -> Result<()> {
                 ));
             }
             let defaults = lookup(DEFAULTS, method).unwrap_or_default();
-            let call = special.map_or_else(
+            let call = special.or(lookup(FILTERED, method)).map_or_else(
                 || format!("object.user()?.raw_{function}({arguments})"),
                 str::to_string,
             );

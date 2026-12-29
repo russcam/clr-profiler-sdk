@@ -10,12 +10,17 @@ mod assemblies;
 #[cfg(feature = "il")]
 mod assembly_loader;
 mod gate;
+mod handles;
 #[cfg(feature = "il")]
 mod il_listing;
 mod modules;
 pub use assemblies::{AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, AssemblyVersion};
 #[cfg(feature = "il")]
 pub use assembly_loader::{AssemblyLoader, AssemblyLoaderOptions};
+#[cfg(test)]
+pub(crate) use handles::as_own_operation;
+pub(crate) use handles::own_notification;
+pub use handles::{HandleKind, ObjectHandle};
 pub use modules::{MetadataScopeInfo, ModuleInfo, TypeInfo};
 
 /// Metadata table identifier of TypeDef tokens.
@@ -54,6 +59,8 @@ pub struct Capabilities {
     pub rejit: bool,
     /// Whether `ICorProfilerInfo5::SetEventMask2` is available for high-word flags.
     pub high_event_mask: bool,
+    /// Whether `ICorProfilerInfo13` is available, which makes object handles.
+    pub object_handles: bool,
 }
 
 pub(crate) struct Runtime {
@@ -64,6 +71,7 @@ pub(crate) struct Runtime {
     pub info2: sys::ICorProfilerInfo2,
     pub info4: Option<sys::ICorProfilerInfo4>,
     pub info5: Option<sys::ICorProfilerInfo5>,
+    pub info13: Option<sys::ICorProfilerInfo13>,
     pub description: RuntimeInfo,
     pub capabilities: Capabilities,
 }
@@ -107,6 +115,8 @@ impl Runtime {
         let info4 = unsafe { query::<sys::ICorProfilerInfo4>(&unknown) }.ok();
         // SAFETY: the Initialize argument remains live; query failure leaves no owned reference.
         let info5 = unsafe { query::<sys::ICorProfilerInfo5>(&unknown) }.ok();
+        // SAFETY: the Initialize argument remains live; query failure leaves no owned reference.
+        let info13 = unsafe { query::<sys::ICorProfilerInfo13>(&unknown) }.ok();
         let mut version = 3;
         macro_rules! probe {
             ($ty:ty, $version:expr) => {
@@ -158,6 +168,7 @@ impl Runtime {
             profiler_info_version: version,
             rejit: info4.is_some(),
             high_event_mask: info5.is_some(),
+            object_handles: info13.is_some(),
         };
         Ok(Self {
             operations: Arc::default(),
@@ -165,6 +176,7 @@ impl Runtime {
             info2,
             info4,
             info5,
+            info13,
             capabilities,
             description: RuntimeInfo {
                 version: text,

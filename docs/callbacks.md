@@ -22,18 +22,38 @@ Event masks themselves can incur substantial runtime overhead.
 | ProfilerContext | Runtime description, capabilities, initial event mask | Initialize only |
 | JitContext | Current method metadata/IL, initial IL replacement | JITCompilationStarted, safe-to-block required |
 | ModuleContext | Method metadata within the delivered loaded module | Successful ModuleLoadFinished |
-| ObjectContext | Delivered object's size/class snapshot | ObjectAllocated or ExceptionThrown only |
+| ObjectContext | Delivered object's size/class snapshot, stack snapshot, handle creation, the object of a handle | ObjectAllocated or ExceptionThrown only |
 | RejitContext | Current method metadata and replacement IL | GetReJITParameters only |
 
 Contexts cannot be sent to other threads or retained.
+An object handle is what a profiler keeps when it needs an object again later.
 A copied numeric ID is not a root, lifetime lease or stable address.
 Object IDs can move at GC; module, function and class IDs can be invalidated by unloading.
 Metadata results copy native buffers before releasing the import interface.
 
+## Object handles
+
+`ObjectContext::create_handle` makes an `ObjectHandle` for the object of the callback: weak, strong or pinned.
+The handle is the one value that leaves a callback.
+It can be stored, sent to another thread and used there, and it is destroyed when it is dropped or by `destroy`, which reports a failure.
+It needs `ICorProfilerInfo13`, which `Capabilities::object_handles` reports.
+
+`is_alive` and `object_id` say whether the handle still refers to an object, and where that object is at the moment.
+An address is an observation, so reading the object takes a callback: `ObjectContext::resolve` returns a context for the object of a handle, with the same operations as the context of the delivered object.
+
+A profiler that monitors collections is told about every handle of the process through `raw_handle_created` and `raw_handle_destroyed`, except the handles that it makes here.
+The runtime reports those from inside the call that makes or destroys them, and the SDK does not call the profiler from inside a call that the profiler made.
+See [decision 0006](decisions/0006-owned-runtime-handles.md).
+
+## Shutdown
+
 When shutdown begins, new runtime/metadata operations return `Error::Shutdown`.
+An object handle returns it too, from any thread, and no longer calls the runtime.
 Shutdown drains SDK operations already in progress before calling user shutdown.
 It does not wait for whole user callbacks; those can still finish concurrently.
 Raw interface access and unsafe worker requests bypass this operation gate and retain their explicit caller-owned lifetime obligations.
+
+## IL replacement
 
 Arbitrary IL replacement is unsafe: syntax, stack bounds, call signatures, metadata tokens, control flow and exception semantics are the caller's duties.
 `replace_return_i32` checks the narrow supported signature and emits a known-valid body.

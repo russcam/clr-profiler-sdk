@@ -1178,7 +1178,7 @@ unsafe extern "system" fn handle_created<P: Profiler>(
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
     object.invoke(false, || unsafe {
-        object.user()?.raw_handle_created(handleId, initialObjectId)
+        object.handle_created(handleId, initialObjectId)
     })
 }
 unsafe extern "system" fn handle_destroyed<P: Profiler>(
@@ -1190,9 +1190,7 @@ unsafe extern "system" fn handle_destroyed<P: Profiler>(
 
     // SAFETY: dispatch is synchronous within the native callback; CLR-supplied
     // arguments and borrowed interfaces remain valid until this call returns.
-    object.invoke(false, || unsafe {
-        object.user()?.raw_handle_destroyed(handleId)
-    })
+    object.invoke(false, || unsafe { object.handle_destroyed(handleId) })
 }
 impl<P: Profiler> Object<P> {
     pub(super) const ICORPROFILERCALLBACK2: ICorProfilerCallback2VTable =

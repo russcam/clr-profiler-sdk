@@ -52,7 +52,9 @@ Discuss larger items in an issue before starting.
 
 ## Higher-level APIs
 
-- Safe APIs for EventPipe, object handles and allocation sampling, which are currently raw only.
+- Safe APIs for EventPipe and allocation sampling, which are currently raw only.
+- Handles to objects that other callbacks report, such as the roots and references of a collection.
+  `ObjectContext::create_handle` covers allocated and thrown objects; see [decision 0006](decisions/0006-owned-runtime-handles.md).
 - Dynamic attach and detach.
 - Enter, leave and tail-call hooks with validated register-preserving stubs.
 - Statistical CPU sampling; see [stack snapshots and CPU profiling](cpu-sampling.md) for the constraints.

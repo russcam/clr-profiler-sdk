@@ -6,9 +6,9 @@
 use clr_profiler::{
     AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, AssemblyVersion, Capabilities,
     ClassInfo, CollectedGenerations, Error, EventMask, ExceptionThrown, FunctionId,
-    GarbageCollectionStarted, GcGeneration, GcReason, HResult, JitCompilationFinished,
+    GarbageCollectionStarted, GcGeneration, GcReason, HResult, HandleKind, JitCompilationFinished,
     JitCompilationStarted, JitContext, MetadataScopeInfo, MethodInfo, ModuleContext, ModuleId,
-    ModuleInfo, ModuleLoadFinished, ModuleMetadata, ObjectAllocated, ObjectContext,
+    ModuleInfo, ModuleLoadFinished, ModuleMetadata, ObjectAllocated, ObjectContext, ObjectHandle,
     ProfilerContext, RejitCompilationFinished, RejitContext, RejitRequester, RuntimeInfo,
     RuntimeKind, StackFrame, StackSnapshotSummary, Token, TypeInfo,
 };
@@ -30,7 +30,13 @@ fn every_public_type_implements_the_traits_of_its_kind() {
     scope::<RejitContext<'_>>();
     scope::<ModuleMetadata<'_>>();
     scope::<RejitRequester>();
+    scope::<ObjectHandle>();
 
+    // A handle is the one scope that leaves its callback, for any thread to use.
+    fn shared<T: Send + Sync>() {}
+    shared::<ObjectHandle>();
+
+    value::<HandleKind>();
     value::<JitCompilationStarted>();
     value::<JitCompilationFinished>();
     value::<ModuleLoadFinished>();

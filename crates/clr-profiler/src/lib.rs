@@ -28,9 +28,9 @@ pub use raw_callbacks::Profiler;
 pub use runtime::{AssemblyLoader, AssemblyLoaderOptions};
 pub use runtime::{
     AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, AssemblyVersion, Capabilities,
-    ClassInfo, JitContext, MetadataScopeInfo, MethodInfo, ModuleContext, ModuleInfo,
-    ModuleMetadata, ObjectContext, ProfilerContext, RejitContext, RejitRequester, RuntimeInfo,
-    StackFrame, StackSnapshotSummary, TypeInfo,
+    ClassInfo, HandleKind, JitContext, MetadataScopeInfo, MethodInfo, ModuleContext, ModuleInfo,
+    ModuleMetadata, ObjectContext, ObjectHandle, ProfilerContext, RejitContext, RejitRequester,
+    RuntimeInfo, StackFrame, StackSnapshotSummary, TypeInfo,
 };
 pub use sys::Token;
 pub use values::{GcGeneration, GcReason, RuntimeKind};

@@ -162,6 +162,30 @@ impl<P: Profiler> Object<P> {
             },
         )
     }
+    /// Report a handle that the runtime has made, unless it is one that the SDK is
+    /// making on this thread; see decision 0006.
+    ///
+    /// # Safety
+    /// The arguments are those of the native callback, which is still running.
+    unsafe fn handle_created(&self, handle: usize, object: usize) -> Result {
+        if crate::runtime::own_notification() {
+            return Ok(());
+        }
+        // SAFETY: the caller passes the arguments of the callback that is running.
+        unsafe { self.user()?.raw_handle_created(handle, object) }
+    }
+    /// Report a handle that the runtime is destroying, unless it is one that the SDK
+    /// is destroying on this thread; see decision 0006.
+    ///
+    /// # Safety
+    /// The argument is that of the native callback, which is still running.
+    unsafe fn handle_destroyed(&self, handle: usize) -> Result {
+        if crate::runtime::own_notification() {
+            return Ok(());
+        }
+        // SAFETY: the caller passes the argument of the callback that is running.
+        unsafe { self.user()?.raw_handle_destroyed(handle) }
+    }
     fn exception(&self, object: usize) -> Result {
         let object = ObjectId::from_raw(object);
         let context = ObjectContext {

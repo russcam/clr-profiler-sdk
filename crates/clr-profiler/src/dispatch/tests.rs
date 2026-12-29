@@ -225,3 +225,66 @@ fn destructor_panic_does_not_escape_release() {
     );
     assert_eq!(can_unload(), 0);
 }
+
+#[derive(Default)]
+struct HandleEvents {
+    created: AtomicUsize,
+    destroyed: AtomicUsize,
+}
+impl Profiler for HandleEvents {
+    fn initialize(_: &ProfilerContext<'_>) -> Result<Self> {
+        Ok(Self::default())
+    }
+    unsafe fn raw_handle_created(&self, _: usize, _: usize) -> Result {
+        self.created.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    unsafe fn raw_handle_destroyed(&self, _: usize) -> Result {
+        self.destroyed.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+#[test]
+fn a_profiler_is_not_told_about_the_handles_that_the_sdk_makes_for_it() {
+    let _serial = TEST_LOCK.lock().unwrap();
+    let object = Box::into_raw(initialized(HandleEvents::default()));
+    let this = NonNull::new(object.cast()).unwrap();
+    let table = &Object::<HandleEvents>::ICORPROFILERCALLBACK2;
+    let counts = || {
+        // SAFETY: the test owns the reference that keeps the object alive.
+        let user = unsafe { (*object).user().unwrap() };
+        (
+            user.created.load(Ordering::Relaxed),
+            user.destroyed.load(Ordering::Relaxed),
+        )
+    };
+    // SAFETY: the object is live, and the callbacks only count.
+    unsafe {
+        // A handle of the application, or of the runtime, is reported.
+        assert_eq!((table.HandleCreated)(this, 0x10, 0x20), 0);
+        assert_eq!((table.HandleDestroyed)(this, 0x10), 0);
+        assert_eq!(counts(), (1, 1));
+        // The runtime reports a handle of the SDK from inside the call that makes or
+        // destroys it. The callback succeeds and the profiler is not called.
+        crate::runtime::as_own_operation(|| {
+            assert_eq!((table.HandleCreated)(this, 0x30, 0x40), 0);
+            assert_eq!((table.HandleDestroyed)(this, 0x30), 0);
+        });
+        assert_eq!(counts(), (1, 1));
+        // Another thread is not inside that call.
+        crate::runtime::as_own_operation(|| {
+            let object = std::sync::atomic::AtomicPtr::new(object);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let this = NonNull::new(object.load(Ordering::Relaxed).cast()).unwrap();
+                    assert_eq!((table.HandleCreated)(this, 0x50, 0x60), 0);
+                });
+            });
+        });
+        assert_eq!(counts(), (2, 1));
+        assert_eq!((table.HandleDestroyed)(this, 0x50), 0);
+        assert_eq!(counts(), (2, 2));
+        assert_eq!(object_release::<HandleEvents>(this.cast()), 0);
+    }
+    assert_eq!(can_unload(), 0);
+}

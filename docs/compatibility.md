@@ -31,7 +31,8 @@ The structure layouts were recorded on x64, and the ARM64 probes must measure th
 | IL replacement | Available | At JIT time and through ReJIT |
 | Managed assembly loading | Available | Loader definition and injection behind the `il` feature |
 | Stack snapshots | Available | Synchronous snapshots of the current thread during allocation and exception callbacks |
-| EventPipe, object handles, allocation sampling | Available | None yet |
+| Object handles (`ICorProfilerInfo13`) | Available | Weak, strong and pinned handles made in allocation and exception callbacks, usable from any thread until shutdown |
+| EventPipe, allocation sampling | Available | None yet |
 | Attach and detach | Raw interfaces | `InitializeForAttach` is rejected |
 | Enter/leave/tail-call hooks | Function-pointer declarations | None; register-preserving stubs are not provided |
 

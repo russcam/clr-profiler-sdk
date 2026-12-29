@@ -89,13 +89,14 @@ No COM registration is required.
 
 Callbacks can run concurrently and reentrantly, so `Profiler` implementations must be `Send + Sync`.
 Contexts borrow runtime state for the duration of one callback and cannot be stored or sent to other threads.
+An `ObjectHandle`, made by `ObjectContext::create_handle`, is the value to keep when an object is needed again later: it can be stored, sent to other threads, and is refused once shutdown has begun.
 
 | Context | Callback | Operations |
 | --- | --- | --- |
 | `ProfilerContext` | `initialize` | Runtime identity, interface capabilities, event mask, ReJIT requester |
 | `JitContext` | `jit_compilation_started` | Method identity, module metadata, IL body and instructions, IL replacement |
 | `ModuleContext` | `module_load_finished` | Module identity, metadata, assembly loader definition |
-| `ObjectContext` | `object_allocated`, `exception_thrown` | Object size and class, synchronous stack snapshots |
+| `ObjectContext` | `object_allocated`, `exception_thrown` | Object size and class, synchronous stack snapshots, object handles |
 | `RejitContext` | `get_rejit_parameters` | Method identity and replacement IL |
 
 `ModuleMetadata`, obtained from a JIT or module context, reads and emits metadata: type and method lookup, module, scope and type snapshots, assembly manifests and references, user strings, type and member references, local signatures and readable IL listings with `ModuleMetadata::il_listing`.
