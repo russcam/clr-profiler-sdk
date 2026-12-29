@@ -84,34 +84,42 @@ impl Object {
         self.references.load(Ordering::Relaxed)
     }
 
-    /// One more reference to the fake, as an interface of type `I`.
+    /// One more reference to `fake`, as an interface of type `I`.
+    ///
+    /// The pointer of the interface is made from the whole fake and not from the object
+    /// that it starts with, so that the functions of the table, which get that pointer
+    /// back, may read all of the fake through it.
     ///
     /// # Safety
-    /// The object is the first field of a `repr(C)` fake that outlives the reference.
-    pub(crate) unsafe fn interface<I: sys::Interface>(&self) -> I {
-        self.references.fetch_add(1, Ordering::Relaxed);
-        let pointer = NonNull::from(self).cast::<c_void>();
+    /// `fake` is a `repr(C)` structure that starts with an [`Object`], and it outlives
+    /// the reference.
+    pub(crate) unsafe fn interface<F, I: sys::Interface>(fake: &F) -> I {
+        let pointer = NonNull::from(fake);
+        // SAFETY: the caller says that the fake starts with an object.
+        let object = unsafe { pointer.cast::<Self>().as_ref() };
+        object.references.fetch_add(1, Ordering::Relaxed);
+        let pointer = pointer.cast::<c_void>();
         // SAFETY: every interface wrapper is a transparent pointer to an object that
         // starts with a table pointer, the table has the layout of the newest interface
         // that the tests use, and the reference is counted above.
         unsafe { std::mem::transmute_copy(&pointer) }
     }
 
-    /// A runtime that reaches the fake, with or without the newer interfaces.
+    /// A runtime that reaches `fake`, with or without the newer interfaces.
     ///
     /// # Safety
     /// As for [`Self::interface`], for as long as the runtime and what it makes live.
-    pub(crate) unsafe fn runtime(&self, newer: bool) -> Runtime {
+    pub(crate) unsafe fn runtime<F>(fake: &F, newer: bool) -> Runtime {
         // SAFETY: the caller keeps the fake alive.
         unsafe {
             Runtime {
                 operations: Arc::default(),
-                info: self.interface(),
-                info2: self.interface(),
+                info: Self::interface(fake),
+                info2: Self::interface(fake),
                 info4: None,
                 info5: None,
-                info12: newer.then(|| self.interface()),
-                info13: newer.then(|| self.interface()),
+                info12: newer.then(|| Self::interface(fake)),
+                info13: newer.then(|| Self::interface(fake)),
                 description: RuntimeInfo::default(),
                 capabilities: Capabilities::default(),
             }

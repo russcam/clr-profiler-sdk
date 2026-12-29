@@ -1068,7 +1068,7 @@ mod tests {
         fn runtime(&self, event_pipe: bool) -> Runtime {
             // SAFETY: the object is the first field of the fake, which every test keeps
             // until its runtime and its events are gone.
-            unsafe { self.object.runtime(event_pipe) }
+            unsafe { fake::Object::runtime(self, event_pipe) }
         }
 
         fn calls(&self) -> usize {

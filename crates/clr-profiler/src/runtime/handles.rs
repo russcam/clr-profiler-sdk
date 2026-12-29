@@ -348,7 +348,7 @@ mod tests {
         fn runtime(&self, handles: bool) -> Runtime {
             // SAFETY: the object is the first field of the fake, which every test keeps
             // until its runtime and its handles are gone.
-            unsafe { self.object.runtime(handles) }
+            unsafe { fake::Object::runtime(self, handles) }
         }
 
         fn references(&self) -> u32 {
