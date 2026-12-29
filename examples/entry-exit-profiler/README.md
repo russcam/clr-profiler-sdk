@@ -27,12 +27,12 @@ See [launcher options](../README.md) for runtime/profile selection.
    No raw module ID is used as a lifetime lease.
 3. In the target's JIT callback it emits an AssemblyRef, TypeRef and two MemberRefs using `define_assembly_ref`, `define_type_ref` and `define_member_ref`.
 4. `MethodEditor` inserts the entry call before the original first label, as a `Probe` built from the probe's signature.
-   For each `ret`, it replaces that instruction with an exit call and inserts a new `ret` after it.
-   The old return label therefore points to Exit: incoming branches and `leave` instructions cannot bypass it.
    Existing branches to the first original instruction skip Enter on loop iterations.
+   Before each `ret` it inserts the exit call as a probe with `InsertPolicy::ATTACHED`.
+   Branches and `leave` instructions that went to the `ret` go to Exit instead, so they cannot bypass it, and the call is in the exception regions that the `ret` is in.
 5. The editor relocates branches, switch targets and exception boundaries.
    A `static void()` probe consumes/produces no stack values, so the original return value can stay on the stack.
-   The editor keeps the stack bound in the header: the entry probe adds nothing to it, and each replaced `ret` adds two, because the editor cannot tell that the new `ret` takes the value that the old one took.
+   The editor keeps the stack bound in the header, and neither probe adds to it.
 
 The CLR has no profiler API that creates a loaded Reflection.Emit module.
 Calling managed code directly from native profiler callbacks is unsupported; the startup hook creates the module in ordinary managed execution, and injected calls run after the JIT callback returns.

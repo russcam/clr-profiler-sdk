@@ -6,8 +6,8 @@
 use clr_profiler::{
     AssemblyMetadata, Error, Result, Token,
     il::{
-        DecodedInstruction, Instruction, Method, MethodEditor, Opcode, Probe, Signature,
-        decode_instructions,
+        DecodedInstruction, InsertPolicy, Instruction, Method, MethodEditor, Opcode, Probe,
+        Signature, decode_instructions,
     },
     prelude::*,
 };
@@ -120,11 +120,11 @@ impl Profiler for EntryExitProfiler {
             print_il("after", &decode_instructions(&body)?);
         }
         // SAFETY: selection validates the fixture's nongeneric static signature.
-        // Enter is a probe built from the signature its reference was defined with, and
-        // Exit has the same static void() signature, so an int32 already on the stack
-        // at ret stays there. The editor keeps the stack bound, locals, branch/switch
-        // destinations and EH boundaries; tailcall/jmp are rejected. The helper stays
-        // live/resolvable through managed shutdown.
+        // Enter and Exit are probes built from the static void() signature that their
+        // references were defined with, so an int32 already on the stack at ret stays
+        // there and the stack bound of the method is still enough. The editor keeps
+        // locals, branch/switch destinations and EH boundaries; tailcall/jmp are
+        // rejected. The helper stays live/resolvable through managed shutdown.
         unsafe { ctx.set_il(&body) }?;
         self.rewrites.fetch_add(1, Ordering::Relaxed);
         println!("SDK_ENTRY_EXIT_INSTRUMENTED returns={returns} enter={enter} exit={exit}");
@@ -160,6 +160,15 @@ fn rewrite(original: &[u8], enter: Token, exit: Token) -> Result<Option<(Vec<u8>
     if editor.instruction(first) == Some(&Instruction::call(enter)) {
         return Ok(None);
     }
+    let Signature::Method(void) = Signature::parse(VOID_METHOD)? else {
+        return Err(Error::InvalidInput("probe signature is not a method's"));
+    };
+    let probe = |method: Token| {
+        Probe::builder()
+            .call(Instruction::call(method), &void)?
+            .build()
+    };
+    let (enter, exit) = (probe(enter)?, probe(exit)?);
     let mut returns = 0;
     for label in labels {
         let instruction = editor
@@ -169,12 +178,10 @@ fn rewrite(original: &[u8], enter: Token, exit: Token) -> Result<Option<(Vec<u8>
             return Err(Error::Unsupported("tail calls and jmp in this example"));
         }
         if instruction.opcode == Opcode::RET {
-            // Keep the old ret's label on the call, so incoming branches/leaves
-            // run Exit too. Merely inserting BEFORE ret would let them skip it.
-            // The editor cannot tell that the new ret takes what the old one took, so
-            // it raises the stack bound by two here, which is more than is needed.
-            editor.replace(label, Instruction::call(exit))?;
-            editor.insert_after(label, [Instruction::ret()])?;
+            // Exit takes the place of the ret: branches and leaves that went to the
+            // ret go to the call, and the call is in the exception regions that the
+            // ret is in. A plain insertion before the ret would let them skip it.
+            editor.insert_probe_before_with(label, InsertPolicy::ATTACHED, &exit)?;
             returns += 1;
         }
     }
@@ -183,12 +190,6 @@ fn rewrite(original: &[u8], enter: Token, exit: Token) -> Result<Option<(Vec<u8>
     }
     // Existing branches to the first original instruction skip Enter on loop
     // iterations. Entry is outside original protected regions.
-    let Signature::Method(void) = Signature::parse(VOID_METHOD)? else {
-        return Err(Error::InvalidInput("probe signature is not a method's"));
-    };
-    let enter = Probe::builder()
-        .call(Instruction::call(enter), &void)?
-        .build()?;
     editor.insert_probe_before(first, &enter)?;
     let body = editor.emit()?;
     Ok(Some((body, returns)))
@@ -218,6 +219,8 @@ mod tests {
         assert_eq!(parsed.instructions[2], Instruction::br_s(0));
         assert_eq!(parsed.instructions[3], Instruction::call(EXIT));
         assert_eq!(parsed.instructions[4], Instruction::ret());
+        // Neither probe leaves a value on the stack, so the bound is the one it was.
+        assert_eq!(parsed.header.max_stack(), 8);
         assert!(rewrite(&body, ENTER, EXIT).unwrap().is_none());
     }
 
