@@ -21,4 +21,4 @@ pub use probe::{Probe, ProbeBuilder};
 mod signature;
 pub use cil::*;
 pub use error::{Error, ErrorKind};
-pub use signature::{MethodSignature, Signature, TypeSignature};
+pub use signature::{LocalSignature, MethodSignature, Signature, TypeSignature};

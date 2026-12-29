@@ -9,8 +9,6 @@ use crate::{editor::validate_instruction, *};
 const HAS_THIS: u8 = 0x20;
 /// The calling-convention bit that says `this` is written out as the first parameter.
 const EXPLICIT_THIS: u8 = 0x40;
-/// The `ELEMENT_TYPE_VOID` tag.
-const VOID: u8 = 0x01;
 
 /// A straight-line sequence of instructions that leaves the evaluation stack as it found
 /// it.
@@ -168,7 +166,7 @@ impl ProbeBuilder {
             return Err(ErrorKind::InvalidSignature.into());
         }
         let this = convention & HAS_THIS != 0 && convention & EXPLICIT_THIS == 0;
-        let returns = !is_void(&signature.return_type);
+        let returns = !signature.returns_void();
         let parameters = signature.parameters.len();
         let (pops, pushes) = if opcode == Opcode::NEWOBJ {
             if !this || returns {
@@ -232,13 +230,5 @@ fn falls_through(opcode: &Opcode) -> bool {
         | ControlFlow::CondBranch
         | ControlFlow::Throw
         | ControlFlow::Meta => false,
-    }
-}
-
-/// Whether a return type is `void`, which custom modifiers may precede.
-fn is_void(return_type: &TypeSignature) -> bool {
-    match return_type {
-        TypeSignature::Modifier { element, .. } => is_void(element),
-        other => *other == TypeSignature::Primitive(VOID),
     }
 }

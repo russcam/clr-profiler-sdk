@@ -9,7 +9,8 @@ Decode, edit and encode .NET CIL method bodies.
   Exception regions are listed, added, changed and removed, and checked against the runtime's rules for where their blocks lie.
   `MethodEditor::new` builds a body from instructions.
 - `decode_instructions` returns owned instructions with their byte offsets.
-- `Signature` parses ECMA-335 method, field, local variable and method specification signatures with bounded recursion.
+- `Signature` parses ECMA-335 method, field, local variable and method specification signatures with bounded recursion, and encodes them again.
+  `LocalSignature` adds locals to the signature of a body.
 - `Opcode` holds the opcode table as associated constants, such as `Opcode::CALL` and `Opcode::RET`, with lookups by encoding; both are generated from the .NET runtime's `opcode.def`.
 
 The names are uniform: a type that reads the binary format has a `parse` constructor, and a type that writes it has `to_bytes`.
