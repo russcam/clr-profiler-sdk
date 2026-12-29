@@ -288,3 +288,93 @@ fn a_profiler_is_not_told_about_the_handles_that_the_sdk_makes_for_it() {
     }
     assert_eq!(can_unload(), 0);
 }
+
+#[derive(Default)]
+struct EventPipeReports {
+    created: AtomicUsize,
+    delivered: AtomicUsize,
+}
+impl Profiler for EventPipeReports {
+    fn initialize(_: &ProfilerContext<'_>) -> Result<Self> {
+        Ok(Self::default())
+    }
+    unsafe fn raw_event_pipe_provider_created(&self, _: usize) -> Result {
+        self.created.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+    unsafe fn raw_event_pipe_event_delivered(
+        &self,
+        _: usize,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: *const u8,
+        _: u32,
+        _: *const u8,
+        _: *const sys::GUID,
+        _: *const sys::GUID,
+        _: usize,
+        _: u32,
+        _: *mut usize,
+    ) -> Result {
+        self.delivered.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+}
+#[test]
+fn a_profiler_is_not_told_about_the_providers_and_events_that_the_sdk_makes_for_it() {
+    let _serial = TEST_LOCK.lock().unwrap();
+    let object = Box::into_raw(initialized(EventPipeReports::default()));
+    let this = NonNull::new(object.cast()).unwrap();
+    let table = &Object::<EventPipeReports>::ICORPROFILERCALLBACK10;
+    let counts = || {
+        // SAFETY: the test owns the reference that keeps the object alive.
+        let user = unsafe { (*object).user().unwrap() };
+        (
+            user.created.load(Ordering::Relaxed),
+            user.delivered.load(Ordering::Relaxed),
+        )
+    };
+    // SAFETY: the object is live, and the callbacks only count.
+    let report = |this| unsafe {
+        assert_eq!((table.EventPipeProviderCreated)(this, 0x10), 0);
+        let (none, id) = (ptr::null(), ptr::null());
+        let delivered = (table.EventPipeEventDelivered)(
+            this,
+            0x10,
+            1,
+            0,
+            0,
+            none,
+            0,
+            none,
+            id,
+            id,
+            0,
+            0,
+            ptr::null_mut(),
+        );
+        assert_eq!(delivered, 0);
+    };
+    // A provider of the application, and an event of it, are reported.
+    report(this);
+    assert_eq!(counts(), (1, 1));
+    // The runtime reports a provider of the SDK from inside the call that creates it,
+    // and delivers an event of the SDK from inside the call that writes it. The
+    // callbacks succeed and the profiler is not called.
+    crate::runtime::as_inside_operation(|| report(this));
+    assert_eq!(counts(), (1, 1));
+    // Another thread is not inside that call.
+    crate::runtime::as_inside_operation(|| {
+        let object = std::sync::atomic::AtomicPtr::new(object);
+        std::thread::scope(|scope| {
+            scope.spawn(|| report(NonNull::new(object.load(Ordering::Relaxed).cast()).unwrap()));
+        });
+    });
+    assert_eq!(counts(), (2, 2));
+    // SAFETY: the reference that the test owns is the last one.
+    unsafe {
+        assert_eq!(object_release::<EventPipeReports>(this.cast()), 0);
+    }
+    assert_eq!(can_unload(), 0);
+}

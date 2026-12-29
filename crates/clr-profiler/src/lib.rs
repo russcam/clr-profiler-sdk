@@ -22,18 +22,19 @@ pub use error::{Error, Result};
 pub use event_mask::EventMask;
 pub use events::*;
 pub use hresult::HResult;
-pub use ids::{AssemblyId, ClassId, FunctionId, ModuleId, ObjectId, RejitId};
+pub use ids::{AssemblyId, ClassId, EventPipeProviderId, FunctionId, ModuleId, ObjectId, RejitId};
 pub use raw_callbacks::Profiler;
 #[cfg(feature = "il")]
 pub use runtime::{AssemblyLoader, AssemblyLoaderOptions};
 pub use runtime::{
     AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, AssemblyVersion, Capabilities,
-    ClassInfo, HandleKind, JitContext, MetadataScopeInfo, MethodInfo, ModuleContext, ModuleInfo,
+    ClassInfo, EventDefinition, EventField, EventPipeEvent, EventPipeProvider, EventType,
+    EventValue, HandleKind, JitContext, MetadataScopeInfo, MethodInfo, ModuleContext, ModuleInfo,
     ModuleMetadata, ObjectContext, ObjectHandle, ProfilerContext, RejitContext, RejitRequester,
     RuntimeInfo, StackFrame, StackSnapshotSummary, TypeInfo,
 };
 pub use sys::Token;
-pub use values::{GcGeneration, GcReason, RuntimeKind};
+pub use values::{EventLevel, GcGeneration, GcReason, RuntimeKind};
 
 /// Export the CLR class-factory and unload entry points for one [`Profiler`] type.
 ///

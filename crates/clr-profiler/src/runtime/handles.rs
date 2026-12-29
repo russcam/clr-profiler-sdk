@@ -312,7 +312,7 @@ mod tests {
     ) -> i32 {
         // SAFETY: as for `create`, with writable storage for the object.
         unsafe {
-            assert_eq!(handle, fake::<Fake>(this).slot.get());
+            assert_eq!(handle, fake::<Fake, _>(this).slot.get());
             assert!(inside_operation());
             *object = (*handle).addr();
         }

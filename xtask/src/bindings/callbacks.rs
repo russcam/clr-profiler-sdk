@@ -53,7 +53,12 @@ const SPECIAL: &[(&str, &str)] = &[
 /// it, on the calling thread. The profiler is not told of such a report when the SDK
 /// made the call, because it would run under the operation gate; the raw trait method
 /// stays for every other one.
-const REENTRANT: &[&str] = &["HandleCreated", "HandleDestroyed"];
+const REENTRANT: &[&str] = &[
+    "HandleCreated",
+    "HandleDestroyed",
+    "EventPipeEventDelivered",
+    "EventPipeProviderCreated",
+];
 
 /// Callback outputs the CLR expects initialized when the profiler does not decide.
 const DEFAULTS: &[(&str, &str)] = &[

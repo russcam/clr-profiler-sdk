@@ -126,6 +126,27 @@ native_value! {
     }
 }
 
+native_value! {
+    /// How severe or detailed an EventPipe event is, from `COR_PRF_EVENTPIPE_LEVEL`.
+    ///
+    /// The levels run from the most severe to the most detailed. A session asks for a
+    /// level and is given the events at that level and at the more severe ones.
+    EventLevel: COR_PRF_EVENTPIPE_LEVEL {
+        /// An event that is written whatever level a session asks for.
+        LOG_ALWAYS = COR_PRF_EVENTPIPE_LOGALWAYS,
+        /// A failure that the process does not recover from.
+        CRITICAL = COR_PRF_EVENTPIPE_CRITICAL,
+        /// A failure.
+        ERROR = COR_PRF_EVENTPIPE_ERROR,
+        /// Something that may be, or may become, a failure.
+        WARNING = COR_PRF_EVENTPIPE_WARNING,
+        /// Something that happened, of interest in ordinary use.
+        INFORMATIONAL = COR_PRF_EVENTPIPE_INFORMATIONAL,
+        /// Detail, of interest when looking closely.
+        VERBOSE = COR_PRF_EVENTPIPE_VERBOSE,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +167,18 @@ mod tests {
             ]
             .map(GcGeneration::as_raw),
             [0, 1, 2, 3, 4]
+        );
+        assert_eq!(
+            [
+                EventLevel::LOG_ALWAYS,
+                EventLevel::CRITICAL,
+                EventLevel::ERROR,
+                EventLevel::WARNING,
+                EventLevel::INFORMATIONAL,
+                EventLevel::VERBOSE,
+            ]
+            .map(EventLevel::as_raw),
+            [0, 1, 2, 3, 4, 5]
         );
     }
 

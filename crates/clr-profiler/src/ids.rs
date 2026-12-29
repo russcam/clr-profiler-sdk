@@ -73,6 +73,10 @@ id! {
     ClassId
 }
 id! {
+    /// A CLR `EVENTPIPE_PROVIDER`, identifying an EventPipe provider.
+    EventPipeProviderId
+}
+id! {
     /// A CLR `FunctionID`, identifying a loaded method.
     FunctionId
 }

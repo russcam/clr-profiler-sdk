@@ -110,6 +110,7 @@ impl Object {
                 info2: self.interface(),
                 info4: None,
                 info5: None,
+                info12: newer.then(|| self.interface()),
                 info13: newer.then(|| self.interface()),
                 description: RuntimeInfo::default(),
                 capabilities: Capabilities::default(),
@@ -121,8 +122,9 @@ impl Object {
 /// The fake behind an interface pointer.
 ///
 /// # Safety
-/// `this` is the pointer of a live `F`, which starts with an [`Object`].
-pub(crate) unsafe fn fake<'a, F>(this: This) -> &'a F {
+/// `this` is the pointer of a live `F`, which starts with an [`Object`]. It is typed as
+/// the interface whose table the calling function is a slot of.
+pub(crate) unsafe fn fake<'a, F, T>(this: NonNull<NonNull<T>>) -> &'a F {
     // SAFETY: the caller says so.
     unsafe { this.cast::<F>().as_ref() }
 }
