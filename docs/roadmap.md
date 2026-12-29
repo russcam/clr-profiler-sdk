@@ -27,6 +27,9 @@ Discuss larger items in an issue before starting.
 ## IL rewriting
 
 - Checked block insertion, branch retargeting, switch and exception-region editing with explicit policies for incoming targets and region membership.
+  Code inserted at the start of a handler or a filter, or after a protected block or a handler, joins the region before it, where the runtime rejects it unless it ends with a transfer of control; see [where inserted code is valid](il.md#where-inserted-code-is-valid).
+- Small exception sections when every clause fits.
+  The editor writes every clause in a fat section, which is valid and twelve bytes longer for each clause.
 - Signature-aware stack analysis, so that the stack bound is exact and covers edits that change control flow.
   The editor's bound is checked for probes and conservative for other edits, and the caller states it after an inserted branch or a removed `ret`.
 - ILVerify-based differential testing.

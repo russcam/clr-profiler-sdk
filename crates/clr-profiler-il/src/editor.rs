@@ -51,6 +51,17 @@ struct Region {
 /// original instruction. Thus an entry prelude is outside an original try region.
 /// Prefix groups cannot be split. Removed labels must be unreferenced.
 ///
+/// # Exception regions
+/// What is inserted between two instructions joins the exception regions of the first of
+/// them. Code inserted before the first instruction of a handler or a filter, or before
+/// the instruction that follows a protected block or a handler, is therefore the last
+/// code of the region before it, where nothing reaches it. The runtime rejects the
+/// method unless such code ends with a transfer of control, such as a `leave`: the JIT
+/// does not let any block, reached or not, fall from one region into another. The
+/// editor does not check this. Insert after the first instruction of the region instead.
+///
+/// Exception clauses are always emitted in a fat section, whichever kind was parsed.
+///
 /// # Stack bound
 /// The header of a method states how many values its evaluation stack can hold, and the
 /// runtime rejects a method that pushes more. The editor does not know the depth at any
@@ -303,6 +314,10 @@ impl MethodEditor {
     ///
     /// The stack bound grows by what the instructions push; a [`Probe`] is accounted for
     /// exactly instead. See the [type documentation](Self#stack-bound).
+    ///
+    /// The instructions join the exception regions of the instruction before `at`, which
+    /// matters when `at` starts a handler or a filter or follows a region; see
+    /// [exception regions](Self#exception-regions).
     pub fn insert_before(
         &mut self,
         at: Label,
@@ -318,7 +333,9 @@ impl MethodEditor {
     /// instructions. Exception boundaries retain the same labels; an inserted block
     /// before an end boundary belongs to the preceding region. Insertion after a
     /// prefix is rejected. The stack bound grows by what the instructions push; control
-    /// flow validity remains the caller's concern.
+    /// flow validity remains the caller's concern, in particular after the last
+    /// instruction of a region or of the method, where the inserted instructions must
+    /// not fall through; see [exception regions](Self#exception-regions).
     pub fn insert_after(
         &mut self,
         at: Label,

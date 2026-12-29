@@ -7,7 +7,7 @@
 - `Method` parses the header, instructions and exception-handling sections, and encodes them back to bytes.
   It is a structural view for inspection.
 - `MethodEditor` is the editing API.
-  It converts relative branch targets, switch targets and exception-region boundaries to stable labels before editing, widens short branches (including `leave.s`) when they no longer fit, emits fat exception sections when needed, and rejects edits that would split a prefix from its instruction.
+  It converts relative branch targets, switch targets and exception-region boundaries to stable labels before editing, widens short branches (including `leave.s`) when they no longer fit, writes every exception clause in a fat section, and rejects edits that would split a prefix from its instruction.
 
 ```rust
 use clr_profiler_il::{Error, Instruction, MethodEditor};
@@ -25,6 +25,18 @@ fn main() -> Result<(), Error> {
 
 Inserting before a label leaves the label attached to the original instruction, so branches to it skip the inserted code.
 An entry probe inserted before the first instruction is therefore outside any original `try` region.
+
+### Where inserted code is valid
+
+What is inserted between two instructions joins the exception regions of the first of them, whether it is inserted after the first or before the second.
+Code inserted before the first instruction of a handler or a filter, or before the instruction that follows a protected block or a handler, is therefore the last code of the region before it, after that region's `leave`, `endfinally`, `endfilter`, `throw` or `rethrow`.
+Nothing reaches such code, and it still must not fall through into what follows.
+The JIT checks the control flow between exception regions for every block of a method, reached or not, in [`fgCheckBasicBlockControlFlow`](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/fgbasic.cpp#L4113-L4220), and it refuses a method whose last instruction [does not transfer control](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/fgbasic.cpp#L3326-L3333), so nothing that falls through can be inserted after the last instruction either.
+On .NET 10.0.16 and 11.0.1, a `nop` inserted at any of these places makes the method throw `InvalidProgramException` when it is first called, and ILVerify reports nothing.
+Until the editor can put code into the region that it is inserted in front of, which is [roadmap](roadmap.md#il-rewriting) work, insert after the first instruction of that region, or end the inserted code with a `leave` or a branch.
+
+Two sequences have to stay whole for a method to stay verifiable, although it runs either way.
+A delegate is verifiable only when `ldftn; newobj` or `dup; ldvirtftn; newobj` makes it, with nothing in between (ECMA-335 III.1.8.1.5), so ILVerify reports `DelegatePattern` after an insertion there.
 
 Emission validates structure, not semantics.
 The caller is responsible for correct call signatures, tokens, locals and exception-handling semantics.
