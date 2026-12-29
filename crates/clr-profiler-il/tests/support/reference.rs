@@ -460,7 +460,12 @@ impl Model {
     /// `moves` says. `first` is about to be put at `position`.
     fn hand_over(&mut self, position: usize, first: usize, moves: Moves) {
         let old = self.items.get(position).map_or(END, |item| item.id);
-        let renamed = |id: usize| if id == old { first } else { id };
+        self.rename(old, first, moves);
+    }
+
+    /// Make what referred to `old` refer to `new`, as far as `moves` says.
+    fn rename(&mut self, old: usize, new: usize, moves: Moves) {
+        let renamed = |id: usize| if id == old { new } else { id };
         if moves.branches {
             for item in &mut self.items {
                 match &mut item.flow {
@@ -632,6 +637,208 @@ impl Model {
         if !self.raise(self.taken(position), 0) {
             return false;
         }
+        self.items.remove(position);
+        true
+    }
+
+    /// How many branches and switch cases go to `id`.
+    fn incoming(&self, id: usize) -> usize {
+        let to = |item: &Item| match &item.flow {
+            Flow::Plain => 0,
+            Flow::Branch { target, .. } => usize::from(*target == id),
+            Flow::Switch(targets) => targets.iter().filter(|target| **target == id).count(),
+        };
+        self.items.iter().map(to).sum()
+    }
+
+    /// Whether a branch or a switch case may go to `target`: it is an instruction, and
+    /// not one that a prefix qualifies.
+    fn reachable(&self, target: usize) -> bool {
+        self.position(target)
+            .is_some_and(|position| !self.splits_prefix(position))
+    }
+
+    /// Whether `opcode` is the opcode of a branch, and if so whether it is one with a
+    /// four-byte displacement.
+    fn long_branch(opcode: &[u8]) -> Option<bool> {
+        match kind(opcode) {
+            Kind::Short => Some(false),
+            Kind::Long => Some(true),
+            Kind::Plain | Kind::Prefix | Kind::Switch => None,
+        }
+    }
+
+    /// Make the branch `at` go to `target`. The bound stays.
+    fn set_branch_target(&mut self, at: usize, target: usize) -> bool {
+        let Some(position) = self.position(at) else {
+            return false;
+        };
+        if !self.reachable(target) {
+            return false;
+        }
+        match &mut self.items[position].flow {
+            Flow::Branch { target: old, .. } => {
+                *old = target;
+                true
+            }
+            Flow::Plain | Flow::Switch(_) => false,
+        }
+    }
+
+    /// Give the branch `at` the opcode bytes `opcode`, which have to be those of a
+    /// branch. The bound grows by what the old branch took.
+    fn set_branch_opcode(&mut self, at: usize, opcode: &[u8]) -> bool {
+        let Some(position) = self.position(at) else {
+            return false;
+        };
+        let Flow::Branch { target, .. } = self.items[position].flow else {
+            return false;
+        };
+        let Some(long) = Self::long_branch(opcode) else {
+            return false;
+        };
+        if !self.raise(self.taken(position), 0) {
+            return false;
+        }
+        self.items[position] = Item {
+            id: at,
+            bytes: opcode.to_vec(),
+            flow: Flow::Branch { target, long },
+            counted: Counted::Added,
+        };
+        true
+    }
+
+    /// Make case `case` of the switch `at` go to `target`.
+    fn set_switch_target(&mut self, at: usize, case: usize, target: usize) -> bool {
+        let Some(position) = self.position(at) else {
+            return false;
+        };
+        if !self.reachable(target) {
+            return false;
+        }
+        match &mut self.items[position].flow {
+            Flow::Switch(targets) if case < targets.len() => {
+                targets[case] = target;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Give the switch `at` one case for each of `targets`.
+    fn set_switch_targets(&mut self, at: usize, targets: &[usize]) -> bool {
+        let Some(position) = self.position(at) else {
+            return false;
+        };
+        if !matches!(self.items[position].flow, Flow::Switch(_))
+            || !targets.iter().all(|target| self.reachable(*target))
+        {
+            return false;
+        }
+        self.items[position].flow = Flow::Switch(targets.to_vec());
+        true
+    }
+
+    /// Insert a switch with one case for each of `targets` before `at`, or after it, and
+    /// return its identity. Every reference stays with its instruction.
+    fn insert_switch(&mut self, at: usize, after: bool, targets: &[usize]) -> Option<usize> {
+        let position = self.position(at)? + usize::from(after);
+        if self.splits_prefix(position) || !targets.iter().all(|target| self.reachable(*target)) {
+            return None;
+        }
+        let id = self.next;
+        self.next += 1;
+        self.items.insert(
+            position,
+            Item {
+                id,
+                bytes: vec![SWITCH],
+                flow: Flow::Switch(targets.to_vec()),
+                // A switch puts nothing on the stack.
+                counted: Counted::Added,
+            },
+        );
+        Some(id)
+    }
+
+    /// Make every branch and switch case that goes to `from` go to `to`, and return how
+    /// many there were.
+    fn retarget(&mut self, from: usize, to: usize) -> Option<usize> {
+        self.position(from)?;
+        if !self.reachable(to) {
+            return None;
+        }
+        let moved = self.incoming(from);
+        let branches = Moves {
+            branches: true,
+            boundaries: false,
+        };
+        self.rename(from, to, branches);
+        Some(moved)
+    }
+
+    /// Put a branch with the opcode bytes `opcode` to `target` in the place of `at`,
+    /// under the same identity. The bound grows by what the old instruction took.
+    fn replace_with_branch(&mut self, at: usize, opcode: &[u8], target: usize) -> bool {
+        let Some(position) = self.position(at) else {
+            return false;
+        };
+        if self.splits_prefix(position)
+            || kind(&self.items[position].bytes) == Kind::Prefix
+            || !self.reachable(target)
+        {
+            return false;
+        }
+        let Some(long) = Self::long_branch(opcode) else {
+            return false;
+        };
+        if !self.raise(self.taken(position), 0) {
+            return false;
+        }
+        self.items[position] = Item {
+            id: at,
+            bytes: opcode.to_vec(),
+            flow: Flow::Branch { target, long },
+            counted: Counted::Added,
+        };
+        true
+    }
+
+    /// Remove `at` and make what referred to it refer to the instruction after it,
+    /// unless a branch would then go to the end of the code or a try block, a filter or
+    /// a handler would have nothing in it. The bound grows by what the instruction took.
+    fn remove_and_redirect(&mut self, at: usize) -> bool {
+        let Some(position) = self.position(at) else {
+            return false;
+        };
+        if self.items.len() == 1
+            || self.splits_prefix(position)
+            || kind(&self.items[position].bytes) == Kind::Prefix
+        {
+            return false;
+        }
+        let next = self.items.get(position + 1).map_or(END, |item| item.id);
+        let emptied = self.clauses.iter().any(|clause| {
+            let [try_start, try_end, handler_start, handler_end] = clause.bounds;
+            [
+                (Some(try_start), try_end),
+                (Some(handler_start), handler_end),
+                (clause.filter, handler_start),
+            ]
+            .contains(&(Some(at), next))
+        });
+        if emptied || (next == END && self.incoming(at) > 0) {
+            return false;
+        }
+        if !self.raise(self.taken(position), 0) {
+            return false;
+        }
+        let everything = Moves {
+            branches: true,
+            boundaries: true,
+        };
+        self.rename(at, next, everything);
         self.items.remove(position);
         true
     }
@@ -901,10 +1108,9 @@ impl Differential {
         opcode: Opcode,
         target: usize,
     ) -> Option<usize> {
-        let encoded = [opcode.byte_1, opcode.byte_2];
-        let expected =
-            self.model
-                .insert_branch(at, after, &encoded[2 - opcode.len as usize..], target);
+        let expected = self
+            .model
+            .insert_branch(at, after, &Self::encoded(opcode), target);
         assert_eq!(
             edited.is_ok(),
             expected.is_some(),
@@ -931,6 +1137,198 @@ impl Differential {
         let expected = self.model.remove(at);
         assert_eq!(edited.is_ok(), expected, "remove {at}: {edited:?}");
         expected
+    }
+
+    /// The bytes of an opcode, which the model knows opcodes by.
+    fn encoded(opcode: Opcode) -> Vec<u8> {
+        [opcode.byte_1, opcode.byte_2][2 - opcode.len as usize..].to_vec()
+    }
+
+    /// Make the branch `at` go to instruction `target`.
+    #[track_caller]
+    pub fn set_branch_target(&mut self, at: usize, target: usize) -> bool {
+        let edited = self
+            .editor
+            .set_branch_target(self.labels[at], self.labels[target]);
+        let expected = self.model.set_branch_target(at, target);
+        assert_eq!(
+            edited.is_ok(),
+            expected,
+            "branch {at} to {target}: {edited:?}"
+        );
+        expected
+    }
+
+    /// Give the branch `at` another opcode.
+    #[track_caller]
+    pub fn set_branch_opcode(&mut self, at: usize, opcode: Opcode) -> bool {
+        let edited = self.editor.set_branch_opcode(self.labels[at], opcode);
+        let expected = self.model.set_branch_opcode(at, &Self::encoded(opcode));
+        assert_eq!(
+            edited.is_ok(),
+            expected,
+            "{} at {at}: {edited:?}",
+            opcode.name
+        );
+        expected
+    }
+
+    /// Make case `case` of the switch `at` go to instruction `target`.
+    #[track_caller]
+    pub fn set_switch_target(&mut self, at: usize, case: usize, target: usize) -> bool {
+        let edited = self
+            .editor
+            .set_switch_target(self.labels[at], case, self.labels[target]);
+        let expected = self.model.set_switch_target(at, case, target);
+        assert_eq!(
+            edited.is_ok(),
+            expected,
+            "case {case} of {at} to {target}: {edited:?}"
+        );
+        expected
+    }
+
+    /// Give the switch `at` one case for each of `targets`.
+    #[track_caller]
+    pub fn set_switch_targets(&mut self, at: usize, targets: &[usize]) -> bool {
+        let labels = targets.iter().map(|target| self.labels[*target]);
+        let edited = self.editor.set_switch_targets(self.labels[at], labels);
+        let expected = self.model.set_switch_targets(at, targets);
+        assert_eq!(
+            edited.is_ok(),
+            expected,
+            "cases of {at} to {targets:?}: {edited:?}"
+        );
+        expected
+    }
+
+    /// Insert a switch with one case for each of `targets` before instruction `at`, and
+    /// return the number of the switch.
+    #[track_caller]
+    pub fn insert_switch_before(&mut self, at: usize, targets: &[usize]) -> Option<usize> {
+        let labels: Vec<Label> = targets.iter().map(|target| self.labels[*target]).collect();
+        let edited = self.editor.insert_switch_before(self.labels[at], labels);
+        self.insert_switch(edited, at, false, targets)
+    }
+
+    /// Insert a switch with one case for each of `targets` after instruction `at`, and
+    /// return the number of the switch.
+    #[track_caller]
+    pub fn insert_switch_after(&mut self, at: usize, targets: &[usize]) -> Option<usize> {
+        let labels: Vec<Label> = targets.iter().map(|target| self.labels[*target]).collect();
+        let edited = self.editor.insert_switch_after(self.labels[at], labels);
+        self.insert_switch(edited, at, true, targets)
+    }
+
+    /// Give the model the switch that the editor was given, and compare the two.
+    #[track_caller]
+    fn insert_switch(
+        &mut self,
+        edited: Result<Label, Error>,
+        at: usize,
+        after: bool,
+        targets: &[usize],
+    ) -> Option<usize> {
+        let expected = self.model.insert_switch(at, after, targets);
+        assert_eq!(
+            edited.is_ok(),
+            expected.is_some(),
+            "insert a switch to {targets:?} at {at}: {edited:?}"
+        );
+        self.number(edited.map(|label| vec![label]), 1);
+        expected
+    }
+
+    /// Make every branch and switch case that goes to instruction `from` go to
+    /// instruction `to`, and return how many there were.
+    #[track_caller]
+    pub fn retarget(&mut self, from: usize, to: usize) -> Option<usize> {
+        let edited = self.editor.retarget(self.labels[from], self.labels[to]);
+        let expected = self.model.retarget(from, to);
+        assert_eq!(edited.ok(), expected, "retarget {from} to {to}");
+        expected
+    }
+
+    /// Replace instruction `at` with a branch to instruction `target`.
+    #[track_caller]
+    pub fn replace_with_branch(&mut self, at: usize, opcode: Opcode, target: usize) -> bool {
+        let edited = self
+            .editor
+            .replace_with_branch(self.labels[at], opcode, self.labels[target]);
+        let expected = self
+            .model
+            .replace_with_branch(at, &Self::encoded(opcode), target);
+        assert_eq!(
+            edited.is_ok(),
+            expected,
+            "replace {at} with {} to {target}: {edited:?}",
+            opcode.name
+        );
+        expected
+    }
+
+    /// Remove instruction `at`, sending what referred to it where `incoming` says.
+    #[track_caller]
+    pub fn remove_with(&mut self, at: usize, incoming: Incoming) -> bool {
+        let edited = self.editor.remove_with(self.labels[at], incoming);
+        let expected = if incoming == Incoming::Redirect {
+            self.model.remove_and_redirect(at)
+        } else {
+            self.model.remove(at)
+        };
+        assert_eq!(
+            edited.is_ok(),
+            expected,
+            "remove {at}, {incoming:?}: {edited:?}"
+        );
+        expected
+    }
+
+    /// Compare what the editor says about where control goes with what the model has.
+    #[track_caller]
+    fn check_flow(&self) {
+        let labels =
+            |ids: &[usize]| -> Vec<Label> { ids.iter().map(|id| self.labels[*id]).collect() };
+        // Who goes to each instruction that something goes to, in the order of the body.
+        let mut sources: HashMap<usize, Vec<usize>> = HashMap::new();
+        for item in &self.model.items {
+            let label = self.labels[item.id];
+            let (branch, cases) = match &item.flow {
+                Flow::Plain => (None, None),
+                Flow::Branch { target, .. } => (Some(*target), None),
+                Flow::Switch(targets) => (None, Some(targets.clone())),
+            };
+            assert_eq!(
+                self.editor.branch_target(label),
+                branch.map(|target| self.labels[target]),
+                "the target of {}",
+                item.id
+            );
+            assert_eq!(
+                self.editor.switch_targets(label).map(<[Label]>::to_vec),
+                cases.as_deref().map(labels),
+                "the cases of {}",
+                item.id
+            );
+            for target in branch.into_iter().chain(cases.into_iter().flatten()) {
+                let from = sources.entry(target).or_default();
+                if from.last() != Some(&item.id) {
+                    from.push(item.id);
+                }
+            }
+        }
+        // The first and the last instruction as well, which nothing may go to.
+        let ends = [self.model.items.first(), self.model.items.last()];
+        for id in ends.into_iter().flatten().map(|item| item.id) {
+            sources.entry(id).or_default();
+        }
+        for (target, from) in sources {
+            assert_eq!(
+                self.editor.incoming(self.labels[target]),
+                labels(&from),
+                "what goes to {target}"
+            );
+        }
     }
 
     /// Insert a probe made of `steps` before instruction `at`. The builder has to accept
@@ -1023,6 +1421,7 @@ impl Differential {
     pub fn emit(&self) -> Vec<u8> {
         // A tiny header states no bound, so compare the bounds as well as the bytes.
         assert_eq!(usize::from(self.editor.max_stack()), self.model.bound());
+        self.check_flow();
         let emitted = self.editor.emit().expect("an accepted edit emits");
         let expected = self.model.body();
         if emitted != expected {

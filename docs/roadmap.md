@@ -26,15 +26,15 @@ Discuss larger items in an issue before starting.
 
 ## IL rewriting
 
-- Branch retargeting, switch editing and exception-region editing, including moving one boundary of a region.
-  Insertion has explicit policies for incoming branches and region membership; see [insertion policies](il.md#insertion-policies).
-- Policies for inserted branches, which are always inserted detached.
+- Exception-region editing: listing, adding and removing regions, and moving one boundary of a region.
+  Insertion has explicit policies for incoming branches and region membership, and branches and switches can be read, retargeted and replaced; see [insertion policies](il.md#insertion-policies) and [branches and switches](il.md#branches-and-switches).
+- Policies for inserted branches and switches, which are always inserted detached.
 - A control-flow check for edits.
   The editor does not check that control may flow between exception regions the way an edit leaves it; see [where inserted code is valid](il.md#where-inserted-code-is-valid).
 - Small exception sections when every clause fits.
   The editor writes every clause in a fat section, which is valid and twelve bytes longer for each clause.
 - Signature-aware stack analysis, so that the stack bound is exact and covers edits that change control flow.
-  The editor's bound is checked for probes and conservative for other edits, and the caller states it after an inserted branch or a removed `ret`.
+  The editor's bound is checked for probes and conservative for other edits, and the caller states it after an edit that changes where control goes, such as an inserted or retargeted branch or a removed `ret`.
 
 ## Managed assembly loading
 

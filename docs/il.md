@@ -9,6 +9,7 @@
 - `MethodEditor` is the editing API.
   It converts relative branch targets, switch targets and exception-region boundaries to stable labels before editing, widens short branches (including `leave.s`) when they no longer fit, writes every exception clause in a fat section, and rejects edits that would split a prefix from its instruction.
   An insertion says whether the branches that went to its place run the inserted code and which exception regions that code joins; see [insertion policies](#insertion-policies).
+  Branches and switches are read and changed by label; see [branches and switches](#branches-and-switches).
 
 ```rust
 use clr_profiler_il::{Error, Instruction, MethodEditor};
@@ -78,6 +79,71 @@ Their try end points at the first instruction after the block and their handler 
 Code that they insert before the instruction after a block therefore joins a `try` block, as `RegionMembership::Preceding` does, and stays out of a handler, as `RegionMembership::Following` does.
 Where a handler and the `try` block around it end at the same instruction, those pointers put the code in the block and outside the handler.
 One insertion here puts it in both or in neither; changing one boundary of a region is [roadmap](roadmap.md#il-rewriting) work.
+
+### Branches and switches
+
+A branch and a switch name where they go by label, so the editor can say where control goes and an edit can change it without computing an offset.
+
+| Method | What it does |
+| --- | --- |
+| `branch_target` | The label that a branch goes to, or `None` for an instruction that is not a branch. |
+| `switch_targets` | The labels that the cases of a switch go to, in order, or `None` for an instruction that is not a switch. |
+| `incoming` | The branches and switches that go to an instruction, in the order of the body, with a switch listed once however many of its cases go there. |
+| `set_branch_target` | Sends a branch somewhere else. |
+| `set_branch_opcode` | Gives a branch another branch opcode, such as the inverse of its condition, and keeps its target. |
+| `set_switch_target` | Sends one case of a switch somewhere else. |
+| `set_switch_targets` | Gives a switch a new list of cases, of any length. |
+| `insert_switch_before`, `insert_switch_after` | Insert a switch with the given cases, detached, and return its label. |
+| `retarget` | Sends every branch and switch case that goes to one instruction to another, and returns how many there were. |
+| `replace_with_branch` | Puts a branch in the place of an instruction, under the same label. |
+| `remove_with` | Removes an instruction and, with `Incoming::Redirect`, hands what referred to it to the instruction after it. |
+
+A target is always an instruction of the editor.
+It cannot be the end of the code, and it cannot be an instruction that a prefix qualifies, because a branch may only go to the prefix.
+Either form of a branch opcode can be given.
+A short branch is widened when it is emitted with its target out of reach of one byte, and a long branch stays long.
+
+```rust
+use clr_profiler_il::{Error, MethodEditor, Opcode};
+
+fn main() -> Result<(), Error> {
+    // ldc.i4.0; brtrue.s to the ret; nop; ret
+    let mut method = MethodEditor::parse(&[0x16, 0x16, 0x2d, 0x01, 0x00, 0x2a])?;
+    let labels: Vec<_> = method.labels().collect();
+    let (branch, nop, ret) = (labels[1], labels[2], labels[3]);
+    assert_eq!(method.branch_target(branch), Some(ret));
+    assert_eq!(method.incoming(ret), [branch]);
+
+    // Invert the condition and exchange the two ways out: brfalse.s to the nop, and a
+    // branch to the ret for when the condition holds.
+    method.set_branch_opcode(branch, Opcode::BRFALSE_S)?;
+    method.set_branch_target(branch, nop)?;
+    let taken = method.insert_branch_after(branch, Opcode::BR_S, ret)?;
+    assert_eq!(method.incoming(ret), [taken]);
+    // ldc.i4.0; brfalse.s; br.s; nop; ret, after a fat header.
+    assert_eq!(
+        method.emit()?[12..],
+        [0x16, 0x2c, 0x02, 0x2b, 0x01, 0x00, 0x2a]
+    );
+    Ok(())
+}
+```
+
+`retarget` moves the branches and the switch cases and leaves the exception regions where they are.
+It is how code is put on the way to an instruction for some of what goes there: insert the code detached, then retarget, or set the target of the one branch that should run it.
+
+`replace_with_branch` keeps the label of the instruction, so what went to the instruction goes to the branch.
+A `ret` replaced with a `leave` to a shared epilogue is still reached by every branch that went to the `ret`, and the regions that started or ended at the `ret` start or end at the `leave`.
+`replace` does the same for an instruction that is not a branch.
+
+`remove` rejects an instruction that anything refers to.
+`remove_with(label, Incoming::Redirect)` removes it and moves the references to the instruction after it, which is where they are once the instruction is gone: branches and switch cases go to the next instruction, and a region that started or ended at the instruction starts or ends at the next one.
+It rejects a removal that would leave a reference with nowhere to go: a branch or a case to the last instruction of the body, or the only instruction of a `try` block, a filter or a handler.
+Removing an attached insertion this way puts back what the insertion took over.
+
+These edits change where control goes, so [where inserted code is valid](#where-inserted-code-is-valid) applies to them, and the editor does not check it.
+A branch may not go into or out of a `try` block, a filter or a handler, an instruction that is reached with different stack depths does not verify, and the body may not end with an instruction that falls through.
+After any of them the [stack bound](#stack-bound) is the caller's to state when code can be reached with more on the stack than before.
 
 ### Where inserted code is valid
 
@@ -170,7 +236,8 @@ An edit that would take the bound past 65,535, the most a header can state, fail
 
 `set_max_stack` states the bound of the body as it is, and later edits add to that.
 Use it to state an exact bound that is known from the signatures.
-It is required after an edit that changes where control goes and lets code be reached with more values on the stack than before: an inserted branch, or a removed or replaced branch, `ret` or `throw`.
+It is required after an edit that changes where control goes and lets code be reached with more values on the stack than before: an inserted branch or switch, a branch or a case with a new target, or a removed or replaced branch, `ret` or `throw`.
+`set_branch_opcode` and `replace_with_branch` count as replacements, so the bound grows by what the old instruction took.
 The editor cannot bound those; exact stack analysis from signatures is on the [roadmap](roadmap.md).
 
 ### Errors
@@ -187,8 +254,9 @@ A rejected edit changes nothing, and its kind says what was wrong with it:
 | --- | --- |
 | `ErrorKind::UnknownLabel` | names a label that is not an instruction of the editor, as after its instruction was removed |
 | `ErrorKind::SplitPrefix` | would come between a prefix and the instruction it qualifies, or would replace or remove one of the two |
-| `ErrorKind::ReferencedLabel` | would remove an instruction that a branch, a switch or an exception region refers to |
-| `ErrorKind::InvalidCil` | was given an instruction that it cannot take, such as a branch without a label, a prefix or an operand that the opcode does not take, or would remove the only instruction left |
+| `ErrorKind::ReferencedLabel` | would remove an instruction that a branch, a switch or an exception region refers to, or with `Incoming::Redirect` one whose references have nowhere to go |
+| `ErrorKind::NotBranch` | changes the target or the opcode of an instruction that is not a branch, or a case of an instruction that is not a switch, or a case that the switch does not have |
+| `ErrorKind::InvalidCil` | was given an instruction that it cannot take, such as a branch without a label, a prefix or an operand that the opcode does not take, was given an opcode that is not a branch where it makes one, or would remove the only instruction left |
 | `ErrorKind::InvalidCilOpcode` | was given an internal or reserved opcode |
 
 Labels are numbers, so a label of another editor is only reported when no instruction of this editor has that number.
@@ -231,7 +299,8 @@ Unit fixtures compare 15 compiler-produced method bodies with `System.Reflection
 Relocation is tested against a reference model in `crates/clr-profiler-il/tests/support/reference.rs` that shares no code with the editor.
 The model reads headers, branch operands and exception clauses from the raw bytes, knows each instruction only by where it was in the original body, and predicts every byte of the emitted body, including all six fields of every exception clause.
 The relocation tests apply each edit to the editor and to the model, which must agree on whether the edit is accepted and on the emitted body.
-They cover chains of short branches in which widening one pushes the next out of range, forward and backward, for every short branch form at its exact limit; switches with no cases, with cases before, after and at the switch, and with a large table; insertion at every boundary of catch, filter, finally and fault regions under every insertion policy, nested and adjacent regions, and small clause fields that outgrow their width; and every insertion point under every policy, removal, replacement and inserted branch in the 15 compiler-produced bodies.
+They cover chains of short branches in which widening one pushes the next out of range, forward and backward, for every short branch form at its exact limit; switches with no cases, with cases before, after and at the switch, and with a large table; insertion at every boundary of catch, filter, finally and fault regions under every insertion policy, nested and adjacent regions, and small clause fields that outgrow their width; every edit of a branch and a switch, with every target that is rejected; removal with redirection at every region boundary and of the last instruction of a block; and every insertion point under every policy, removal, replacement, inserted branch and switch, retargeting and branch edit in the 15 compiler-produced bodies.
+Whenever a body is emitted, what the editor says about where control goes (`branch_target`, `switch_targets` and `incoming`) is compared with the model as well.
 The stack bound is part of what the model predicts: it has its own table of what each instruction takes from the stack and puts on it, written out from ECMA-335, and reads call signatures from their blobs.
 The same table is compared with the generated opcode table for every opcode.
 Probes are tested for each call form, for every kind of instruction they reject, and at the largest bound a header can state.
@@ -241,4 +310,5 @@ These tests validate structure; they do not prove that a transformation preserve
 `cargo xtask coverage` reports the line and branch coverage of these tests; see the [development guide](development.md#coverage).
 `cargo xtask verify-il` goes further for a compiled program: it rewrites every method body with a catalogue of transformations, and requires ILVerify to accept every method that it accepted before and the program to print what it printed before; see the [development guide](development.md#ilverify-differential-testing).
 Its catalogue attaches a probe before every instruction of every method of its fixture, apart from the sequences that have to stay whole, which is the evidence for what [where inserted code is valid](#where-inserted-code-is-valid) says about attached code, and it is how the limits on detached code were found.
+It also inverts conditional branches with their two ways out exchanged, retargets branches to inserted code, replaces every `ret` with a branch to a shared one, and extends and inserts switches.
 Exact max-stack inference from signatures is not implemented.

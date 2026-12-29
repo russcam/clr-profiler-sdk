@@ -58,8 +58,8 @@ fn edit(bytes: &[u8]) {
         (Instruction::pop(), None),
     ];
     // Three bytes a step, read from the end of the input: what to do, the instruction to
-    // do it at, and a second instruction for a branch to go to or, for an insertion that
-    // takes a policy, the policy.
+    // do it at, and a second instruction for a branch or a case to go to or, for an
+    // insertion that takes a policy, the policy.
     for step in bytes.rchunks_exact(3).take(12) {
         let at = step[1] as usize % both.count();
         let other = step[2] as usize % both.count();
@@ -76,7 +76,7 @@ fn edit(bytes: &[u8]) {
                 RegionMembership::Following
             },
         };
-        match step[0] % 24 {
+        match step[0] % 34 {
             0 => drop(both.insert_before(at, &one)),
             1 => drop(both.insert_after(at, &one)),
             2 => drop(both.insert_before(at, &many)),
@@ -106,6 +106,17 @@ fn edit(bytes: &[u8]) {
             20 => drop(both.insert_probe_after_with(at, policy, &calling)),
             21 => drop(both.insert_branch_after(at, Opcode::BR_S, other)),
             22 => drop(both.insert_branch_after(at, Opcode::LEAVE, other)),
+            // Where control goes: branches, switches and what goes to an instruction.
+            23 => drop(both.set_branch_target(at, other)),
+            24 => drop(both.set_branch_opcode(at, Opcode::BNE_UN_S)),
+            25 => drop(both.set_branch_opcode(at, Opcode::LEAVE)),
+            26 => drop(both.set_switch_target(at, usize::from(step[2] % 4), other)),
+            27 => drop(both.set_switch_targets(at, &[other, at])),
+            28 => drop(both.insert_switch_before(at, &[other])),
+            29 => drop(both.insert_switch_after(at, &[])),
+            30 => drop(both.retarget(at, other)),
+            31 => drop(both.replace_with_branch(at, Opcode::BR_S, other)),
+            32 => drop(both.remove_with(at, Incoming::Redirect)),
             _ => assert!(!both.insert_probe_before(at, &[(Instruction::ret(), None)])),
         }
         both.emit();

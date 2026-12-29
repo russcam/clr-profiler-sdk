@@ -374,12 +374,129 @@ fn a_rejected_edit_says_which_label_was_wrong() {
 }
 
 #[test]
+fn an_edit_of_where_control_goes_says_what_was_wrong() {
+    let not_branch = (ErrorKind::NotBranch, None);
+    let unknown = (ErrorKind::UnknownLabel, None);
+    let split = (ErrorKind::SplitPrefix, None);
+    let invalid = (ErrorKind::InvalidCil, None);
+    let referenced = (ErrorKind::ReferencedLabel, None);
+
+    // 0 ldc.i4.0; 1 switch to 3; 2 br.s to 3; 3 volatile.; 4 ldsfld; 5 pop; 6 ret,
+    // behind a tiny header for 21 bytes of code. The table of the switch ends at
+    // offset 10 and the branch at offset 12, where the prefix is.
+    let body = [
+        0x56, 0x16, 0x45, 1, 0, 0, 0, 2, 0, 0, 0, 0x2b, 0, 0xfe, 0x13, 0x7e, 1, 0, 0, 4, 0x26, 0x2a,
+    ];
+    let mut editor = MethodEditor::parse(&body).unwrap();
+    let labels: Vec<_> = editor.labels().collect();
+    let [constant, switch, branch, prefix, qualified, pop, ret] = labels[..] else {
+        panic!("seven instructions, not {}", labels.len());
+    };
+    let gone = editor.insert_before(ret, [Instruction::nop()]).unwrap()[0];
+    editor.remove(gone).unwrap();
+
+    // Only a branch has a target and an opcode to set, and only a switch has cases.
+    for result in [
+        editor.set_branch_target(constant, ret),
+        editor.set_branch_target(switch, ret),
+        editor.set_branch_opcode(pop, Opcode::BR_S),
+        editor.set_branch_opcode(switch, Opcode::BR_S),
+        editor.set_switch_target(branch, 0, ret),
+        editor.set_switch_target(ret, 0, ret),
+        // The switch has one case, which is case zero.
+        editor.set_switch_target(switch, 1, ret),
+        editor.set_switch_targets(branch, [ret]),
+        editor.set_switch_targets(constant, []),
+    ] {
+        assert_eq!(failure(result), not_branch);
+    }
+    // A label that names nothing, as the instruction to edit and as where to go.
+    for result in [
+        editor.set_branch_target(gone, ret),
+        editor.set_branch_target(branch, gone),
+        editor.set_branch_opcode(gone, Opcode::BR_S),
+        editor.set_switch_target(gone, 0, ret),
+        editor.set_switch_target(switch, 0, gone),
+        editor.set_switch_targets(gone, [ret]),
+        editor.set_switch_targets(switch, [ret, gone]),
+        editor.insert_switch_before(gone, [ret]).map(drop),
+        editor.insert_switch_before(ret, [gone]).map(drop),
+        editor.insert_switch_after(gone, [ret]).map(drop),
+        editor.insert_switch_after(ret, [gone]).map(drop),
+        editor.retarget(gone, ret).map(drop),
+        editor.retarget(ret, gone).map(drop),
+        editor.replace_with_branch(gone, Opcode::BR_S, ret),
+        editor.replace_with_branch(pop, Opcode::BR_S, gone),
+        editor.remove_with(gone, Incoming::Redirect),
+        editor.remove_with(gone, Incoming::Keep),
+    ] {
+        assert_eq!(failure(result), unknown);
+    }
+    // Nothing goes to what a prefix qualifies or comes between the two, and neither of
+    // the two is replaced or removed.
+    for result in [
+        editor.set_branch_target(branch, qualified),
+        editor.set_switch_target(switch, 0, qualified),
+        editor.set_switch_targets(switch, [ret, qualified]),
+        editor.insert_switch_before(ret, [qualified]).map(drop),
+        editor.insert_switch_before(qualified, [ret]).map(drop),
+        editor.insert_switch_after(prefix, [ret]).map(drop),
+        editor.retarget(prefix, qualified).map(drop),
+        editor.replace_with_branch(pop, Opcode::BR_S, qualified),
+        editor.replace_with_branch(prefix, Opcode::BR_S, ret),
+        editor.replace_with_branch(qualified, Opcode::BR_S, ret),
+        editor.remove_with(prefix, Incoming::Redirect),
+        editor.remove_with(qualified, Incoming::Redirect),
+    ] {
+        assert_eq!(failure(result), split);
+    }
+    // A branch is made with the opcode of a branch.
+    for opcode in [Opcode::NOP, Opcode::SWITCH, Opcode::RET] {
+        assert_eq!(failure(editor.set_branch_opcode(branch, opcode)), invalid);
+        assert_eq!(
+            failure(editor.replace_with_branch(pop, opcode, ret)),
+            invalid
+        );
+    }
+    // Nothing changed.
+    assert_eq!(editor.emit().unwrap(), body);
+
+    // What goes to the last instruction has nowhere else to go.
+    editor.set_branch_target(branch, ret).unwrap();
+    assert_eq!(
+        failure(editor.remove_with(ret, Incoming::Redirect)),
+        referenced
+    );
+    assert_eq!(failure(editor.remove_with(ret, Incoming::Keep)), referenced);
+    // The only instruction of a block stays, and so does the only one of a body.
+    // try { leave.s } catch { pop; leave.s } ret
+    let guarded = guarded(
+        &[0xde, 3, 0x26, 0xde, 0, 0x2a],
+        [0, 0, 0, 0, 2, 2, 0, 3, 1, 0, 0, 1],
+    );
+    let mut editor = MethodEditor::parse(&guarded).unwrap();
+    let first = editor.labels().next().unwrap();
+    assert_eq!(
+        failure(editor.remove_with(first, Incoming::Redirect)),
+        referenced
+    );
+    assert_eq!(editor.emit().unwrap()[..18], guarded[..18]);
+    let mut editor = MethodEditor::parse(&[0x06, 0x2a]).unwrap();
+    let only = editor.labels().next().unwrap();
+    assert_eq!(
+        failure(editor.remove_with(only, Incoming::Redirect)),
+        invalid
+    );
+}
+
+#[test]
 fn each_kind_of_rejected_edit_has_its_own_message() {
     let messages: Vec<String> = [
         ErrorKind::InvalidCil,
         ErrorKind::UnknownLabel,
         ErrorKind::SplitPrefix,
         ErrorKind::ReferencedLabel,
+        ErrorKind::NotBranch,
         ErrorKind::StackDepth,
     ]
     .iter()
@@ -394,6 +511,10 @@ fn each_kind_of_rejected_edit_has_its_own_message() {
         "edit of a prefix and the instruction it qualifies"
     );
     assert_eq!(messages[3], "removal of an instruction that is referred to");
+    assert_eq!(
+        messages[4],
+        "not a branch, not a switch or not a case of the switch"
+    );
     for (index, message) in messages.iter().enumerate() {
         assert!(!messages[..index].contains(message), "{message}");
     }

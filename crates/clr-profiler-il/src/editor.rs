@@ -144,7 +144,22 @@ struct Region {
 /// Inserting before a label leaves existing branches/EH boundaries attached to the
 /// original instruction, unless the insertion is given an [`InsertPolicy`] that moves
 /// them. Thus an entry prelude is outside an original try region. Prefix groups cannot
-/// be split. Removed labels must be unreferenced.
+/// be split. A removed instruction must be unreferenced, unless
+/// [`Self::remove_with`] hands its references to the instruction after it.
+///
+/// # Branches and switches
+/// A branch and a `switch` go to labels. [`Self::branch_target`],
+/// [`Self::switch_targets`] and [`Self::incoming`] say where control goes, and
+/// [`Self::set_branch_target`], [`Self::set_branch_opcode`],
+/// [`Self::set_switch_target`], [`Self::set_switch_targets`], [`Self::retarget`] and
+/// [`Self::replace_with_branch`] change it. A target is an instruction of the editor
+/// that no prefix qualifies, never the end of the code. A branch can be given the short
+/// or the long form of its opcode: a short branch is widened when it is emitted with
+/// its target out of reach of one byte, and a long branch stays long.
+///
+/// These edits change where control goes, which the editor does not check: a branch may
+/// not go into or out of a protected block, a filter or a handler, and the stack bound
+/// is the caller's to state when code can be reached with more on the stack than before.
 ///
 /// # Exception regions
 /// What [`Self::insert_before`] and [`Self::insert_after`] put between two instructions
@@ -352,6 +367,37 @@ impl MethodEditor {
             .iter()
             .find(|n| n.label == label)
             .map(|n| &n.instruction)
+    }
+    /// Return the instruction that the branch at a label goes to, or `None` when the
+    /// label is not that of a branch in this editor. A `switch` is not a branch here;
+    /// see [`Self::switch_targets`].
+    pub fn branch_target(&self, label: Label) -> Option<Label> {
+        match self.nodes.iter().find(|n| n.label == label)?.target {
+            Target::Branch(target) => Some(target),
+            Target::None | Target::Switch(_) => None,
+        }
+    }
+    /// Return the instructions that the cases of the `switch` at a label go to, in the
+    /// order of the cases, or `None` when the label is not that of a `switch` in this
+    /// editor.
+    pub fn switch_targets(&self, label: Label) -> Option<&[Label]> {
+        match &self.nodes.iter().find(|n| n.label == label)?.target {
+            Target::Switch(targets) => Some(targets),
+            Target::None | Target::Branch(_) => None,
+        }
+    }
+    /// Return the labels of the branches and switches that go to an instruction, in the
+    /// order of the body.
+    ///
+    /// A `switch` is listed once however many of its cases go there. Exception regions
+    /// that start or end at the instruction are not listed.
+    pub fn incoming(&self, target: Label) -> Vec<Label> {
+        let goes = |node: &&Node| match &node.target {
+            Target::None => false,
+            Target::Branch(to) => *to == target,
+            Target::Switch(cases) => cases.contains(&target),
+        };
+        self.nodes.iter().filter(goes).map(|n| n.label).collect()
     }
     /// Return the stack bound that [`Self::emit`] writes to the header.
     ///
@@ -765,14 +811,8 @@ impl MethodEditor {
         target: Label,
     ) -> Result<Label, Error> {
         self.editable(index)?;
-        self.editable(self.position(target)?)?;
-        let operand = match opcode.operand_params {
-            OperandParams::ShortInlineBrTarget => Operand::ShortInlineBrTarget(0),
-            OperandParams::InlineBrTarget => Operand::InlineBrTarget(0),
-            _ => return Err(ErrorKind::InvalidCil.into()),
-        };
-        let instruction = Instruction { opcode, operand };
-        validate_instruction(&instruction)?;
+        self.targetable(target)?;
+        let instruction = branch(opcode)?;
         let label = Label(self.next);
         self.next += 1;
         self.nodes.insert(
@@ -785,6 +825,251 @@ impl MethodEditor {
             },
         );
         Ok(label)
+    }
+    /// Accept a label that a branch or a switch case may go to: an instruction of this
+    /// editor that does not follow a prefix.
+    fn targetable(&self, target: Label) -> Result<(), Error> {
+        self.editable(self.position(target)?)
+    }
+    /// Insert a `switch` whose cases go to `targets`, in that order, immediately before
+    /// `at`, returning the new label.
+    ///
+    /// The `switch` takes the value on top of the stack, so one has to be there. It
+    /// belongs to the exception regions of the instruction before `at`, and branches to
+    /// `at` keep going there. A `switch` may have no cases. The stack bound stays as it
+    /// is, as for [`Self::insert_branch_before`].
+    ///
+    /// # Errors
+    /// [`ErrorKind::UnknownLabel`] when `at` or a target is not the label of an
+    /// instruction of this editor, and [`ErrorKind::SplitPrefix`] when either follows a
+    /// prefix. A rejected insertion changes nothing.
+    pub fn insert_switch_before(
+        &mut self,
+        at: Label,
+        targets: impl IntoIterator<Item = Label>,
+    ) -> Result<Label, Error> {
+        let index = self.position(at)?;
+        self.insert_switch_at(index, targets)
+    }
+    /// Insert a `switch` whose cases go to `targets` immediately after `at`, returning
+    /// the new label, as [`Self::insert_switch_before`] inserts one before.
+    ///
+    /// # Errors
+    /// Those of [`Self::insert_switch_before`], where [`ErrorKind::SplitPrefix`] for
+    /// `at` means that it is a prefix.
+    pub fn insert_switch_after(
+        &mut self,
+        at: Label,
+        targets: impl IntoIterator<Item = Label>,
+    ) -> Result<Label, Error> {
+        let index = self.position(at)? + 1;
+        self.insert_switch_at(index, targets)
+    }
+    fn insert_switch_at(
+        &mut self,
+        index: usize,
+        targets: impl IntoIterator<Item = Label>,
+    ) -> Result<Label, Error> {
+        self.editable(index)?;
+        let (instruction, targets) = self.switch(targets)?;
+        let label = Label(self.next);
+        self.next += 1;
+        self.nodes.insert(
+            index,
+            Node {
+                label,
+                instruction,
+                target: Target::Switch(targets),
+                origin: Origin::Added,
+            },
+        );
+        Ok(label)
+    }
+    /// A `switch` with one case for each of `targets`, which all have to be instructions
+    /// that a case may go to. Emission writes the displacements.
+    fn switch(
+        &self,
+        targets: impl IntoIterator<Item = Label>,
+    ) -> Result<(Instruction, Vec<Label>), Error> {
+        let targets: Vec<Label> = targets.into_iter().collect();
+        for target in &targets {
+            self.targetable(*target)?;
+        }
+        let count = u32::try_from(targets.len()).map_err(|_| ErrorKind::CodeSize)?;
+        // The stored operand has the length that emission lays the body out with.
+        let instruction = Instruction::switch(count, vec![0; targets.len()]);
+        Ok((instruction, targets))
+    }
+    /// Make the branch at `at` go to `target`.
+    ///
+    /// The stack bound stays as it is, which is right while `target` is reached with the
+    /// stack depth it had before; see the [type documentation](Self#stack-bound).
+    ///
+    /// # Errors
+    /// [`ErrorKind::UnknownLabel`] when `at` or `target` is not the label of an
+    /// instruction of this editor, [`ErrorKind::NotBranch`] when `at` is not a branch,
+    /// and [`ErrorKind::SplitPrefix`] when `target` follows a prefix. A rejected edit
+    /// changes nothing.
+    pub fn set_branch_target(&mut self, at: Label, target: Label) -> Result<(), Error> {
+        let index = self.position(at)?;
+        if !matches!(self.nodes[index].target, Target::Branch(_)) {
+            return Err(ErrorKind::NotBranch.into());
+        }
+        self.targetable(target)?;
+        self.nodes[index].target = Target::Branch(target);
+        Ok(())
+    }
+    /// Give the branch at `at` another branch opcode and keep where it goes, as when a
+    /// condition is inverted.
+    ///
+    /// Either form of the opcode can be given: emission widens a short branch when its
+    /// target is out of reach. The stack bound grows by what the old branch took from
+    /// the stack, because the new one may leave it there; see the
+    /// [type documentation](Self#stack-bound).
+    ///
+    /// # Examples
+    /// ```
+    /// use clr_profiler_il::{MethodEditor, Opcode};
+    ///
+    /// // ldc.i4.0; brtrue.s to the ret; nop; ret
+    /// let mut editor = MethodEditor::parse(&[0x16, 0x16, 0x2d, 0x01, 0x00, 0x2a])?;
+    /// let labels: Vec<_> = editor.labels().collect();
+    /// // Invert the condition and exchange the two ways out: brfalse.s to the nop, then
+    /// // a br.s to the ret.
+    /// editor.set_branch_opcode(labels[1], Opcode::BRFALSE_S)?;
+    /// editor.set_branch_target(labels[1], labels[2])?;
+    /// editor.insert_branch_after(labels[1], Opcode::BR_S, labels[3])?;
+    /// // ldc.i4.0; brfalse.s over the br.s; br.s over the nop; nop; ret. The header is
+    /// // a fat one of twelve bytes, because the bound grew by what brtrue.s took.
+    /// assert_eq!(editor.max_stack(), 9);
+    /// assert_eq!(editor.emit()?[12..], [0x16, 0x2c, 0x02, 0x2b, 0x01, 0x00, 0x2a]);
+    /// # Ok::<(), clr_profiler_il::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// [`ErrorKind::UnknownLabel`] when `at` is not the label of an instruction of this
+    /// editor, [`ErrorKind::NotBranch`] when `at` is not a branch,
+    /// [`ErrorKind::InvalidCil`] when `opcode` is not a branch, and
+    /// [`ErrorKind::StackDepth`] when the stack bound would pass what a header can
+    /// state. A rejected edit changes nothing.
+    pub fn set_branch_opcode(&mut self, at: Label, opcode: Opcode) -> Result<(), Error> {
+        let index = self.position(at)?;
+        if !matches!(self.nodes[index].target, Target::Branch(_)) {
+            return Err(ErrorKind::NotBranch.into());
+        }
+        let instruction = branch(opcode)?;
+        self.added = self.raised(self.taken(index), 0)?;
+        self.nodes[index].instruction = instruction;
+        self.nodes[index].origin = Origin::Added;
+        Ok(())
+    }
+    /// Make one case of the `switch` at `at` go to `target`. Cases are numbered from
+    /// zero, as the values that select them are.
+    ///
+    /// # Errors
+    /// [`ErrorKind::UnknownLabel`] when `at` or `target` is not the label of an
+    /// instruction of this editor, [`ErrorKind::NotBranch`] when `at` is not a `switch`
+    /// or has no such case, and [`ErrorKind::SplitPrefix`] when `target` follows a
+    /// prefix. A rejected edit changes nothing.
+    pub fn set_switch_target(
+        &mut self,
+        at: Label,
+        case: usize,
+        target: Label,
+    ) -> Result<(), Error> {
+        let index = self.position(at)?;
+        self.targetable(target)?;
+        match &mut self.nodes[index].target {
+            Target::Switch(targets) if case < targets.len() => {
+                targets[case] = target;
+                Ok(())
+            }
+            _ => Err(ErrorKind::NotBranch.into()),
+        }
+    }
+    /// Give the `switch` at `at` the cases that go to `targets`, in that order, in place
+    /// of the cases it had. There can be more of them or fewer, or none.
+    ///
+    /// # Errors
+    /// [`ErrorKind::UnknownLabel`] when `at` or a target is not the label of an
+    /// instruction of this editor, [`ErrorKind::NotBranch`] when `at` is not a `switch`,
+    /// and [`ErrorKind::SplitPrefix`] when a target follows a prefix. A rejected edit
+    /// changes nothing.
+    pub fn set_switch_targets(
+        &mut self,
+        at: Label,
+        targets: impl IntoIterator<Item = Label>,
+    ) -> Result<(), Error> {
+        let index = self.position(at)?;
+        if !matches!(self.nodes[index].target, Target::Switch(_)) {
+            return Err(ErrorKind::NotBranch.into());
+        }
+        let (instruction, targets) = self.switch(targets)?;
+        self.nodes[index].instruction = instruction;
+        self.nodes[index].target = Target::Switch(targets);
+        Ok(())
+    }
+    /// Make every branch and every switch case that goes to `from` go to `to`, and
+    /// return how many there were.
+    ///
+    /// Exception regions that start or end at `from` stay there.
+    ///
+    /// # Errors
+    /// [`ErrorKind::UnknownLabel`] when `from` or `to` is not the label of an
+    /// instruction of this editor, and [`ErrorKind::SplitPrefix`] when `to` follows a
+    /// prefix. A rejected edit changes nothing.
+    pub fn retarget(&mut self, from: Label, to: Label) -> Result<usize, Error> {
+        self.position(from)?;
+        self.targetable(to)?;
+        let mut moved = 0;
+        let mut retargeted = |target: &mut Label| {
+            if *target == from {
+                *target = to;
+                moved += 1;
+            }
+        };
+        for node in &mut self.nodes {
+            match &mut node.target {
+                Target::None => {}
+                Target::Branch(target) => retargeted(target),
+                Target::Switch(targets) => targets.iter_mut().for_each(&mut retargeted),
+            }
+        }
+        Ok(moved)
+    }
+    /// Replace a nonprefix instruction with a branch to `target`, keeping its label, so
+    /// that what went to the instruction goes to the branch.
+    ///
+    /// This is how a `ret` becomes a `leave` to an epilogue that every return then goes
+    /// through. The stack bound grows by what the old instruction took from the stack;
+    /// see the [type documentation](Self#stack-bound).
+    ///
+    /// # Errors
+    /// A rejected replacement changes nothing.
+    /// - [`ErrorKind::UnknownLabel`]: `at` or `target` is not the label of an
+    ///   instruction of this editor.
+    /// - [`ErrorKind::SplitPrefix`]: `at` is a prefix or follows one, or `target`
+    ///   follows one.
+    /// - [`ErrorKind::InvalidCil`]: `opcode` is not a branch.
+    /// - [`ErrorKind::StackDepth`]: the stack bound would pass what a header can state.
+    pub fn replace_with_branch(
+        &mut self,
+        at: Label,
+        opcode: Opcode,
+        target: Label,
+    ) -> Result<(), Error> {
+        let index = self.position(at)?;
+        self.editable(index)?;
+        if self.nodes[index].instruction.opcode.opcode_kind == OpcodeKind::Prefix {
+            return Err(ErrorKind::SplitPrefix.into());
+        }
+        self.targetable(target)?;
+        let instruction = branch(opcode)?;
+        self.added = self.raised(self.taken(index), 0)?;
+        self.nodes[index].instruction = instruction;
+        self.nodes[index].target = Target::Branch(target);
+        self.nodes[index].origin = Origin::Added;
+        Ok(())
     }
     /// Replace a nonprefix instruction, keeping its incoming label. Relative branches are rejected.
     ///
@@ -853,6 +1138,79 @@ impl MethodEditor {
             return Err(ErrorKind::ReferencedLabel.into());
         }
         self.added = self.raised(self.taken(index), 0)?;
+        self.nodes.remove(index);
+        Ok(())
+    }
+
+    /// Remove an instruction as [`Self::remove`] does, with a choice of what happens to
+    /// what refers to it.
+    ///
+    /// With [`Incoming::Keep`] this is [`Self::remove`], which rejects an instruction
+    /// that is referred to. With [`Incoming::Redirect`] the branches and switch cases
+    /// that went to the instruction go to the instruction after it, and the exception
+    /// regions that started or ended at the instruction start or end at the instruction
+    /// after it, which is where they are once the instruction is gone.
+    ///
+    /// # Errors
+    /// Those of [`Self::remove`]. With [`Incoming::Redirect`],
+    /// [`ErrorKind::ReferencedLabel`] means that a reference cannot move: a branch or a
+    /// switch case goes to the last instruction of the body, or the instruction is all
+    /// there is of a protected block, a filter or a handler. A rejected removal changes
+    /// nothing.
+    pub fn remove_with(&mut self, at: Label, incoming: Incoming) -> Result<(), Error> {
+        match incoming {
+            Incoming::Keep => return self.remove(at),
+            Incoming::Redirect => {}
+        }
+        let index = self.position(at)?;
+        self.editable(index)?;
+        if self.nodes.len() == 1 {
+            return Err(ErrorKind::InvalidCil.into());
+        }
+        if self.nodes[index].instruction.opcode.opcode_kind == OpcodeKind::Prefix {
+            return Err(ErrorKind::SplitPrefix.into());
+        }
+        let next = self.nodes.get(index + 1).map(|node| node.label);
+        let targeted = self.nodes.iter().any(|n| match &n.target {
+            Target::None => false,
+            Target::Branch(target) => *target == at,
+            Target::Switch(targets) => targets.contains(&at),
+        });
+        // A block that starts at the instruction and ends at the next one, or at the
+        // end of the body, has nothing else in it.
+        let after = next.unwrap_or(self.end);
+        let emptied = self.regions.iter().any(|r| {
+            (r.try_start == at && r.try_end == after)
+                || (r.handler_start == at && r.handler_end == after)
+                || (r.filter == Some(at) && r.handler_start == after)
+        });
+        if (targeted && next.is_none()) || emptied {
+            return Err(ErrorKind::ReferencedLabel.into());
+        }
+        self.added = self.raised(self.taken(index), 0)?;
+        let moved = |label: &mut Label| {
+            if *label == at {
+                *label = after;
+            }
+        };
+        for node in &mut self.nodes {
+            match &mut node.target {
+                Target::None => {}
+                Target::Branch(target) => moved(target),
+                Target::Switch(targets) => targets.iter_mut().for_each(moved),
+            }
+        }
+        for region in &mut self.regions {
+            [
+                &mut region.try_start,
+                &mut region.try_end,
+                &mut region.handler_start,
+                &mut region.handler_end,
+            ]
+            .into_iter()
+            .chain(&mut region.filter)
+            .for_each(moved);
+        }
         self.nodes.remove(index);
         Ok(())
     }
@@ -1030,6 +1388,18 @@ impl MethodEditor {
         }
         Ok(result)
     }
+}
+/// A branch with `opcode`, in the form that the opcode has. Emission writes the
+/// displacement, and widens a short form whose target is out of reach.
+fn branch(opcode: Opcode) -> Result<Instruction, Error> {
+    let operand = match opcode.operand_params {
+        OperandParams::ShortInlineBrTarget => Operand::ShortInlineBrTarget(0),
+        OperandParams::InlineBrTarget => Operand::InlineBrTarget(0),
+        _ => return Err(ErrorKind::InvalidCil.into()),
+    };
+    let instruction = Instruction { opcode, operand };
+    validate_instruction(&instruction)?;
+    Ok(instruction)
 }
 /// Reject an instruction that no method body may contain, or whose operand does not have
 /// the encoding its opcode requires.

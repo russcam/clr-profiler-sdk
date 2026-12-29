@@ -1199,6 +1199,494 @@ fn the_end_conventions_of_pointer_based_rewriters_are_one_policy_each() {
     );
 }
 
+/// A conditional branch with something to skip:
+///
+/// ```text
+/// 0 ldc.i4.0     offset 0
+/// 1 brtrue.s 3   offset 1
+/// 2 nop          offset 3
+/// 3 nop          offset 4
+/// 4 ret          offset 5
+/// ```
+fn forked() -> Vec<u8> {
+    let code = [
+        Instruction::ldc_i4_0(),
+        Instruction::brtrue_s(1),
+        Instruction::nop(),
+        Instruction::nop(),
+        Instruction::ret(),
+    ];
+    body(&code, &[])
+}
+
+/// The same with a switch, whose two cases go to instructions 3 and 4 and whose table
+/// ends at offset 14.
+fn switched() -> Vec<u8> {
+    let code = [
+        Instruction::ldc_i4_0(),
+        Instruction::switch(2, vec![1, 2]),
+        Instruction::nop(),
+        Instruction::nop(),
+        Instruction::ret(),
+    ];
+    body(&code, &[])
+}
+
+/// A prefix and the instruction that it qualifies, behind a branch:
+/// 0 br.s to 1; 1 volatile.; 2 ldsfld; 3 pop; 4 ret
+fn prefixed() -> Vec<u8> {
+    let code = [
+        Instruction::br_s(0),
+        Instruction::volatile(),
+        Instruction::ldsfld(Token::from_raw(0x0400_0001)),
+        Instruction::pop(),
+        Instruction::ret(),
+    ];
+    body(&code, &[])
+}
+
+/// The opcodes of an emitted body.
+fn opcodes(emitted: &[u8]) -> Vec<Opcode> {
+    let method = Method::parse(emitted).unwrap();
+    method.instructions.iter().map(|i| i.opcode).collect()
+}
+
+fn max_stack(emitted: &[u8]) -> u16 {
+    MethodHeader::parse(emitted).unwrap().max_stack()
+}
+
+#[test]
+fn a_branch_goes_where_it_is_told() {
+    let original = forked();
+    assert_eq!(displacements(&original_emission(&original)), [1]);
+    // To each instruction in turn, the branch itself included. A displacement counts
+    // from the instruction after the branch, at offset 3.
+    for (target, displacement) in [(0, -3), (1, -2), (2, 0), (3, 1), (4, 2)] {
+        let mut both = Differential::parse(&original).unwrap();
+        assert!(both.set_branch_target(1, target));
+        let emitted = both.emit();
+        assert_eq!(displacements(&emitted), [displacement], "to {target}");
+        // Nothing else changed, the stack bound included.
+        assert_eq!(opcodes(&emitted), opcodes(&original));
+        assert_eq!(max_stack(&emitted), 8);
+    }
+    // A target out of reach of one byte widens the branch, and one back in reach has
+    // the form that the branch was given.
+    let mut both = Differential::parse(&original).unwrap();
+    assert!(both.insert_before(4, &vec![Instruction::nop(); 200]));
+    assert!(both.set_branch_target(1, 4));
+    let emitted = both.emit();
+    assert_eq!(opcodes(&emitted)[1], Opcode::BRTRUE);
+    assert_eq!(displacements(&emitted), [202]);
+    assert!(both.set_branch_target(1, 2));
+    let emitted = both.emit();
+    assert_eq!(opcodes(&emitted)[1], Opcode::BRTRUE_S);
+    assert_eq!(displacements(&emitted), [0]);
+    // Only a branch has a target to set, and a switch is not a branch.
+    assert!(!both.set_branch_target(0, 4));
+    assert!(!both.set_branch_target(4, 0));
+    let mut both = Differential::parse(&switched()).unwrap();
+    assert!(!both.set_branch_target(1, 4));
+    assert_eq!(both.emit(), original_emission(&switched()));
+    // A branch can go to a prefix and not to what the prefix qualifies.
+    let mut both = Differential::parse(&prefixed()).unwrap();
+    assert!(!both.set_branch_target(0, 2));
+    assert_eq!(both.emit(), original_emission(&prefixed()));
+    assert!(both.set_branch_target(0, 3));
+    assert!(both.set_branch_target(0, 1));
+    assert_eq!(both.emit(), original_emission(&prefixed()));
+}
+
+#[test]
+fn a_branch_takes_another_opcode_and_keeps_its_target() {
+    let original = forked();
+    let long = |opcode: Opcode| {
+        if opcode == Opcode::LEAVE_S {
+            Opcode::LEAVE
+        } else {
+            Opcode::short_to_long_form(opcode)
+        }
+    };
+    for opcode in short_branches().flat_map(|opcode| [opcode, long(opcode)]) {
+        let mut both = Differential::parse(&original).unwrap();
+        assert!(both.set_branch_opcode(1, opcode));
+        let emitted = both.emit();
+        assert_eq!(opcodes(&emitted)[1], opcode);
+        // The displacement is the one to instruction 3, from wherever the branch ends.
+        assert_eq!(displacements(&emitted), [1], "{}", opcode.name);
+        // brtrue.s took a value, which the new branch may leave on the stack.
+        assert_eq!(max_stack(&emitted), 9, "{}", opcode.name);
+        // The branch is an added instruction now, so changing it again adds nothing.
+        assert!(both.set_branch_opcode(1, Opcode::BEQ));
+        assert!(both.set_branch_opcode(1, Opcode::BR_S));
+        let emitted = both.emit();
+        assert_eq!(opcodes(&emitted)[1], Opcode::BR_S);
+        assert_eq!(max_stack(&emitted), 9);
+    }
+    // Only a branch opcode will do, and only for a branch.
+    let mut both = Differential::parse(&original).unwrap();
+    for opcode in [Opcode::NOP, Opcode::SWITCH, Opcode::RET, Opcode::CALL] {
+        assert!(!both.set_branch_opcode(1, opcode), "{}", opcode.name);
+    }
+    assert!(!both.set_branch_opcode(0, Opcode::BR_S));
+    assert_eq!(both.emit(), original_emission(&original));
+    let mut both = Differential::parse(&switched()).unwrap();
+    assert!(!both.set_branch_opcode(1, Opcode::BR_S));
+
+    // ldc.i4.0; ldc.i4.1; beq.s to the ret; nop; ret: a comparison took two values.
+    let compared = body(
+        &[
+            Instruction::ldc_i4_0(),
+            Instruction::ldc_i4_1(),
+            Instruction::beq_s(1),
+            Instruction::nop(),
+            Instruction::ret(),
+        ],
+        &[],
+    );
+    let mut both = Differential::parse(&compared).unwrap();
+    assert!(both.set_branch_opcode(2, Opcode::BR));
+    assert_eq!(max_stack(&both.emit()), 10);
+    // An unconditional branch took none.
+    let mut both = Differential::parse(&prefixed()).unwrap();
+    assert!(both.set_branch_opcode(0, Opcode::BRTRUE_S));
+    assert_eq!(max_stack(&both.emit()), 8);
+}
+
+#[test]
+fn the_cases_of_a_switch_are_set_one_by_one_and_all_at_once() {
+    let original = switched();
+    assert_eq!(displacements(&original_emission(&original)), [1, 2]);
+    let mut both = Differential::parse(&original).unwrap();
+    assert!(both.set_switch_target(1, 0, 4));
+    assert_eq!(displacements(&both.emit()), [2, 2]);
+    assert!(both.set_switch_target(1, 1, 2));
+    assert_eq!(displacements(&both.emit()), [2, 0]);
+    // The switch has two cases, and nothing else has any.
+    assert!(!both.set_switch_target(1, 2, 4));
+    assert!(!both.set_switch_target(0, 0, 4));
+    let mut branch = Differential::parse(&forked()).unwrap();
+    assert!(!branch.set_switch_target(1, 0, 4));
+    assert!(!branch.set_switch_targets(1, &[4]));
+    assert_eq!(branch.emit(), original_emission(&forked()));
+
+    // More cases: the table ends at offset 22 now, and the last case goes to the
+    // switch itself, at offset 1.
+    let mut both = Differential::parse(&original).unwrap();
+    assert!(both.set_switch_targets(1, &[2, 3, 4, 1]));
+    let emitted = both.emit();
+    assert_eq!(displacements(&emitted), [0, 1, 2, -21]);
+    assert_eq!(max_stack(&emitted), 8);
+    // Fewer, and none.
+    assert!(both.set_switch_targets(1, &[0]));
+    assert_eq!(displacements(&both.emit()), [-10]);
+    assert!(both.set_switch_targets(1, &[]));
+    let emitted = both.emit();
+    let method = Method::parse(&emitted).unwrap();
+    assert_eq!(method.instructions[1], Instruction::switch(0, Vec::new()));
+    assert!(!both.set_switch_target(1, 0, 4));
+
+    // A case can go to a prefix and not to what the prefix qualifies.
+    let mut both = Differential::parse(&prefixed()).unwrap();
+    assert_eq!(both.insert_switch_before(4, &[1, 3, 4]), Some(5));
+    assert!(!both.set_switch_target(5, 0, 2));
+    assert!(!both.set_switch_targets(5, &[0, 2]));
+    assert_eq!(both.insert_switch_before(4, &[2]), None);
+    assert_eq!(both.insert_switch_after(0, &[2]), None);
+    // Nothing comes between the prefix and its instruction.
+    assert_eq!(both.insert_switch_before(2, &[0]), None);
+    assert_eq!(both.insert_switch_after(1, &[0]), None);
+    both.emit();
+}
+
+#[test]
+fn a_switch_is_inserted_before_and_after_an_instruction() {
+    let original = switched();
+    let mut both = Differential::parse(&original).unwrap();
+    // Before the ret, which the second case of the first switch goes to. The new
+    // switch is at offset 16 and its table ends at offset 29, where the ret is now.
+    assert_eq!(both.insert_switch_before(4, &[0, 4]), Some(5));
+    let emitted = both.emit();
+    assert_eq!(displacements(&emitted), [1, 15, -29, 0]);
+    assert_eq!(max_stack(&emitted), 8);
+    // After the last instruction, with no cases.
+    assert_eq!(both.insert_switch_after(4, &[]), Some(6));
+    let emitted = both.emit();
+    let method = Method::parse(&emitted).unwrap();
+    assert_eq!(
+        method.instructions.last(),
+        Some(&Instruction::switch(0, Vec::new()))
+    );
+    // After an instruction is before the next one.
+    let mut before = Differential::parse(&original).unwrap();
+    let mut after = Differential::parse(&original).unwrap();
+    assert_eq!(before.insert_switch_before(3, &[2, 2, 0]), Some(5));
+    assert_eq!(after.insert_switch_after(2, &[2, 2, 0]), Some(5));
+    assert_eq!(before.emit(), after.emit());
+    // The inserted switch is in the regions of the instruction before it, and what
+    // went to the instruction after it still does.
+    for flag in sampled().0 {
+        let original = guarded(flag);
+        let unedited = clauses(&original_emission(&original));
+        let mut both = Differential::parse(&original).unwrap();
+        assert_eq!(both.insert_switch_before(8, &[0]), Some(9));
+        let emitted = both.emit();
+        assert_eq!(clauses(&emitted), unedited);
+        // The leaves go past the nine bytes of the switch to the ret, and its case goes
+        // back from offset 20 to the first instruction.
+        assert_eq!(displacements(&emitted), [7 + 9, 1 + 9, -20]);
+    }
+}
+
+#[test]
+fn branches_and_cases_are_sent_from_one_instruction_to_another() {
+    // The two leaves of `guarded` go to the ret, instruction 8.
+    let catch = CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE;
+    let original = guarded(catch);
+    let unedited = clauses(&original_emission(&original));
+    let mut both = Differential::parse(&original).unwrap();
+    assert_eq!(both.retarget(8, 7), Some(2));
+    let emitted = both.emit();
+    assert_eq!(displacements(&emitted), [6, 0]);
+    // The regions stay where they are, the one that ends at instruction 7 as well.
+    assert_eq!(clauses(&emitted), unedited);
+    // Nothing goes to the ret now, and what goes to instruction 7 can go there again.
+    assert_eq!(both.retarget(8, 0), Some(0));
+    assert_eq!(both.retarget(7, 7), Some(2));
+    assert_eq!(both.emit(), emitted);
+    assert_eq!(both.retarget(7, 8), Some(2));
+    assert_eq!(both.emit(), original_emission(&original));
+
+    // Each case of a switch is counted, and a branch with it.
+    let mut both = Differential::parse(&switched()).unwrap();
+    assert_eq!(both.retarget(4, 2), Some(1));
+    assert_eq!(displacements(&both.emit()), [1, 0]);
+    assert!(both.set_switch_targets(1, &[3, 3, 3]));
+    assert_eq!(both.insert_branch_before(0, Opcode::BR, 3), Some(5));
+    assert_eq!(both.retarget(3, 0), Some(4));
+    // The branch is five bytes long and the table ends at offset 23.
+    assert_eq!(displacements(&both.emit()), [0, -18, -18, -18]);
+
+    // Not to what a prefix qualifies.
+    let mut both = Differential::parse(&prefixed()).unwrap();
+    assert_eq!(both.retarget(1, 2), None);
+    assert_eq!(both.retarget(1, 4), Some(1));
+    // From offset 2, over the two bytes of the prefix, the five of ldsfld and the pop.
+    assert_eq!(displacements(&both.emit()), [8]);
+}
+
+#[test]
+fn an_instruction_becomes_a_branch_and_keeps_what_went_to_it() {
+    // 0 ldc.i4.0; 1 brtrue.s to 3; 2 ret; 3 ret
+    let code = [
+        Instruction::ldc_i4_0(),
+        Instruction::brtrue_s(1),
+        Instruction::ret(),
+        Instruction::ret(),
+    ];
+    let original = body(&code, &[]);
+    let mut both = Differential::parse(&original).unwrap();
+    // One ret after the others, which both of them then go to.
+    assert!(both.insert_after(3, &[Instruction::ret()]));
+    assert!(both.replace_with_branch(2, Opcode::BR_S, 4));
+    assert!(both.replace_with_branch(3, Opcode::LEAVE_S, 4));
+    let emitted = both.emit();
+    assert_eq!(
+        opcodes(&emitted),
+        [
+            Opcode::LDC_I4_0,
+            Opcode::BRTRUE_S,
+            Opcode::BR_S,
+            Opcode::LEAVE_S,
+            Opcode::RET
+        ]
+    );
+    // The conditional branch still goes to instruction 3, which is the leave now.
+    assert_eq!(displacements(&emitted), [2, 2, 0]);
+    // Each ret may have taken a value, which the branch leaves.
+    assert_eq!(max_stack(&emitted), 10);
+    // A branch can be replaced with a branch, to itself as well.
+    assert!(both.replace_with_branch(1, Opcode::BR, 1));
+    assert_eq!(displacements(&both.emit()), [-5, 2, 0]);
+
+    // Only with a branch, which a switch is not.
+    let mut both = Differential::parse(&original).unwrap();
+    for opcode in [Opcode::NOP, Opcode::SWITCH, Opcode::RET] {
+        assert!(!both.replace_with_branch(0, opcode, 1), "{}", opcode.name);
+    }
+    assert_eq!(both.emit(), original_emission(&original));
+    // Not a prefix, not what it qualifies, and not to what it qualifies.
+    let mut both = Differential::parse(&prefixed()).unwrap();
+    assert!(!both.replace_with_branch(1, Opcode::BR_S, 4));
+    assert!(!both.replace_with_branch(2, Opcode::BR_S, 4));
+    assert!(!both.replace_with_branch(3, Opcode::BR_S, 2));
+    assert_eq!(both.emit(), original_emission(&prefixed()));
+    assert!(both.replace_with_branch(3, Opcode::BR_S, 1));
+    both.emit();
+}
+
+#[test]
+fn a_removed_instruction_hands_what_went_to_it_to_the_next_one() {
+    // The try offset and length, handler offset and length, and filter offset after
+    // each instruction of `guarded` but the last is removed in turn. A region that
+    // started or ended at the instruction starts or ends at the one after it.
+    let expected = [
+        [0, 3, 6, 3, 3],
+        [1, 2, 6, 3, 3],
+        [1, 1, 5, 3, 2],
+        [1, 3, 6, 3, 4],
+        [1, 3, 5, 3, 4],
+        [1, 3, 7, 2, 4],
+        [1, 3, 7, 1, 4],
+        [1, 3, 7, 3, 4],
+    ];
+    for flag in sampled().0 {
+        let original = guarded(flag);
+        let last = |fields: [u32; 5]| {
+            let last = match flag {
+                CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FILTER => fields[4],
+                CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE => 0x0100_0002,
+                _ => 0,
+            };
+            [fields[0], fields[1], fields[2], fields[3], last]
+        };
+        for (at, fields) in expected.into_iter().enumerate() {
+            let mut both = Differential::parse(&original).unwrap();
+            assert!(both.remove_with(at, Incoming::Redirect), "{flag:?} at {at}");
+            assert_eq!(clauses(&both.emit()), [last(fields)], "{flag:?} at {at}");
+            // Without redirection only what nothing refers to can go: the instructions
+            // inside the blocks, and the one in front of the try block.
+            let mut both = Differential::parse(&original).unwrap();
+            let unreferenced = [0, 2, 4, 6].contains(&at);
+            assert_eq!(both.remove_with(at, Incoming::Keep), unreferenced);
+            // It is gone then, or still referred to.
+            assert!(!both.remove(at));
+        }
+        // The leaves go to the ret, which nothing follows.
+        let mut both = Differential::parse(&original).unwrap();
+        assert!(!both.remove_with(8, Incoming::Redirect));
+        assert!(!both.remove_with(8, Incoming::Keep));
+        assert_eq!(both.emit(), original_emission(&original));
+    }
+
+    // Branches and cases follow as well: the brtrue.s that went to instruction 3 goes
+    // to the ret, and so do the cases of the switch.
+    let mut both = Differential::parse(&forked()).unwrap();
+    assert!(both.remove_with(3, Incoming::Redirect));
+    assert_eq!(displacements(&both.emit()), [1]);
+    assert!(both.remove_with(2, Incoming::Redirect));
+    assert_eq!(displacements(&both.emit()), [0]);
+    let mut both = Differential::parse(&switched()).unwrap();
+    assert!(both.remove_with(3, Incoming::Redirect));
+    assert_eq!(displacements(&both.emit()), [1, 1]);
+    // A removed instruction took what it took: the brtrue.s a value.
+    let mut both = Differential::parse(&forked()).unwrap();
+    assert!(both.remove_with(1, Incoming::Redirect));
+    assert_eq!(max_stack(&both.emit()), 9);
+    // A prefix and what it qualifies stay.
+    let mut both = Differential::parse(&prefixed()).unwrap();
+    assert!(!both.remove_with(1, Incoming::Redirect));
+    assert!(!both.remove_with(2, Incoming::Redirect));
+    // The branch to the prefix can go, and then nothing goes to the prefix.
+    assert!(both.remove_with(0, Incoming::Redirect));
+    both.emit();
+}
+
+#[test]
+fn a_block_keeps_its_last_instruction() {
+    let catch = CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE;
+    // try { 0 leave.s } catch { 1 pop; 2 leave.s } 3 ret
+    let code = resolve_leaves(vec![
+        Instruction::leave_s(3),
+        Instruction::pop(),
+        Instruction::leave_s(3),
+        Instruction::ret(),
+    ]);
+    let original = body(&code, &[region(&code, catch, 0..1, 1..3, 0x0100_0002)]);
+    let mut both = Differential::parse(&original).unwrap();
+    // The try block has one instruction.
+    assert!(!both.remove_with(0, Incoming::Redirect));
+    // The handler has two, and then one.
+    assert!(both.remove_with(1, Incoming::Redirect));
+    assert_eq!(clauses(&both.emit()), [[0, 2, 2, 2, 0x0100_0002]]);
+    assert!(!both.remove_with(2, Incoming::Redirect));
+    assert_eq!(clauses(&both.emit()), [[0, 2, 2, 2, 0x0100_0002]]);
+
+    // try { 0 leave.s } filter { 1 endfilter } { 2 pop; 3 leave.s } 4 ret
+    let filter = CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FILTER;
+    let code = resolve_leaves(vec![
+        Instruction::leave_s(4),
+        Instruction::endfilter(),
+        Instruction::pop(),
+        Instruction::leave_s(4),
+        Instruction::ret(),
+    ]);
+    let original = body(&code, &[region(&code, filter, 0..1, 2..4, 1)]);
+    let mut both = Differential::parse(&original).unwrap();
+    // The filter has one instruction, although its handler has more.
+    assert!(!both.remove_with(1, Incoming::Redirect));
+    assert!(both.remove_with(2, Incoming::Redirect));
+    assert_eq!(clauses(&both.emit()), [[0, 2, 4, 2, 2]]);
+
+    // A handler that runs to the end of the body: nop in a try block; ret; pop; rethrow
+    let code = [
+        Instruction::nop(),
+        Instruction::ret(),
+        Instruction::pop(),
+        Instruction::rethrow(),
+    ];
+    let original = body(&code, &[region(&code, catch, 0..1, 2..4, 0x0100_0002)]);
+    let mut both = Differential::parse(&original).unwrap();
+    assert!(!both.remove_with(0, Incoming::Redirect));
+    assert!(both.remove_with(2, Incoming::Redirect));
+    assert_eq!(clauses(&both.emit()), [[0, 1, 2, 2, 0x0100_0002]]);
+    // The last instruction is all that the handler has now.
+    assert!(!both.remove_with(3, Incoming::Redirect));
+    // Nothing refers to the last instruction of a handler that has another, so it can
+    // go either way, and the handler still ends where the body does.
+    let mut both = Differential::parse(&original).unwrap();
+    assert!(both.remove_with(3, Incoming::Keep));
+    assert_eq!(clauses(&both.emit()), [[0, 1, 2, 1, 0x0100_0002]]);
+}
+
+#[test]
+fn the_editor_says_where_control_goes() {
+    let mut editor = MethodEditor::parse(&switched()).unwrap();
+    let labels: Vec<_> = editor.labels().collect();
+    assert_eq!(editor.branch_target(labels[1]), None);
+    assert_eq!(
+        editor.switch_targets(labels[1]),
+        Some(&[labels[3], labels[4]][..])
+    );
+    assert_eq!(editor.switch_targets(labels[0]), None);
+    assert_eq!(editor.incoming(labels[3]), [labels[1]]);
+    assert!(editor.incoming(labels[2]).is_empty());
+    // A branch before the switch to where its first case goes.
+    let branch = editor
+        .insert_branch_before(labels[1], Opcode::BR_S, labels[3])
+        .unwrap();
+    assert_eq!(editor.branch_target(branch), Some(labels[3]));
+    assert_eq!(editor.switch_targets(branch), None);
+    // In the order of the body, and a switch once for all its cases.
+    editor
+        .set_switch_targets(labels[1], [labels[3], labels[3]])
+        .unwrap();
+    assert_eq!(editor.incoming(labels[3]), [branch, labels[1]]);
+    assert!(editor.incoming(labels[4]).is_empty());
+    // A removed instruction goes nowhere and nothing goes to it.
+    editor.remove(branch).unwrap();
+    assert_eq!(editor.branch_target(branch), None);
+    assert!(editor.incoming(branch).is_empty());
+    assert_eq!(editor.incoming(labels[3]), [labels[1]]);
+    // Regions are not listed: the try block of `guarded` starts at instruction 1.
+    let catch = CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE;
+    let editor = MethodEditor::parse(&guarded(catch)).unwrap();
+    let labels: Vec<_> = editor.labels().collect();
+    assert!(editor.incoming(labels[1]).is_empty());
+    assert_eq!(editor.incoming(labels[8]), [labels[2], labels[6]]);
+    assert_eq!(editor.branch_target(labels[2]), Some(labels[8]));
+}
+
 /// The body that the editor emits for `body` when nothing is edited.
 fn original_emission(body: &[u8]) -> Vec<u8> {
     Differential::parse(body).unwrap().emit()
@@ -1344,6 +1832,9 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
     // How often a policy sent a branch or a switch case, or a region boundary, somewhere
     // else than the detached insertion did.
     let (mut redirected, mut rejoined) = (0, 0);
+    // How many branches and cases were retargeted, how many referenced instructions were
+    // removed with what referred to them, and how many branches and switches were edited.
+    let (mut retargeted, mut handed_over, mut branches, mut switches) = (0, 0, 0, 0);
     for line in manifest.lines().filter(|line| !line.starts_with('#')) {
         let name = line.split_whitespace().next().unwrap();
         let original = std::fs::read(directory.join(format!("{name}.bin"))).unwrap();
@@ -1439,6 +1930,43 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
                 assert_eq!(branch.is_some(), both.count() > count);
                 both.emit();
             }
+            // Edits of where control goes, each on a body of its own.
+            let target = (at + count / 2) % count;
+            let mut both = parse();
+            retargeted += both.retarget(at, target).unwrap_or(0);
+            both.emit();
+            let mut both = parse();
+            let unreferenced = parse().remove(at);
+            if both.remove_with(at, Incoming::Redirect) {
+                handed_over += usize::from(!unreferenced);
+            } else {
+                // Redirection only ever lets more be removed.
+                assert!(!unreferenced, "{name} at {at}");
+            }
+            both.emit();
+            for opcode in [Opcode::BR_S, Opcode::LEAVE] {
+                let mut both = parse();
+                both.replace_with_branch(at, opcode, target);
+                both.emit();
+            }
+            let mut both = parse();
+            if both.set_branch_target(at, 0) {
+                branches += 1;
+                assert!(both.set_branch_opcode(at, Opcode::BGE_UN_S));
+                both.set_branch_target(at, target);
+            }
+            both.emit();
+            let mut both = parse();
+            if both.set_switch_targets(at, &[0, at, 0]) {
+                switches += 1;
+                assert!(both.set_switch_target(at, 2, at));
+                both.set_switch_target(at, 0, target);
+            }
+            both.emit();
+            let mut both = parse();
+            both.insert_switch_before(at, &[target, 0]);
+            both.insert_switch_after(at, &[]);
+            both.emit();
         }
         // Many edits to one editor, checked as they accumulate.
         let mut both = parse();
@@ -1478,6 +2006,26 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
             if at % 13 == 6 {
                 both.insert_branch_after(at, Opcode::BR, at * 3 % count);
             }
+            // Edits of where control goes.
+            if at % 8 == 3 {
+                both.retarget(at, at * 5 % count);
+            }
+            if at % 6 == 1 {
+                both.set_branch_target(at, at * 11 % count);
+                both.set_branch_opcode(at, Opcode::BLE);
+            }
+            if at % 10 == 7 {
+                both.remove_with(at, Incoming::Redirect);
+            }
+            if at % 12 == 9 {
+                both.replace_with_branch(at, Opcode::BR_S, at * 3 % count);
+            }
+            if at % 14 == 11
+                && let Some(inserted) = both.insert_switch_before(at, &[at, 0])
+            {
+                both.set_switch_targets(inserted, &[0, at * 2 % count, at]);
+                both.set_switch_target(inserted, 1, 0);
+            }
             if at % 4 == 0 {
                 both.emit();
             }
@@ -1492,6 +2040,10 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
         ("probed", probed),
         ("redirected a branch to", redirected),
         ("moved a region boundary to", rejoined),
+        ("retargeted a branch to", retargeted),
+        ("handed what went to it over from", handed_over),
+        ("changed the branch at", branches),
+        ("changed the switch at", switches),
     ] {
         assert!(reached > 0, "no edit {what} an instruction");
     }

@@ -43,8 +43,12 @@ pub enum ErrorKind {
     /// would replace or remove one of the two.
     SplitPrefix,
     /// An instruction cannot be removed while a branch, a switch or an exception region
-    /// refers to it.
+    /// refers to it and the reference cannot move to the instruction after it.
     ReferencedLabel,
+    /// An edit of a branch was given the label of an instruction that is not a branch,
+    /// or an edit of a switch the label of one that is not a switch or the number of a
+    /// case that the switch does not have.
+    NotBranch,
 }
 
 impl ErrorKind {
@@ -68,6 +72,7 @@ impl fmt::Display for ErrorKind {
             Self::UnknownLabel => "label of another editor or of a removed instruction",
             Self::SplitPrefix => "edit of a prefix and the instruction it qualifies",
             Self::ReferencedLabel => "removal of an instruction that is referred to",
+            Self::NotBranch => "not a branch, not a switch or not a case of the switch",
             Self::InvalidCilOpcode => "unknown or unsupported opcode",
             Self::InvalidSignature => "truncated, malformed or unsupported signature",
             Self::CodeSize => "size, instruction index or displacement out of range",
