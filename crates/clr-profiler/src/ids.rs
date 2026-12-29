@@ -73,12 +73,20 @@ id! {
     ClassId
 }
 id! {
+    /// A CLR `EVENTPIPE_PROVIDER`, identifying an EventPipe provider.
+    EventPipeProviderId
+}
+id! {
     /// A CLR `FunctionID`, identifying a loaded method.
     FunctionId
 }
 id! {
     /// A CLR `ModuleID`, identifying a loaded module.
     ModuleId
+}
+id! {
+    /// A CLR `ThreadID`, identifying a thread that the runtime knows.
+    ThreadId
 }
 id! {
     /// A CLR `ObjectID`, identifying a managed object only for the duration of the callback that delivered it.

@@ -19,6 +19,12 @@ pub(crate) fn covers(profiler: &str) -> bool {
             | "entry-exit-profiler"
             | "assembly-loader-profiler"
             | "coverage-profiler"
+            | "handle-profiler"
+            | "eventpipe-profiler"
+            | "allocation-sampling-profiler"
+            | "attach-profiler"
+            | "enter-leave-profiler"
+            | "cpu-sampling-profiler"
     )
 }
 
@@ -47,6 +53,20 @@ pub(crate) fn verify(profiler: &str, mode: &str, output: &str) -> Check {
         }
         ("assembly-loader-profiler", _) => assembly_loader(output, LoaderMode::parse(mode)?),
         ("coverage-profiler", "success") => coverage(output),
+        ("handle-profiler", "success") => handles(output, true),
+        ("handle-profiler", "unprofiled") => handles(output, false),
+        ("eventpipe-profiler", "success") => event_pipe(output, true),
+        ("eventpipe-profiler", "unprofiled") => event_pipe(output, false),
+        ("allocation-sampling-profiler", "success") => allocation_sampling(output, false),
+        ("allocation-sampling-profiler", "ticks") => allocation_sampling(output, true),
+        ("attach-profiler", "success") => attach(output, Attach::Loaded),
+        ("attach-profiler", "unattached") => attach(output, Attach::NotAsked),
+        ("attach-profiler", "refused") => attach(output, Attach::Refused),
+        ("enter-leave-profiler", "success") => enter_leave(output, Some("with-info")),
+        ("enter-leave-profiler", "fast") => enter_leave(output, Some("fast")),
+        ("enter-leave-profiler", "unprofiled") => enter_leave(output, None),
+        ("cpu-sampling-profiler", "success") => cpu_sampling(output, true),
+        ("cpu-sampling-profiler", "unprofiled") => cpu_sampling(output, false),
         _ => Err(format!("no {mode:?} oracle for {profiler}")),
     }
 }
@@ -922,6 +942,542 @@ fn counts(line: &str, name: &str, separator: char) -> Check<Vec<u64>> {
         .collect()
 }
 
+/// What the runtime of the attach fixture was asked for.
+#[derive(Clone, Copy, PartialEq)]
+enum Attach {
+    /// The attach example twice: one that detaches, then one that stays.
+    Loaded,
+    /// Nothing: the fixture runs without a profiler.
+    NotAsked,
+    /// A profiler that does not attach, which the runtime turns away each time.
+    Refused,
+}
+
+/// Dynamic attach and detach: the fixture throws some marker exceptions, and then
+/// twice says that it is ready, waits, allocates and throws some more. The driver
+/// asks the runtime for a profiler each time that the fixture is ready, and prints
+/// the answer.
+///
+/// The first profiler is asked to detach when it has seen the exceptions of a round.
+/// It sees exactly those, and samples of what was allocated before them, stops its
+/// session, asks to be detached, is told that it is, and is released. The fixture
+/// then waits for its library to be unloaded, which Windows does at once. The second
+/// profiler is attached to the same process after that, sees exactly the exceptions
+/// of the second round and stays until the fixture exits.
+///
+/// A fixture without a profiler, and one whose runtime turns the profiler away, run
+/// as the fixture does alone.
+///
+/// The fixture allocates 20 MB in each round and the runtime samples once in every
+/// 100 KB on average, so some 200 samples are expected and none is not a matter of
+/// chance.
+fn attach(output: &str, mode: Attach) -> Check {
+    const ROUNDS: usize = 2;
+    let all = |prefix: &str| -> Vec<(usize, &str)> {
+        output
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.starts_with(prefix))
+            .collect()
+    };
+    let exactly = |prefix: &str, count: usize| -> Check<Vec<(usize, &str)>> {
+        let found = all(prefix);
+        ensure(found.len() == count, || {
+            format!(
+                "expected exactly {count} {prefix} lines, not {}",
+                found.len()
+            )
+        })?;
+        Ok(found)
+    };
+    let number = |line: &str, name: &str| -> Check<u64> {
+        match counts(line, name, ',')?[..] {
+            [count] => Ok(count),
+            _ => Err(format!("{name} of {line:?} is not one count")),
+        }
+    };
+    let says = |line: &str, field: &str| line.split(' ').any(|part| part == field);
+    let ascending = |lines: &[usize]| lines.windows(2).all(|pair| pair[0] < pair[1]);
+
+    // The fixture: ready, then at work, twice.
+    let ready = exactly(crate::attach::READY, ROUNDS)?;
+    let rounds = exactly("ATTACH_ROUND ", ROUNDS)?;
+    let (finished, fixture) = exactly("ATTACH_FIXTURE ", 1)?[0];
+    ensure(
+        number(fixture, "before")? > 0 && number(fixture, "rounds")? == ROUNDS as u64,
+        || format!("the fixture did not throw first and then run its rounds: {fixture:?}"),
+    )?;
+    ensure(
+        ascending(&[ready[0].0, rounds[0].0, ready[1].0, rounds[1].0, finished]),
+        || "the fixture was not ready before each of its rounds".into(),
+    )?;
+    let mut after = 0;
+    let mut libraries = Vec::new();
+    for (index, (_, round)) in rounds.iter().enumerate() {
+        ensure(
+            says(ready[index].1, &format!("round={}", index + 1))
+                && says(round, &format!("round={}", index + 1)),
+            || format!("the rounds of the fixture are out of order: {round:?}"),
+        )?;
+        after = number(round, "after")?;
+        ensure(
+            after > 0 && number(round, "allocated")? >= 10_000_000,
+            || format!("the fixture threw or allocated too little in a round: {round:?}"),
+        )?;
+        libraries.push(number(round, "profiler_libraries")?);
+    }
+    let answers = all(crate::attach::RESPONSE);
+    if mode != Attach::Loaded {
+        // Nothing of a profiler ran, and the fixture never waited for an unload.
+        absent(output, "SDK_")?;
+        absent(output, crate::attach::UNLOADED)?;
+        if mode == Attach::NotAsked {
+            ensure(answers.is_empty(), || {
+                "the runtime answered a request that was not made".to_owned()
+            })?;
+            return ensure(libraries == [0, 0], || {
+                format!("a profiler library is loaded without a request: {libraries:?}")
+            });
+        }
+        // CORPROF_E_PROFILER_NOT_ATTACHABLE, each time while the fixture waited.
+        ensure(
+            answers.len() == ROUNDS
+                && answers
+                    .iter()
+                    .all(|(_, answer)| says(answer, "hresult=0x80131368")),
+            || format!("the runtime did not turn the profiler away as not attachable: {answers:?}"),
+        )?;
+        ensure(
+            ascending(&[
+                ready[0].0,
+                answers[0].0,
+                rounds[0].0,
+                ready[1].0,
+                answers[1].0,
+                rounds[1].0,
+            ]),
+            || "the runtime did not answer while the fixture waited".into(),
+        )?;
+        // Windows unloads the library at once; elsewhere it may stay mapped.
+        return ensure(
+            libraries
+                .iter()
+                .all(|count| *count == 0 || (!cfg!(windows) && *count == 1)),
+            || format!("the library of the profiler that was turned away stayed: {libraries:?}"),
+        );
+    }
+
+    // The runtime attached both profilers while the fixture waited.
+    ensure(
+        answers.len() == ROUNDS
+            && answers
+                .iter()
+                .all(|(_, answer)| says(answer, "hresult=0x00000000")),
+        || format!("the runtime did not attach both profilers: {answers:?}"),
+    )?;
+    ensure(
+        ascending(&[
+            ready[0].0,
+            answers[0].0,
+            rounds[0].0,
+            ready[1].0,
+            answers[1].0,
+            rounds[1].0,
+        ]),
+        || "the runtime did not answer while the fixture waited".into(),
+    )?;
+
+    // Each profiler was created for attach and told that the attach was complete
+    // before the fixture went on. The fixture is let go only after the runtime has
+    // answered, so the runtime answered after it told the profiler. The line of an
+    // answer is where the driver had read to when the answer came, which can be
+    // before what the profiler had printed by then.
+    let initialized = exactly("SDK_INITIALIZED ", ROUNDS)?;
+    let completed = exactly("SDK_ATTACH_COMPLETE", ROUNDS)?;
+    let (requested, request) = exactly("SDK_DETACH_REQUESTED ", 1)?[0];
+    let (detached, first) = exactly("SDK_DETACHED ", 1)?[0];
+    let (released, _) = exactly(crate::attach::RELEASED, 1)?[0];
+    let (unloaded, unload) = exactly(crate::attach::UNLOADED, 1)?[0];
+    let (stopped, second) = exactly("SDK_SHUTDOWN ", 1)?[0];
+    for ((_, profiler), detach_after) in initialized.iter().zip([
+        format!("detach_after=Some({after})"),
+        "detach_after=None".to_owned(),
+    ]) {
+        ensure(
+            says(profiler, "attached=true")
+                && says(profiler, &detach_after)
+                && says(profiler, "startup_only_refused=true")
+                && says(profiler, "session=true"),
+            || format!("a profiler was not initialized for attach as asked: {profiler:?}"),
+        )?;
+    }
+    ensure(
+        ascending(&[ready[0].0, initialized[0].0, completed[0].0, rounds[0].0]),
+        || "the first profiler was not attached while the fixture waited".into(),
+    )?;
+
+    // The first profiler stopped its session and asked to be detached after the
+    // attach, the runtime told it and released it, and the fixture waited for the
+    // library to go, all before the second profiler was attached.
+    ensure(
+        says(request, "stopped=Some(Ok(()))") && says(request, "requested=Ok(())"),
+        || format!("the first profiler could not ask to be detached: {request:?}"),
+    )?;
+    ensure(
+        ascending(&[
+            completed[0].0,
+            requested,
+            detached,
+            released,
+            unloaded,
+            initialized[1].0,
+            completed[1].0,
+            rounds[1].0,
+            finished,
+            stopped,
+        ]) && ready[1].0 < unloaded,
+        || "the first profiler was not gone before the second was attached".into(),
+    )?;
+    let gone = number(unload, "profiler_libraries")?;
+    ensure(gone == 0 || (!cfg!(windows) && gone == 1), || {
+        format!("the library of the detached profiler stayed: {unload:?}")
+    })?;
+    ensure(libraries[1] == 1, || {
+        format!(
+            "the library of the second profiler is not loaded: {:?}",
+            rounds[1].1
+        )
+    })?;
+
+    // Each profiler saw the exceptions of its own round and nothing of what came
+    // before it was attached, completed its attach once, and was delivered samples
+    // of what its round allocated: at most one for each 80 bytes.
+    for (name, counts) in [("first", first), ("second", second)] {
+        let (markers, exceptions) = (number(counts, "markers")?, number(counts, "exceptions")?);
+        ensure(markers == after && exceptions >= markers, || {
+            format!("the {name} profiler saw {markers} of the {after} exceptions of its round")
+        })?;
+        ensure(number(counts, "attach_completions")? == 1, || {
+            format!("the attach of the {name} profiler was not completed exactly once")
+        })?;
+        let samples = number(counts, "samples")?;
+        ensure(samples > 0 && samples <= 20_000_000 / 80, || {
+            format!("the session of the {name} profiler delivered {samples} samples")
+        })?;
+    }
+    Ok(())
+}
+
+/// Enter and leave hooks: the fixture calls each function of one type a known number
+/// of times, and says how often. The profiler has the runtime compile the functions
+/// of that type, and of a type that the fixture emits, with calls of its hooks, and
+/// counts the calls for each function.
+///
+/// A function that returns calls the enter and the leave hook once for each call. One
+/// that an exception leaves calls no leave hook, and one that leaves by a tail call
+/// calls the tail-call hook in its place. A function of any other type calls no hook.
+/// The fixture also checks the results of its calls, which a hook that disturbed a
+/// register would change.
+///
+/// `path` is how the profiler says that the code reaches its hooks: through a helper
+/// of the runtime, or by itself through the stubs of the SDK, with the same counts.
+/// Without a profiler there is none.
+fn enter_leave(output: &str, path: Option<&str>) -> Check {
+    let line = |prefix: &str| -> Check<&str> {
+        let mut found = output.lines().filter(|line| line.starts_with(prefix));
+        match (found.next(), found.next()) {
+            (Some(line), None) => Ok(line),
+            _ => Err(format!("expected exactly one {prefix} line")),
+        }
+    };
+    let number = |line: &str, name: &str| -> Check<u64> {
+        match counts(line, name, ',')?[..] {
+            [count] => Ok(count),
+            _ => Err(format!("{name} of {line:?} is not one count")),
+        }
+    };
+    let fixture = line("ENTER_LEAVE_FIXTURE ")?;
+    ensure(fixture.ends_with(" results_ok=True"), || {
+        format!("the calls of the fixture returned something else: {fixture:?}")
+    })?;
+    let called = |name: &str| -> Check<u64> {
+        let calls = number(fixture, name)?;
+        ensure(calls > 0, || format!("the fixture made no {name} calls")).map(|()| calls)
+    };
+    let (thrown, throwing, tail) = (called("thrown")?, called("throwing")?, called("tail")?);
+    ensure(thrown < throwing, || {
+        format!("the fixture threw from every call: {fixture:?}")
+    })?;
+    called("unhooked")?;
+    let Some(path) = path else {
+        return absent(output, "SDK_");
+    };
+    // What each function of the two types calls: the enter, leave and tail-call hooks.
+    let expected = [
+        ("EnterLeaveWork.Add", [called("add")?, called("add")?, 0]),
+        ("EnterLeaveWork.Mix", [called("mix")?, called("mix")?, 0]),
+        ("EnterLeaveWork.Wide", [called("wide")?, called("wide")?, 0]),
+        (
+            "EnterLeaveWork.Split",
+            [called("split")?, called("split")?, 0],
+        ),
+        (
+            "EnterLeaveWork.Scale",
+            [called("scale")?, called("scale")?, 0],
+        ),
+        (
+            "EnterLeaveWork.Halve",
+            [called("halve")?, called("halve")?, 0],
+        ),
+        (
+            "EnterLeaveWork.Catching",
+            [called("catching")?, called("catching")?, 0],
+        ),
+        ("EnterLeaveWork.Throwing", [throwing, throwing - thrown, 0]),
+        (
+            "EnterLeaveWork.Descend",
+            [called("descend")?, called("descend")?, 0],
+        ),
+        ("EnterLeaveEmitted.TailCaller", [tail, 0, tail]),
+        ("EnterLeaveEmitted.TailTarget", [tail, tail, 0]),
+    ];
+    let hooks: Vec<&str> = output
+        .lines()
+        .filter(|line| line.starts_with("SDK_HOOKS "))
+        .collect();
+    for (function, calls) in expected {
+        let field = format!("function={function}");
+        let mut found = hooks
+            .iter()
+            .filter(|line| line.split(' ').any(|part| part == field));
+        let (Some(counted), None) = (found.next(), found.next()) else {
+            return Err(format!("expected exactly one SDK_HOOKS line of {function}"));
+        };
+        let seen = [
+            number(counted, "enter")?,
+            number(counted, "leave")?,
+            number(counted, "tail_call")?,
+        ];
+        ensure(seen == calls, || {
+            format!("{function} called its hooks {seen:?} times, expected {calls:?}")
+        })?;
+    }
+    ensure(hooks.len() == expected.len(), || {
+        format!(
+            "{} functions called the hooks, expected {}",
+            hooks.len(),
+            expected.len()
+        )
+    })?;
+    let started = line("SDK_INITIALIZED ")?;
+    ensure(started.ends_with(&format!(" path={path}")), || {
+        format!("the profiler did not set its hooks on the {path} path: {started:?}")
+    })?;
+    let summary = line("SDK_SHUTDOWN ")?;
+    ensure(number(summary, "hooked")? == expected.len() as u64, || {
+        format!("the profiler hooked other functions: {summary:?}")
+    })?;
+    // The functions of the fixture's program and of the framework that were compiled.
+    ensure(number(summary, "skipped")? > 0, || {
+        format!("the profiler was asked about no other function: {summary:?}")
+    })?;
+    ensure(number(summary, "stray")? == 0, || {
+        format!("a function that the profiler left alone called a hook: {summary:?}")
+    })
+}
+
+/// Allocation sampling: the fixture allocates a known number of objects of two types,
+/// one on the small object heap and one on the large, and says how many bytes the
+/// runtime counted for each, which does not come from events. The profiler says what
+/// the samples that name each type add up to.
+///
+/// A randomized sample is a matter of chance. With some 1500 samples of the small type
+/// and some 300 of the large, the estimate is within 3 percent of the truth two times
+/// in three, and a fifth away from it is eight standard deviations: a bound that a
+/// correct reader does not fail and that a wrong field or a wrong weight does not meet.
+/// The ticks are not chance, and get the same bound.
+fn allocation_sampling(output: &str, ticks: bool) -> Check {
+    let line = |prefix: &str| -> Check<&str> {
+        let mut found = output.lines().filter(|line| line.starts_with(prefix));
+        match (found.next(), found.next()) {
+            (Some(line), None) => Ok(line),
+            _ => Err(format!("expected exactly one {prefix} line")),
+        }
+    };
+    let number = |line: &str, name: &str| -> Check<u64> {
+        match counts(line, name, ',')?[..] {
+            [count] => Ok(count),
+            _ => Err(format!("{name} of {line:?} is not one count")),
+        }
+    };
+    let says = |line: &str, field: &str| line.split(' ').any(|part| part == field);
+    present(output, "SDK_INITIALIZED")?;
+    present(output, "event_pipe=true")?;
+    present(
+        output,
+        if ticks {
+            "sampling=ticks"
+        } else {
+            "sampling=randomized"
+        },
+    )?;
+    let fixture = line("ALLOCATION_FIXTURE ")?;
+    for (name, kind) in [("small", "kinds=SMALL"), ("large", "kinds=LARGE")] {
+        let objects = number(fixture, name)?;
+        let bytes = number(fixture, &format!("{name}_bytes"))?;
+        ensure(objects > 0 && bytes >= objects, || {
+            format!("the fixture allocated nothing of the {name} type: {fixture:?}")
+        })?;
+        let samples = line(&format!("SDK_ALLOCATION_SAMPLES type={name} "))?;
+        // Every sample of a type is on the heap of the type and names one class.
+        ensure(
+            number(samples, "samples")? > 0
+                && says(samples, kind)
+                && number(samples, "other_classes")? == 0,
+            || format!("{samples:?} is not samples of one {name} type"),
+        )?;
+        // The objects of a type have one size, which the collector may pad by a few
+        // bytes on the large object heap: the size times the number of objects is
+        // what the runtime counted, to one part in a thousand.
+        let (smallest, largest) = (number(samples, "smallest")?, number(samples, "largest")?);
+        ensure(
+            smallest <= largest
+                && (smallest * objects) as f64 >= bytes as f64 * 0.999
+                && (largest * objects) as f64 <= bytes as f64 * 1.001,
+            || format!("the sizes of {samples:?} are not those of {fixture:?}"),
+        )?;
+        let estimated = number(samples, "estimated")? as f64;
+        ensure(
+            estimated >= bytes as f64 * 0.8 && estimated <= bytes as f64 * 1.2,
+            || format!("{samples:?} does not estimate the {bytes} bytes of {fixture:?}"),
+        )?;
+    }
+    // The runtime writes one kind of sample or the other, and each was read.
+    let total = line("SDK_SHUTDOWN ")?;
+    let (randomized, ticked) = (number(total, "randomized")?, number(total, "ticks")?);
+    ensure(
+        number(total, "errors")? == 0
+            && if ticks {
+                randomized == 0 && ticked > 0
+            } else {
+                randomized > 0 && ticked == 0
+            },
+        || format!("{total:?} is not the samples that were asked for"),
+    )?;
+    let counted: u64 = ["small", "large", "other"]
+        .iter()
+        .map(|name| {
+            line(&format!("SDK_ALLOCATION_SAMPLES type={name} "))
+                .and_then(|samples| number(samples, "samples"))
+        })
+        .sum::<Check<u64>>()?;
+    ensure(counted == randomized + ticked, || {
+        format!("the samples by type do not add up to {total:?}")
+    })
+}
+
+/// Thread samples: the fixture says how long one thread spent the processor in one
+/// function while another waited, and the profiler says what the samples of the
+/// runtime found.
+///
+/// The number of samples depends on the machine, so the bounds on it are loose. What
+/// the samples say does not: the function that spends the processor is the one that
+/// the most samples find a thread running in, its caller is in every one of those
+/// stacks, and the thread that waits is found waiting.
+fn cpu_sampling(output: &str, profiled: bool) -> Check {
+    let line = |prefix: &str| -> Check<&str> {
+        let mut found = output.lines().filter(|line| line.starts_with(prefix));
+        match (found.next(), found.next()) {
+            (Some(line), None) => Ok(line),
+            _ => Err(format!("expected exactly one {prefix} line")),
+        }
+    };
+    let number = |line: &str, name: &str| -> Check<u64> {
+        match counts(line, name, ',')?[..] {
+            [count] => Ok(count),
+            _ => Err(format!("{name} of {line:?} is not one count")),
+        }
+    };
+    let fixture = line("CPU_SAMPLING_FIXTURE ")?;
+    let (spun, asked) = (number(fixture, "spin_ms")?, number(fixture, "asked_ms")?);
+    ensure(
+        asked > 0 && spun >= asked && fixture.ends_with(" checksum_ok=True"),
+        || format!("the fixture did not spin for the time that it was asked to: {fixture:?}"),
+    )?;
+    if !profiled {
+        return absent(output, "SDK_");
+    }
+    present(output, "SDK_INITIALIZED")?;
+    present(output, "event_pipe=true")?;
+
+    let function = |name: &str| -> Check<(u64, u64, u64)> {
+        let samples = line(&format!("SDK_CPU_SAMPLES function=CpuSamplingWork.{name} "))?;
+        let (own, total, waiting) = (
+            number(samples, "own")?,
+            number(samples, "total")?,
+            number(samples, "waiting")?,
+        );
+        ensure(own <= total && waiting <= total, || {
+            format!("{samples:?} counts a sample more than once")
+        })?;
+        Ok((own, total, waiting))
+    };
+    let (spin, spin_total, _) = function("Spin")?;
+    let (drive, drive_total, _) = function("Drive")?;
+    let (idle, idle_total, idle_waiting) = function("Idle")?;
+
+    // The runtime sleeps for a millisecond between two rounds of samples, so there is
+    // at most one round for each millisecond, and a machine that is busy takes fewer.
+    ensure(spin >= 50 && spin <= spun * 2, || {
+        format!("{spin} samples do not show {spun} ms in the function that spins")
+    })?;
+    let top = line("SDK_CPU_TOP ")?;
+    ensure(
+        top == format!("SDK_CPU_TOP function=CpuSamplingWork.Spin own={spin}"),
+        || format!("the function that spins is not where the processor went: {top:?}"),
+    )?;
+    // The caller is in the stack of every sample that the function that spins is in,
+    // and is itself where the thread is for an instant at most.
+    ensure(
+        drive_total >= spin_total && spin_total >= spin && drive * 20 <= spin,
+        || {
+            format!(
+                "the caller of the function that spins is not in its stacks: {drive_total} of {spin_total}"
+            )
+        },
+    )?;
+    // The thread that waits is sampled as often as the one that runs, is found
+    // outside managed code, and takes none of the processor.
+    ensure(
+        idle_total >= 50 && idle_waiting * 10 >= idle_total * 9 && idle * 20 <= spin,
+        || format!("the thread that waits was not found waiting: {idle_waiting} of {idle_total}"),
+    )?;
+
+    let total = line("SDK_SHUTDOWN ")?;
+    let count = |name: &str| number(total, name);
+    let (samples, frames) = (count("samples")?, count("frames")?);
+    ensure(
+        count("errors")? == 0
+            && count("threads")? >= 2
+            && count("managed")? + count("external")? <= samples
+            && samples >= spin_total + idle_total,
+        || format!("{total:?} is not the samples of two threads"),
+    )?;
+    // Every sample is delivered by the one sampling thread of the runtime, while the
+    // runtime says that it is suspended.
+    ensure(
+        count("deliverers")? == 1 && count("suspended")? == samples && count("running")? == 0,
+        || format!("{total:?} has samples from outside a suspension of the sampling thread"),
+    )?;
+    // A stack has at least one frame and at most the 100 that the runtime keeps, and
+    // its frames are in functions. A stack that is read past its end is mostly words
+    // that are in no function.
+    ensure(
+        frames >= samples && frames <= samples * 100 && count("unresolved")? * 2 <= frames,
+        || format!("{total:?} has stacks that are not made of frames"),
+    )
+}
+
 /// Branch coverage: the profiler says which instructions it gave edge probes and how it
 /// numbered the edges, the fixture says how often each numbered edge was taken, and the
 /// fixture also says how often its source goes each way, which it works out from its
@@ -1050,6 +1606,209 @@ fn coverage(output: &str) -> Check {
 }
 
 /// Loading comes from injected IL: the fixture has no helper reference or hook.
+/// The handle example against what the fixture saw of its own objects.
+///
+/// The fixture refers to its objects only weakly, so the ones that outlive a collection
+/// are the ones that a handle of the profiler keeps: every strongly held and pinned one,
+/// until the profiler destroys its handles, and none without a profiler.
+fn handles(output: &str, profiled: bool) -> Check {
+    let line = |prefix: &str| -> Check<&str> {
+        let mut found = output.lines().filter(|line| line.starts_with(prefix));
+        match (found.next(), found.next()) {
+            (Some(line), None) => Ok(line),
+            _ => Err(format!("expected exactly one {prefix} line")),
+        }
+    };
+    // How many of the objects that a line counts under a name are alive, and of how many.
+    let alive = |line: &str, name: &str| -> Check<(u64, u64)> {
+        match counts(line, name, '/')?[..] {
+            [alive, all] if alive <= all && all > 0 => Ok((alive, all)),
+            _ => Err(format!("{name} of {line:?} is not a count of some objects")),
+        }
+    };
+    let number = |line: &str, name: &str| -> Check<u64> {
+        match counts(line, name, ',')?[..] {
+            [count] => Ok(count),
+            _ => Err(format!("{name} of {line:?} is not one count")),
+        }
+    };
+    let held = line("HANDLE_FIXTURE_HELD ")?;
+    let released = line("HANDLE_FIXTURE_RELEASED ")?;
+    let (weak, strong, pinned) = (
+        alive(held, "weak")?,
+        alive(held, "strong")?,
+        alive(held, "pinned")?,
+    );
+    let after = (alive(released, "strong")?, alive(released, "pinned")?);
+    ensure(after.0.0 == 0 && after.1.0 == 0, || {
+        format!("objects outlived the handles of the profiler: {released:?}")
+    })?;
+    if !profiled {
+        absent(output, "SDK_")?;
+        return ensure(weak.0 == 0 && strong.0 == 0 && pinned.0 == 0, || {
+            format!("objects outlived a collection without a profiler: {held:?}")
+        });
+    }
+    ensure(
+        weak.0 == 0 && strong.0 == strong.1 && pinned.0 == pinned.1,
+        || format!("the handles did not hold what their kinds say: {held:?}"),
+    )?;
+
+    // The profiler saw the same through its handles, and read every live object again.
+    let seen = line("SDK_HANDLES_HELD ")?;
+    for (name, expected) in [("weak", weak), ("strong", strong), ("pinned", pinned)] {
+        ensure(alive(seen, name)? == expected, || {
+            format!("{seen:?} differs from {held:?} in {name}")
+        })?;
+    }
+    ensure(
+        number(seen, "same")? == strong.0 + pinned.0 && number(seen, "pinned_moved")? == 0,
+        || format!("{seen:?} did not read each live object where its handle says"),
+    )?;
+    present(output, "SDK_INITIALIZED")?;
+    present(output, "object_handles=true")?;
+
+    // The thread of the profiler destroyed every handle, used one of its own until
+    // shutdown, and only until then. The runtime reported handles, and none of them from
+    // inside a call that made one.
+    let shutdown = line("SDK_SHUTDOWN ")?;
+    ensure(
+        number(shutdown, "destroyed")? == weak.1 + strong.1 + pinned.1
+            && number(shutdown, "errors")? == 0,
+        || format!("{shutdown:?} is not every handle of {held:?}"),
+    )?;
+    ensure(
+        number(shutdown, "polls")? > 0
+            && shutdown.contains(" watched_alive=true ")
+            && shutdown.contains(" after_shutdown=Shutdown ")
+            && number(shutdown, "notified")? > 0
+            && number(shutdown, "reentered")? == 0,
+        || format!("{shutdown:?} is not a handle that was used until shutdown and refused after"),
+    )
+}
+
+/// The EventPipe example against what the fixture wrote and read.
+///
+/// The fixture writes events from an event source of its own, which a session of the
+/// profiler listens to. For each one that reaches it the profiler writes two events of
+/// its own provider, which the fixture reads through a session on the diagnostics port
+/// of the runtime, with the reader that `dotnet-trace` uses, and compares value by value
+/// with what it wrote. The profiler also listens to its own provider, and is told
+/// nothing of it.
+fn event_pipe(output: &str, profiled: bool) -> Check {
+    let line = |prefix: &str| -> Check<&str> {
+        let mut found = output.lines().filter(|line| line.starts_with(prefix));
+        match (found.next(), found.next()) {
+            (Some(line), None) => Ok(line),
+            _ => Err(format!("expected exactly one {prefix} line")),
+        }
+    };
+    let number = |line: &str, name: &str| -> Check<u64> {
+        match counts(line, name, ',')?[..] {
+            [count] => Ok(count),
+            _ => Err(format!("{name} of {line:?} is not one count")),
+        }
+    };
+    let says = |line: &str, field: &str| line.split(' ').any(|part| part == field);
+    let wrote = line("EVENTPIPE_FIXTURE_WROTE ")?;
+    let stopped = line("EVENTPIPE_FIXTURE_STOPPED ")?;
+    let read = line("EVENTPIPE_FIXTURE_READ ")?;
+    let (work, sum) = (number(wrote, "work")?, number(wrote, "sum")?);
+    ensure(work > 0 && number(stopped, "late")? > 0, || {
+        format!("the fixture wrote no events: {wrote:?} {stopped:?}")
+    })?;
+    // The reader of the fixture ran to its end, and every event that it read is one
+    // that the example writes, with the values that it writes.
+    ensure(
+        says(read, "failure=none")
+            && number(read, "mismatched")? == 0
+            && number(read, "other")? == 0,
+        || format!("the reader of the fixture did not read what the example writes: {read:?}"),
+    )?;
+    // Nothing listens to the source of the fixture once the session is gone.
+    ensure(says(stopped, "stopped=True"), || {
+        format!("the source of the fixture is still listened to: {stopped:?}")
+    })?;
+    // The session of the example asks for one keyword at one level.
+    ensure(
+        says(wrote, "quiet=False") && says(wrote, "chatty=False"),
+        || format!("the source of the fixture is listened to for more than was asked: {wrote:?}"),
+    )?;
+    if !profiled {
+        absent(output, "SDK_")?;
+        return ensure(
+            says(wrote, "listened=False")
+                && number(read, "echo")? == 0
+                && number(read, "parts")? == 0
+                && number(read, "beats")? == 0,
+            || format!("events were listened to or read without a profiler: {wrote:?} {read:?}"),
+        );
+    }
+    present(output, "SDK_INITIALIZED")?;
+    present(output, "event_pipe=true")?;
+    ensure(says(wrote, "listened=True"), || {
+        format!("the session of the profiler did not listen to the fixture: {wrote:?}")
+    })?;
+
+    // Every event that the fixture wrote while the session ran reached the profiler,
+    // with its values and its name, and none of the ones after: the late ones would
+    // add to the count and to the sum.
+    let delivered = line("SDK_EVENTPIPE_DELIVERED ")?;
+    ensure(
+        number(delivered, "work")? == work
+            && number(delivered, "sum")? == sum
+            && number(delivered, "named")? == work
+            && number(delivered, "stops")? == 1
+            && number(delivered, "errors")? == 0,
+        || format!("{delivered:?} is not what {wrote:?} says was written"),
+    )?;
+    // The profiler was told of no event of its own provider, though it listens to it,
+    // and of nothing that it did not ask for but the runtime's own events.
+    ensure(
+        number(delivered, "own")? == 0 && number(delivered, "other")? == 0,
+        || format!("{delivered:?} has events that the profiler must not be told of"),
+    )?;
+    number(delivered, "runtime")?;
+    let providers = line("SDK_EVENTPIPE_PROVIDERS ")?;
+    ensure(
+        number(providers, "created")? > 0
+            && says(providers, "fixture=true")
+            && says(providers, "own=false"),
+        || format!("{providers:?} is not the source of the fixture and not the profiler's own"),
+    )?;
+
+    // The reader got both events of the example for every event of the fixture, and
+    // some of the events of the thread of the example, which was still writing when
+    // the reader stopped.
+    let written = line("SDK_SHUTDOWN ")?;
+    ensure(
+        number(written, "echo")? == work
+            && number(read, "echo")? == work
+            && number(read, "parts")? == work
+            && number(read, "sum")? == sum,
+        || format!("{read:?} is not what {written:?} says was written for {wrote:?}"),
+    )?;
+    let beats = (number(read, "beats")?, number(written, "beats")?);
+    ensure(beats.0 > 0 && beats.0 <= beats.1, || {
+        format!("{read:?} did not read some of the beats of {written:?}")
+    })?;
+    ensure(says(stopped, "read=True"), || {
+        format!("the reader did not see the events in time: {stopped:?}")
+    })?;
+    // The thread of the example stopped the session, wrote without an error until
+    // shutdown, and was refused after.
+    ensure(
+        number(written, "errors")? == 0
+            && says(written, "stopped=Ok(())")
+            && says(written, "after_shutdown=Shutdown"),
+        || {
+            format!(
+                "{written:?} is not a session that was stopped and an event that was refused after shutdown"
+            )
+        },
+    )
+}
+
 fn assembly_loader(output: &str, mode: LoaderMode) -> Check {
     use LoaderMode::{MissingType, Race, Success, Throw, Unprofiled};
     present(output, "APPLICATION_BEGIN no_startup_hook=True")?;
@@ -1991,6 +2750,844 @@ mod tests {
                 .contains("not valid UTF-8")
         );
         assert!(covers("entry-exit-profiler") && !covers("minimal-profiler"));
+    }
+
+    #[test]
+    fn handles_hold_what_their_kinds_say_until_they_are_destroyed() {
+        let success = "\
+SDK_INITIALIZED runtime=10.0.16 object_handles=true
+HANDLE_FIXTURE_HELD weak=0/4 strong=4/4 pinned=4/4
+SDK_HANDLES_HELD weak=0/4 strong=4/4 pinned=4/4 same=8 pinned_moved=0 strong_moved=4
+HANDLE_FIXTURE_RELEASED strong=0/4 pinned=0/4
+SDK_SHUTDOWN destroyed=12 errors=0 polls=20 watched_alive=true after_shutdown=Shutdown notified=89 reentered=0
+";
+        verify("handle-profiler", "success", success).unwrap();
+        // A strongly held object may stay where it was.
+        let unmoved = success.replace("strong_moved=4", "strong_moved=0");
+        verify("handle-profiler", "success", &unmoved).unwrap();
+        for (from, to, needle) in [
+            // What the fixture saw of its own objects.
+            (
+                "HELD weak=0/4",
+                "HELD weak=1/4",
+                "did not hold what their kinds say",
+            ),
+            (
+                "HELD weak=0/4 strong=4/4",
+                "HELD weak=0/4 strong=3/4",
+                "did not hold",
+            ),
+            (
+                "pinned=4/4\nSDK_HANDLES_HELD",
+                "pinned=0/4\nSDK_HANDLES_HELD",
+                "did not hold",
+            ),
+            (
+                "RELEASED strong=0/4",
+                "RELEASED strong=1/4",
+                "outlived the handles",
+            ),
+            (
+                "pinned=0/4\nSDK_SHUTDOWN",
+                "pinned=4/4\nSDK_SHUTDOWN",
+                "outlived the handles",
+            ),
+            (
+                "HELD weak=0/4",
+                "HELD weak=0/0",
+                "is not a count of some objects",
+            ),
+            (
+                "HELD weak=0/4",
+                "HELD weak=5/4",
+                "is not a count of some objects",
+            ),
+            // What the profiler saw through its handles.
+            (
+                "HELD weak=0/4 strong=4/4 pinned=4/4 same",
+                "HELD weak=0/4 strong=4/4 pinned=3/4 same",
+                "in pinned",
+            ),
+            (
+                "HELD weak=0/4 strong=4/4 pinned=4/4 same",
+                "HELD weak=1/4 strong=4/4 pinned=4/4 same",
+                "in weak",
+            ),
+            ("same=8", "same=7", "did not read each live object"),
+            (
+                "pinned_moved=0",
+                "pinned_moved=1",
+                "did not read each live object",
+            ),
+            ("destroyed=12", "destroyed=11", "is not every handle"),
+            ("errors=0", "errors=1", "is not every handle"),
+            (
+                "object_handles=true",
+                "object_handles=false",
+                "object_handles=true",
+            ),
+            // The handle on the thread of the profiler, and the reports of the runtime.
+            ("polls=20", "polls=0", "used until shutdown"),
+            (
+                "watched_alive=true",
+                "watched_alive=false",
+                "used until shutdown",
+            ),
+            (
+                "after_shutdown=Shutdown",
+                "after_shutdown=none",
+                "used until shutdown",
+            ),
+            ("notified=89", "notified=0", "used until shutdown"),
+            ("reentered=0", "reentered=13", "used until shutdown"),
+            (
+                "SDK_SHUTDOWN destroyed",
+                "SDK_STOPPED destroyed",
+                "exactly one SDK_SHUTDOWN",
+            ),
+        ] {
+            assert!(success.contains(from), "{from:?}");
+            rejects(
+                "handle-profiler",
+                "success",
+                &success.replacen(from, to, 1),
+                needle,
+            );
+        }
+
+        // Without a profiler nothing holds the objects, and nothing is printed for one.
+        let unprofiled = "\
+HANDLE_FIXTURE_HELD weak=0/4 strong=0/4 pinned=0/4
+HANDLE_FIXTURE_RELEASED strong=0/4 pinned=0/4
+";
+        verify("handle-profiler", "unprofiled", unprofiled).unwrap();
+        rejects(
+            "handle-profiler",
+            "unprofiled",
+            &unprofiled.replace(
+                "strong=0/4 pinned=0/4\nHANDLE_FIXTURE_RELEASED",
+                "strong=4/4 pinned=0/4\nHANDLE_FIXTURE_RELEASED",
+            ),
+            "outlived a collection without a profiler",
+        );
+        rejects("handle-profiler", "unprofiled", success, "SDK_");
+        rejects("handle-profiler", "success", unprofiled, "did not hold");
+    }
+
+    #[test]
+    fn attach_sees_only_what_is_thrown_after_the_runtime_loaded_the_profiler() {
+        const ANSWER: &str = "ATTACH_RESPONSE hresult=0x00000000\n";
+        const INITIALIZED: &str = "SDK_INITIALIZED runtime=10.0.16 attached=true";
+        const WORK: &str = "after=5 allocated=20000000";
+        let success = format!(
+            "ATTACH_READY pid=4242 round=1\n\
+             {INITIALIZED} detach_after=Some(5) startup_only_refused=true session=true\n\
+             SDK_ATTACH_COMPLETE\n\
+             {ANSWER}\
+             SDK_DETACH_REQUESTED stopped=Some(Ok(())) requested=Ok(())\n\
+             ATTACH_ROUND round=1 {WORK} profiler_libraries=1\n\
+             ATTACH_READY pid=4242 round=2\n\
+             SDK_DETACHED exceptions=5 markers=5 attach_completions=1 samples=190\n\
+             SDK_RELEASED\n\
+             ATTACH_UNLOADED profiler_libraries=0\n\
+             {INITIALIZED} detach_after=None startup_only_refused=true session=true\n\
+             SDK_ATTACH_COMPLETE\n\
+             {ANSWER}\
+             ATTACH_ROUND round=2 {WORK} profiler_libraries=1\n\
+             ATTACH_FIXTURE before=3 rounds=2\n\
+             SDK_SHUTDOWN exceptions=6 markers=5 attach_completions=1 samples=201\n"
+        );
+        verify("attach-profiler", "success", &success).unwrap();
+        // The driver can print an answer before it has read what the profiler printed
+        // while the runtime attached it, and the first profiler can ask to be detached
+        // after the fixture has said that its round is over.
+        let early = success.replacen(
+            &format!("SDK_ATTACH_COMPLETE\n{ANSWER}"),
+            &format!("{ANSWER}SDK_ATTACH_COMPLETE\n"),
+            1,
+        );
+        assert_ne!(early, success);
+        verify("attach-profiler", "success", &early).unwrap();
+        let request = "SDK_DETACH_REQUESTED stopped=Some(Ok(())) requested=Ok(())\n";
+        let ready = "ATTACH_READY pid=4242 round=2\n";
+        let late = success
+            .replace(request, "")
+            .replace(ready, &format!("{ready}{request}"));
+        assert_ne!(late, success);
+        verify("attach-profiler", "success", &late).unwrap();
+
+        let unfinished = success
+            .replacen("SDK_ATTACH_COMPLETE\n", "", 1)
+            .replace("SDK_DETACHED", "SDK_ATTACH_COMPLETE\nSDK_DETACHED");
+        let not_gone = success
+            .replace("SDK_RELEASED\n", "")
+            .replace("ATTACH_FIXTURE", "SDK_RELEASED\nATTACH_FIXTURE");
+        for (changed, needle) in [
+            // What each profiler saw.
+            (
+                success.replacen("markers=5", "markers=8", 1),
+                "first profiler saw 8 of the 5",
+            ),
+            (
+                success.replace("exceptions=6 markers=5", "exceptions=6 markers=4"),
+                "second profiler saw 4",
+            ),
+            (
+                success.replace("exceptions=5", "exceptions=4"),
+                "first profiler saw 5 of the 5",
+            ),
+            (
+                success.replace("samples=190", "samples=0"),
+                "first profiler delivered 0 samples",
+            ),
+            (
+                success.replace("samples=201", "samples=900000"),
+                "second profiler delivered 900000",
+            ),
+            (
+                success.replacen("attach_completions=1", "attach_completions=0", 1),
+                "first profiler was not completed",
+            ),
+            // How each profiler was loaded.
+            (
+                success.replacen("attached=true", "attached=false", 1),
+                "not initialized for attach as asked",
+            ),
+            (
+                success.replace("detach_after=Some(5)", "detach_after=None"),
+                "not initialized for attach as asked",
+            ),
+            (
+                success.replace("detach_after=None", "detach_after=Some(5)"),
+                "not initialized for attach as asked",
+            ),
+            (
+                success.replacen("refused=true", "refused=false", 1),
+                "not initialized for attach as asked",
+            ),
+            (
+                success.replace(
+                    "=None startup_only_refused=true session=true",
+                    "=None startup_only_refused=true session=false",
+                ),
+                "not initialized for attach as asked",
+            ),
+            (
+                success.replacen("0x00000000", "0x80131368", 1),
+                "did not attach both",
+            ),
+            (success.replacen(ANSWER, "", 1), "did not attach both"),
+            (
+                unfinished,
+                "first profiler was not attached while the fixture waited",
+            ),
+            // The detach.
+            (
+                success.replace("stopped=Some(Ok(()))", "stopped=Some(Err(Shutdown))"),
+                "could not ask to be detached",
+            ),
+            (
+                success.replace("requested=Ok(())", "requested=Err(Shutdown)"),
+                "could not ask to be detached",
+            ),
+            (
+                success.replace("SDK_DETACHED", "SDK_NOT_DETACHED"),
+                "exactly 1 SDK_DETACHED",
+            ),
+            (
+                success.replace("SDK_RELEASED\n", ""),
+                "exactly 1 SDK_RELEASED",
+            ),
+            (
+                success.replace("ATTACH_UNLOADED profiler_libraries=0\n", ""),
+                "exactly 1 ATTACH_UNLOADED",
+            ),
+            (
+                success.replace(
+                    "UNLOADED profiler_libraries=0",
+                    "UNLOADED profiler_libraries=2",
+                ),
+                "detached profiler stayed",
+            ),
+            (not_gone, "not gone before the second was attached"),
+            (
+                success.replace(
+                    "round=2 after=5 allocated=20000000 profiler_libraries=1",
+                    "round=2 after=5 allocated=20000000 profiler_libraries=0",
+                ),
+                "second profiler is not loaded",
+            ),
+            // The fixture.
+            (
+                success.replace("before=3", "before=0"),
+                "did not throw first",
+            ),
+            (
+                success.replace("rounds=2", "rounds=1"),
+                "did not throw first",
+            ),
+            (
+                success.replace("ATTACH_READY pid=4242 round=2\n", ""),
+                "exactly 2 ATTACH_READY",
+            ),
+            (
+                success.replace(
+                    "round=2 after=5 allocated=20000000",
+                    "round=2 after=5 allocated=2000",
+                ),
+                "too little in a round",
+            ),
+            (
+                success.replace("ATTACH_ROUND round=2", "ATTACH_ROUND round=3"),
+                "out of order",
+            ),
+        ] {
+            assert_ne!(changed, success, "{needle}");
+            let error = verify("attach-profiler", "success", &changed).expect_err(needle);
+            assert!(error.contains(needle), "{needle}: {error}");
+        }
+
+        // Without a request there is no profiler, no library and no answer.
+        let alone = format!(
+            "ATTACH_READY pid=4242 round=1\n\
+             ATTACH_ROUND round=1 {WORK} profiler_libraries=0\n\
+             ATTACH_READY pid=4242 round=2\n\
+             ATTACH_ROUND round=2 {WORK} profiler_libraries=0\n\
+             ATTACH_FIXTURE before=3 rounds=2\n"
+        );
+        verify("attach-profiler", "unattached", &alone).unwrap();
+        assert!(verify("attach-profiler", "unattached", &success).is_err());
+        assert!(verify("attach-profiler", "success", &alone).is_err());
+        let loaded = alone.replacen("libraries=0", "libraries=1", 1);
+        assert!(verify("attach-profiler", "unattached", &loaded).is_err());
+
+        // A profiler that does not attach is turned away each time, and none of it runs.
+        let no = "ATTACH_RESPONSE hresult=0x80131368\n";
+        let refused = alone.replace("ATTACH_ROUND", &format!("{no}ATTACH_ROUND"));
+        verify("attach-profiler", "refused", &refused).unwrap();
+        assert!(verify("attach-profiler", "refused", &alone).is_err());
+        assert!(verify("attach-profiler", "refused", &success).is_err());
+        assert!(verify("attach-profiler", "unattached", &refused).is_err());
+        let failed = refused.replacen("0x80131368", "0x80004005", 1);
+        assert!(
+            verify("attach-profiler", "refused", &failed)
+                .unwrap_err()
+                .contains("not attachable")
+        );
+        let once = refused.replacen(no, "", 1);
+        assert!(verify("attach-profiler", "refused", &once).is_err());
+        let ran = refused.replace("ATTACH_FIXTURE", "SDK_INITIALIZED\nATTACH_FIXTURE");
+        assert!(verify("attach-profiler", "refused", &ran).is_err());
+        let kept = refused.replacen("libraries=0", "libraries=2", 1);
+        assert!(verify("attach-profiler", "refused", &kept).is_err());
+    }
+
+    #[test]
+    fn enter_leave_hooks_count_each_way_into_and_out_of_a_function() {
+        const FIXTURE: &str = "ENTER_LEAVE_FIXTURE add=1000 mix=1000 wide=1000 split=1000 \
+                               scale=1000 halve=1000 catching=400 throwing=400 thrown=100 \
+                               descend=1025 tail=300 unhooked=1000 results_ok=True\n";
+        let success = format!(
+            "SDK_INITIALIZED runtime=10.0.16 hooks=enter,leave,tail_call path=with-info\n\
+             {FIXTURE}\
+             SDK_HOOKS function=EnterLeaveEmitted.TailCaller enter=300 leave=0 tail_call=300\n\
+             SDK_HOOKS function=EnterLeaveEmitted.TailTarget enter=300 leave=300 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Add enter=1000 leave=1000 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Catching enter=400 leave=400 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Descend enter=1025 leave=1025 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Halve enter=1000 leave=1000 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Mix enter=1000 leave=1000 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Scale enter=1000 leave=1000 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Split enter=1000 leave=1000 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Wide enter=1000 leave=1000 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Throwing enter=400 leave=300 tail_call=0\n\
+             SDK_SHUTDOWN hooked=11 skipped=809 compiled_again=2 stray=0\n"
+        );
+        verify("enter-leave-profiler", "success", &success).unwrap();
+        for (from, to, needle) in [
+            // What the fixture did.
+            (
+                "results_ok=True",
+                "results_ok=False",
+                "returned something else",
+            ),
+            ("thrown=100", "thrown=400", "threw from every call"),
+            ("thrown=100", "thrown=0", "no thrown calls"),
+            ("tail=300", "tail=0", "no tail calls"),
+            ("unhooked=1000", "unhooked=0", "no unhooked calls"),
+            // What the hooks counted.
+            (
+                "Add enter=1000",
+                "Add enter=999",
+                "EnterLeaveWork.Add called its hooks [999, 1000, 0]",
+            ),
+            (
+                "Mix enter=1000 leave=1000",
+                "Mix enter=1000 leave=0",
+                "EnterLeaveWork.Mix",
+            ),
+            (
+                "Throwing enter=400 leave=300",
+                "Throwing enter=400 leave=400",
+                "expected [400, 300, 0]",
+            ),
+            (
+                "Catching enter=400 leave=400",
+                "Catching enter=400 leave=300",
+                "EnterLeaveWork.Catching",
+            ),
+            (
+                "Descend enter=1025",
+                "Descend enter=25",
+                "EnterLeaveWork.Descend",
+            ),
+            (
+                "leave=0 tail_call=300",
+                "leave=300 tail_call=0",
+                "expected [300, 0, 300]",
+            ),
+            (
+                "TailTarget enter=300 leave=300 tail_call=0",
+                "TailTarget enter=300 leave=300 tail_call=300",
+                "EnterLeaveEmitted.TailTarget",
+            ),
+            // Which functions called them.
+            (
+                "SDK_HOOKS function=EnterLeaveWork.Mix",
+                "SDK_HOOKS function=EnterLeaveWork.Max",
+                "exactly one SDK_HOOKS line of EnterLeaveWork.Mix",
+            ),
+            (
+                "SDK_SHUTDOWN",
+                "SDK_HOOKS function=EnterLeaveOther.Unhooked enter=1000 leave=1000 tail_call=0\nSDK_SHUTDOWN",
+                "12 functions called the hooks",
+            ),
+            (
+                "Halve enter=1000 leave=1000",
+                "Halve enter=1000 leave=999",
+                "EnterLeaveWork.Halve",
+            ),
+            ("Wide enter=1000", "Wide enter=0", "EnterLeaveWork.Wide"),
+            ("wide=1000", "wide=0", "no wide calls"),
+            // How the code reaches the hooks.
+            ("path=with-info", "path=fast", "on the with-info path"),
+            (
+                "SDK_SHUTDOWN",
+                "SDK_HOOKS function=EnterLeaveWork.Add enter=1000 leave=1000 tail_call=0\nSDK_SHUTDOWN",
+                "exactly one SDK_HOOKS line of EnterLeaveWork.Add",
+            ),
+            ("hooked=11", "hooked=12", "hooked other functions"),
+            ("skipped=809", "skipped=0", "asked about no other function"),
+            ("stray=0", "stray=3", "left alone called a hook"),
+            (
+                "SDK_INITIALIZED",
+                "SDK_STARTED",
+                "exactly one SDK_INITIALIZED",
+            ),
+            ("SDK_SHUTDOWN", "SDK_STOPPED", "exactly one SDK_SHUTDOWN"),
+        ] {
+            let changed = success.replacen(from, to, 1);
+            assert_ne!(changed, success, "{from}");
+            rejects("enter-leave-profiler", "success", &changed, needle);
+        }
+
+        // The same counts on the fast path, when the profiler says that it took it.
+        let fast = success.replace("path=with-info", "path=fast");
+        verify("enter-leave-profiler", "fast", &fast).unwrap();
+        rejects("enter-leave-profiler", "fast", &success, "on the fast path");
+        let lost = fast.replace("Split enter=1000 leave=1000", "Split enter=1000 leave=0");
+        rejects(
+            "enter-leave-profiler",
+            "fast",
+            &lost,
+            "EnterLeaveWork.Split",
+        );
+
+        // Without a profiler the fixture runs alone and gets the same results.
+        verify("enter-leave-profiler", "unprofiled", FIXTURE).unwrap();
+        rejects("enter-leave-profiler", "unprofiled", &success, "SDK_");
+        rejects(
+            "enter-leave-profiler",
+            "success",
+            FIXTURE,
+            "exactly one SDK_HOOKS line",
+        );
+        let wrong = FIXTURE.replace("results_ok=True", "results_ok=False");
+        rejects(
+            "enter-leave-profiler",
+            "unprofiled",
+            &wrong,
+            "returned something else",
+        );
+    }
+
+    #[test]
+    fn allocation_sampling_compares_the_estimates_with_what_the_runtime_counted() {
+        let success = "\
+SDK_INITIALIZED runtime=10.0.16 event_pipe=true sampling=randomized
+ALLOCATION_FIXTURE small=2000000 small_bytes=160000000 large=400 large_bytes=64009600
+SDK_ALLOCATION_SAMPLES type=small samples=1539 estimated=157655160 smallest=80 largest=80 kinds=SMALL stacks=0 other_classes=0
+SDK_ALLOCATION_SAMPLES type=large samples=316 estimated=63973884 smallest=160024 largest=160024 kinds=LARGE stacks=0 other_classes=0
+SDK_ALLOCATION_SAMPLES type=other samples=9 estimated=924226 smallest=32 largest=4752 kinds=SMALL stacks=0 other_classes=4
+SDK_SHUTDOWN randomized=1864 ticks=0 passed_over=1 errors=0
+";
+        verify("allocation-sampling-profiler", "success", success).unwrap();
+        // Ticks are written for every object of the large object heap, with the
+        // padding of the collector in the size.
+        let ticks = "\
+SDK_INITIALIZED runtime=11.0.1 event_pipe=true sampling=ticks
+ALLOCATION_FIXTURE small=2000000 small_bytes=160000000 large=400 large_bytes=64009600
+SDK_ALLOCATION_SAMPLES type=small samples=1502 estimated=160039584 smallest=80 largest=80 kinds=SMALL stacks=0 other_classes=0
+SDK_ALLOCATION_SAMPLES type=large samples=401 estimated=64169624 smallest=160032 largest=160056 kinds=LARGE stacks=0 other_classes=0
+SDK_ALLOCATION_SAMPLES type=other samples=5 estimated=534984 smallest=32 largest=96 kinds=SMALL stacks=0 other_classes=4
+SDK_SHUTDOWN randomized=0 ticks=1908 passed_over=597 errors=0
+";
+        verify("allocation-sampling-profiler", "ticks", ticks).unwrap();
+        // Each mode is the samples that it asks for and not the others.
+        for (mode, log) in [("ticks", success), ("success", ticks)] {
+            let error = verify("allocation-sampling-profiler", mode, log).unwrap_err();
+            assert!(error.contains("missing marker"), "{error}");
+        }
+
+        for (from, to, needle) in [
+            // An estimate that is a fifth away from what was allocated, either way.
+            (
+                "estimated=157655160",
+                "estimated=127999999",
+                "does not estimate",
+            ),
+            (
+                "estimated=157655160",
+                "estimated=192000001",
+                "does not estimate",
+            ),
+            ("estimated=63973884", "estimated=0", "does not estimate"),
+            // A size that is not the size of the objects of the fixture.
+            ("smallest=80 largest=80", "smallest=72 largest=80", "sizes"),
+            ("smallest=80 largest=80", "smallest=80 largest=88", "sizes"),
+            (
+                "smallest=160024 largest=160024",
+                "smallest=160024 largest=170024",
+                "sizes",
+            ),
+            // Samples on another heap, of two classes, or none at all.
+            (
+                "kinds=LARGE",
+                "kinds=SMALL,LARGE",
+                "not samples of one large type",
+            ),
+            (
+                "largest=80 kinds=SMALL",
+                "largest=80 kinds=LARGE",
+                "not samples of one small type",
+            ),
+            (
+                "stacks=0 other_classes=0\nSDK_ALLOCATION_SAMPLES type=large",
+                "stacks=0 other_classes=1\nSDK_ALLOCATION_SAMPLES type=large",
+                "not samples of one small type",
+            ),
+            ("samples=316", "samples=0", "not samples of one large type"),
+            // A fixture that allocated nothing proves nothing.
+            ("small=2000000", "small=0", "allocated nothing"),
+            // Samples of the other kind, samples that could not be read, and samples
+            // that were read and not counted.
+            (
+                "randomized=1864 ticks=0",
+                "randomized=1863 ticks=1",
+                "not the samples that were asked for",
+            ),
+            (
+                "errors=0",
+                "errors=1",
+                "not the samples that were asked for",
+            ),
+            ("samples=9", "samples=8", "do not add up"),
+            ("event_pipe=true", "event_pipe=false", "event_pipe=true"),
+            (
+                "SDK_SHUTDOWN randomized",
+                "SDK_SHUTDOWNS randomized",
+                "exactly one SDK_SHUTDOWN",
+            ),
+        ] {
+            assert!(success.contains(from), "{from:?} is not in the log");
+            let error = verify(
+                "allocation-sampling-profiler",
+                "success",
+                &success.replace(from, to),
+            )
+            .unwrap_err();
+            assert!(error.contains(needle), "{from:?} to {to:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn cpu_sampling_finds_the_function_that_spends_the_processor() {
+        let success = "\
+SDK_INITIALIZED runtime=10.0.16 event_pipe=true
+CPU_SAMPLING_FIXTURE spin_ms=1200 asked_ms=1200 checksum_ok=True
+SDK_CPU_TOP function=CpuSamplingWork.Spin own=781
+SDK_CPU_SAMPLES function=CpuSamplingWork.Drive own=0 total=783 waiting=2
+SDK_CPU_SAMPLES function=CpuSamplingWork.Idle own=0 total=784 waiting=784
+SDK_CPU_SAMPLES function=CpuSamplingWork.Spin own=781 total=783 waiting=2
+SDK_SHUTDOWN samples=1756 managed=814 external=942 frames=7162 unresolved=202 threads=2 deliverers=1 suspended=1756 running=0 functions=182 passed_over=1 errors=0
+";
+        verify("cpu-sampling-profiler", "success", success).unwrap();
+        let unprofiled = "CPU_SAMPLING_FIXTURE spin_ms=1201 asked_ms=1200 checksum_ok=True\n";
+        verify("cpu-sampling-profiler", "unprofiled", unprofiled).unwrap();
+        let error = verify("cpu-sampling-profiler", "unprofiled", success).unwrap_err();
+        assert!(error.contains("SDK_"), "{error}");
+        let error = verify("cpu-sampling-profiler", "success", unprofiled).unwrap_err();
+        assert!(error.contains("SDK_INITIALIZED"), "{error}");
+
+        for (from, to, needle) in [
+            ("spin_ms=1200", "spin_ms=1100", "did not spin"),
+            ("checksum_ok=True", "checksum_ok=False", "did not spin"),
+            // Too few samples to say anything, and more than the runtime can take.
+            (
+                "Spin own=781\nSDK_CPU_SAMPLES",
+                "Spin own=49\nSDK_CPU_SAMPLES",
+                "not where the processor went",
+            ),
+            (
+                "Spin own=781 total=783",
+                "Spin own=49 total=783",
+                "do not show",
+            ),
+            (
+                "Spin own=781 total=783",
+                "Spin own=2401 total=2783",
+                "do not show",
+            ),
+            // Another function has more samples of its own.
+            (
+                "TOP function=CpuSamplingWork.Spin own=781",
+                "TOP function=unnamed own=900",
+                "not where the processor went",
+            ),
+            // A stack of the function that spins without its caller.
+            (
+                "Drive own=0 total=783",
+                "Drive own=0 total=782",
+                "not in its stacks",
+            ),
+            (
+                "Drive own=0 total=783",
+                "Drive own=40 total=783",
+                "not in its stacks",
+            ),
+            // A thread that waits and is found running, or not found.
+            (
+                "Idle own=0 total=784 waiting=784",
+                "Idle own=0 total=784 waiting=700",
+                "not found waiting",
+            ),
+            (
+                "Idle own=0 total=784 waiting=784",
+                "Idle own=40 total=784 waiting=744",
+                "not found waiting",
+            ),
+            (
+                "Idle own=0 total=784 waiting=784",
+                "Idle own=0 total=49 waiting=49",
+                "not found waiting",
+            ),
+            ("waiting=784", "waiting=785", "more than once"),
+            ("threads=2", "threads=1", "not the samples of two threads"),
+            ("errors=0", "errors=1", "not the samples of two threads"),
+            (
+                "samples=1756",
+                "samples=1566",
+                "not the samples of two threads",
+            ),
+            // A sample from another thread, or from outside a suspension.
+            ("deliverers=1", "deliverers=2", "outside a suspension"),
+            (
+                "suspended=1756 running=0",
+                "suspended=1755 running=1",
+                "outside a suspension",
+            ),
+            // Stacks that were read past their end: eight times as long, and mostly
+            // words that are in no function.
+            (
+                "frames=7162 unresolved=202",
+                "frames=57296 unresolved=50336",
+                "not made of frames",
+            ),
+            ("frames=7162", "frames=1755", "not made of frames"),
+            ("frames=7162", "frames=175601", "not made of frames"),
+            (
+                "SDK_CPU_TOP function",
+                "SDK_CPU_TOPS function",
+                "exactly one SDK_CPU_TOP",
+            ),
+        ] {
+            assert!(success.contains(from), "{from:?} is not in the log");
+            let error = verify(
+                "cpu-sampling-profiler",
+                "success",
+                &success.replace(from, to),
+            )
+            .unwrap_err();
+            assert!(error.contains(needle), "{from:?} to {to:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn event_pipe_compares_what_was_written_delivered_and_read() {
+        let success = "\
+SDK_INITIALIZED runtime=10.0.16 event_pipe=true
+EVENTPIPE_FIXTURE_WROTE work=64 sum=2080 listened=True quiet=False chatty=False
+EVENTPIPE_FIXTURE_STOPPED read=True stopped=True late=8
+EVENTPIPE_FIXTURE_READ echo=64 sum=2080 parts=64 beats=166 runtime=2 other=0 mismatched=0 names=1:Echo,2:Beat,3:Parts failure=none
+SDK_EVENTPIPE_PROVIDERS created=5 fixture=true own=false
+SDK_EVENTPIPE_DELIVERED work=64 sum=2080 named=64 stops=1 own=0 runtime=1 other=0 errors=0
+SDK_SHUTDOWN echo=64 beats=434 errors=0 stopped=Ok(()) after_shutdown=Shutdown
+";
+        verify("eventpipe-profiler", "success", success).unwrap();
+        // The runtime's own events come when sessions stop, which is a matter of timing.
+        let quiet = success.replace("runtime=1 other", "runtime=0 other");
+        verify("eventpipe-profiler", "success", &quiet).unwrap();
+        for (from, to, needle) in [
+            // What the fixture's reader made of the events of the example.
+            (
+                "failure=none",
+                "failure=IOException: closed",
+                "did not read what the example writes",
+            ),
+            (
+                "mismatched=0",
+                "mismatched=1",
+                "did not read what the example writes",
+            ),
+            (
+                "runtime=2 other=0",
+                "runtime=2 other=1",
+                "did not read what the example writes",
+            ),
+            ("READ echo=64", "READ echo=63", "is not what"),
+            ("parts=64", "parts=63", "is not what"),
+            (
+                "READ echo=64 sum=2080",
+                "READ echo=64 sum=2079",
+                "is not what",
+            ),
+            ("beats=166", "beats=0", "did not read some of the beats"),
+            ("beats=166", "beats=435", "did not read some of the beats"),
+            (
+                "STOPPED read=True",
+                "STOPPED read=False",
+                "did not see the events in time",
+            ),
+            // What the session of the example listened to.
+            ("listened=True", "listened=False", "did not listen"),
+            ("quiet=False", "quiet=True", "more than was asked"),
+            ("chatty=False", "chatty=True", "more than was asked"),
+            (
+                "stopped=True late",
+                "stopped=False late",
+                "still listened to",
+            ),
+            ("late=8", "late=0", "wrote no events"),
+            ("WROTE work=64", "WROTE work=0", "wrote no events"),
+            // What reached the profiler.
+            ("DELIVERED work=64", "DELIVERED work=72", "is not what"),
+            (
+                "DELIVERED work=64 sum=2080",
+                "DELIVERED work=64 sum=2081",
+                "is not what",
+            ),
+            ("named=64", "named=0", "is not what"),
+            ("stops=1", "stops=0", "is not what"),
+            ("other=0 errors=0", "other=0 errors=1", "is not what"),
+            ("own=0", "own=64", "must not be told of"),
+            (
+                "runtime=1 other=0",
+                "runtime=1 other=3",
+                "must not be told of",
+            ),
+            (
+                "runtime=1 other",
+                "runtime=some other",
+                "is not a list of counts",
+            ),
+            (
+                "fixture=true",
+                "fixture=false",
+                "is not the source of the fixture",
+            ),
+            ("own=false", "own=true", "is not the source of the fixture"),
+            ("created=5", "created=0", "is not the source of the fixture"),
+            // What the example wrote and what its thread did.
+            ("SHUTDOWN echo=64", "SHUTDOWN echo=63", "is not what"),
+            (
+                "beats=434 errors=0",
+                "beats=434 errors=2",
+                "was stopped and an event that was refused",
+            ),
+            (
+                "stopped=Ok(())",
+                "stopped=Err(Shutdown)",
+                "was stopped and an event that was refused",
+            ),
+            (
+                "stopped=Ok(())",
+                "stopped=none",
+                "was stopped and an event that was refused",
+            ),
+            (
+                "after_shutdown=Shutdown",
+                "after_shutdown=none",
+                "was stopped and an event that was refused",
+            ),
+            ("event_pipe=true", "event_pipe=false", "event_pipe=true"),
+            (
+                "SDK_SHUTDOWN echo",
+                "SDK_SHUTDOWNS echo",
+                "exactly one SDK_SHUTDOWN",
+            ),
+            (
+                "EVENTPIPE_FIXTURE_READ",
+                "EVENTPIPE_FIXTURE_RED",
+                "exactly one EVENTPIPE_FIXTURE_READ",
+            ),
+        ] {
+            assert!(success.contains(from), "{from:?} is not in the log");
+            rejects(
+                "eventpipe-profiler",
+                "success",
+                &success.replacen(from, to, 1),
+                needle,
+            );
+        }
+
+        // Without a profiler nothing listens to the fixture, and nothing writes to the
+        // provider that it reads.
+        let unprofiled = "\
+EVENTPIPE_FIXTURE_WROTE work=64 sum=2080 listened=False quiet=False chatty=False
+EVENTPIPE_FIXTURE_STOPPED read=True stopped=True late=8
+EVENTPIPE_FIXTURE_READ echo=0 sum=0 parts=0 beats=0 runtime=1 other=0 mismatched=0 names= failure=none
+";
+        verify("eventpipe-profiler", "unprofiled", unprofiled).unwrap();
+        for (from, to) in [
+            ("listened=False", "listened=True"),
+            ("echo=0", "echo=1"),
+            ("parts=0", "parts=1"),
+            ("beats=0", "beats=1"),
+        ] {
+            rejects(
+                "eventpipe-profiler",
+                "unprofiled",
+                &unprofiled.replacen(from, to, 1),
+                "without a profiler",
+            );
+        }
+        rejects("eventpipe-profiler", "unprofiled", success, "SDK_");
+        rejects(
+            "eventpipe-profiler",
+            "success",
+            unprofiled,
+            "SDK_INITIALIZED",
+        );
     }
 
     #[test]

@@ -27,15 +27,20 @@ The runtime loads the profiler library named by `CORECLR_PROFILER_PATH` and call
    It runs no profiler code; the object starts without a profiler value.
    The object keeps a single `IUnknown` identity across all callback interface versions, and atomic `AddRef`/`Release` control its storage.
 3. `Initialize` queries the available `ICorProfilerInfo` versions once, copies the runtime identity and calls `Profiler::initialize`, which returns the profiler value, before any other callback is dispatched.
+   `InitializeForAttach` does the same for a profiler that the runtime loads into a running process, and calls `Profiler::initialize_for_attach` with the data of the request.
+   `ProfilerDetachSucceeded` ends the dispatch as `Shutdown` does, for a profiler that asked the runtime to unload it, and calls `Profiler::detach_succeeded`.
    The object stores that value once and only then starts dispatching; a failed or panicking `Profiler::initialize` leaves it empty and inactive.
    Capability negotiation reflects `QueryInterface` results, not a guessed runtime version.
 4. Generated native callbacks call the concrete `Profiler` implementation directly.
    Common events receive callback-scoped contexts; less common events are exposed as `unsafe` `raw_*` methods with the native parameters.
+   The enter and leave hooks are not COM callbacks: the runtime is given functions of the dispatch, which find the callback object through a static and call `Profiler::function_enter`, `function_leave` and `function_tail_call`.
+   On the fast path it is given assembly stubs of the SDK instead, which keep the registers of the compiled code and call the same functions.
 5. A caught panic disables further user dispatch while COM and lifecycle bookkeeping continues.
 6. `Shutdown` marks the object inactive, closes runtime-operation admission and drains admitted operations before calling `Profiler::shutdown`.
    The final `Release` owns destruction, including dropping the profiler value.
 
 See [decision 0002](decisions/0002-callback-scopes.md) for the context design and [decision 0003](decisions/0003-shutdown-operations.md) for shutdown ordering.
+An object handle, an EventPipe event and an EventPipe session are the values that outlive their callbacks: each owns a reference to the profiling interface and a share of the operation gate, so it is refused after shutdown like a context operation; see [decision 0006](decisions/0006-owned-runtime-handles.md).
 
 ## Bindings and generated code
 

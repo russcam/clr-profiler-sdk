@@ -75,8 +75,9 @@ bitflags::bitflags! {
         const THREADS = low(COR_PRF_MONITOR::COR_PRF_MONITOR_THREADS);
         /// Receive managed-to-unmanaged and unmanaged-to-managed transition notifications.
         const CODE_TRANSITIONS = low(COR_PRF_MONITOR::COR_PRF_MONITOR_CODE_TRANSITIONS);
-        /// Enable the function enter, leave and tail call hooks installed through the raw
-        /// profiler-info interfaces.
+        /// Have compiled code call the function enter, leave and tail call hooks that
+        /// [`ProfilerContext::set_enter_leave_hooks`](crate::ProfilerContext::set_enter_leave_hooks)
+        /// sets, at startup.
         const ENTERLEAVE = low(COR_PRF_MONITOR::COR_PRF_MONITOR_ENTERLEAVE);
         /// Receive `COMClassicVTable*` notifications for COM callable wrappers.
         const CCW = low(COR_PRF_MONITOR::COR_PRF_MONITOR_CCW);
@@ -148,6 +149,26 @@ bitflags::bitflags! {
 }
 
 impl EventMask {
+    /// The flags that a profiler may ask for when it is attached to a process that is
+    /// already running: `COR_PRF_ALLOWABLE_AFTER_ATTACH` and
+    /// `COR_PRF_HIGH_ALLOWABLE_AFTER_ATTACH`.
+    ///
+    /// The runtime cannot turn the others on once code has been compiled and objects
+    /// have been allocated without them. Among those are the allocation callbacks,
+    /// the enter and leave hooks and the IL of the methods that are already compiled.
+    ///
+    /// ```
+    /// use clr_profiler::EventMask;
+    ///
+    /// assert!(EventMask::ALLOWED_AFTER_ATTACH.contains(EventMask::EXCEPTIONS | EventMask::GC));
+    /// assert!(EventMask::ALLOWED_AFTER_ATTACH.contains(EventMask::EVENT_PIPE));
+    /// assert!(!EventMask::ALLOWED_AFTER_ATTACH.contains(EventMask::OBJECT_ALLOCATED));
+    /// ```
+    pub const ALLOWED_AFTER_ATTACH: Self = Self::from_native(
+        COR_PRF_MONITOR::COR_PRF_ALLOWABLE_AFTER_ATTACH,
+        COR_PRF_HIGH_MONITOR::COR_PRF_HIGH_ALLOWABLE_AFTER_ATTACH,
+    );
+
     /// Combine the native low and high words, retaining bits that have no constant.
     pub const fn from_native(low_word: COR_PRF_MONITOR, high_word: COR_PRF_HIGH_MONITOR) -> Self {
         Self::from_bits_retain(low(low_word) | high(high_word))

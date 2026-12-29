@@ -89,14 +89,25 @@ No COM registration is required.
 
 Callbacks can run concurrently and reentrantly, so `Profiler` implementations must be `Send + Sync`.
 Contexts borrow runtime state for the duration of one callback and cannot be stored or sent to other threads.
+An `ObjectHandle`, made by `ObjectContext::create_handle`, is the value to keep when an object is needed again later: it can be stored, sent to other threads, and is refused once shutdown has begun.
+An `EventPipeEvent`, defined during `initialize`, is kept in the same way and writes an event of the profiler's own EventPipe provider from any callback or thread.
+An EventPipe session, started during `initialize`, delivers the events of the providers that it names to `event_pipe_event_delivered`.
+`AllocationSampling` reads the allocation samples of the runtime from such a session, with an estimate of the bytes that each sample stands for.
+`ThreadSampling` reads the stacks that the runtime's own sampler takes of every managed thread, and `EventPipeContext::function_at` gives the function of a frame.
+A profiler that implements `initialize_for_attach` can also be loaded into a process that is already running, where it may ask for the events of `EventMask::ALLOWED_AFTER_ATTACH`.
+A `DetachRequester`, taken during initialization, asks the runtime to unload the profiler while the process runs on, which ends with `detach_succeeded`.
+`ProfilerContext::set_enter_leave_hooks` has compiled code call `function_enter`, `function_leave` and `function_tail_call`, for the functions that `map_function` selects.
+The unsafe `set_fast_enter_leave_hooks` has the code call them itself, through register-preserving stubs, without the helper of the runtime in between.
 
 | Context | Callback | Operations |
 | --- | --- | --- |
-| `ProfilerContext` | `initialize` | Runtime identity, interface capabilities, event mask, ReJIT requester |
+| `ProfilerContext` | `initialize`, `initialize_for_attach` | Runtime identity, interface capabilities, whether the profiler was attached, event mask, ReJIT and detach requesters, enter and leave hooks, EventPipe providers, events and sessions |
 | `JitContext` | `jit_compilation_started` | Method identity, module metadata, IL body and instructions, IL replacement |
 | `ModuleContext` | `module_load_finished` | Module identity, metadata, assembly loader definition |
-| `ObjectContext` | `object_allocated`, `exception_thrown` | Object size and class, synchronous stack snapshots |
+| `ObjectContext` | `object_allocated`, `exception_thrown` | Object size and class, synchronous stack snapshots, object handles |
 | `RejitContext` | `get_rejit_parameters` | Method identity and replacement IL |
+| `EventPipeContext` | `event_pipe_event_delivered`, `event_pipe_provider_created` | Name of the provider of the event |
+| `FunctionContext` | `map_function` | Method identity and module metadata of the function that is being compiled |
 
 `ModuleMetadata`, obtained from a JIT or module context, reads and emits metadata: type and method lookup, module, scope and type snapshots, assembly manifests and references, user strings, type and member references, local signatures and readable IL listings with `ModuleMetadata::il_listing`.
 A lookup by name, such as `find_type`, `find_method` or `assembly`, returns `Ok(None)` when the module has no such record, so only a real failure is an error.

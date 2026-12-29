@@ -7,7 +7,8 @@
 //! `#[non_exhaustive]`, so other crates read the fields but cannot build one with a
 //! struct expression or match it without `..`.
 use crate::{
-    ClassId, FunctionId, GcGeneration, GcReason, HResult, ModuleId, ObjectId, RejitId, sys,
+    ClassId, EventPayload, EventPipeProviderId, FunctionId, GcGeneration, GcReason, HResult,
+    ModuleId, ObjectId, RejitId, ThreadId, sys,
 };
 use std::{
     fmt,
@@ -67,6 +68,139 @@ pub struct RejitCompilationFinished {
     pub rejit_id: RejitId,
     /// The outcome reported by the CLR; check it with [`HResult::is_ok`].
     pub status: HResult,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The runtime has created an EventPipe provider, which a session can now get events of.
+#[non_exhaustive]
+pub struct EventPipeProviderCreated {
+    /// The CLR `EVENTPIPE_PROVIDER`. The runtime can delete the provider once the
+    /// callback has returned, and give the number to a later one.
+    pub provider: EventPipeProviderId,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// An event that a session of the profiler listens for has been written.
+///
+/// Everything here is borrowed from the thread that writes the event, for the length
+/// of the callback.
+///
+/// ```
+/// use clr_profiler::{EventPipeEventDelivered, Result};
+///
+/// /// The count and the text of an event that is known to carry them.
+/// fn read(event: &EventPipeEventDelivered<'_>) -> Result<(u32, String)> {
+///     let mut payload = event.payload();
+///     Ok((payload.u32()?, payload.string()?))
+/// }
+///
+/// /// The name of an event, from the description that the runtime sends with it.
+/// fn name(event: &EventPipeEventDelivered<'_>) -> Result<String> {
+///     let mut description = event.description();
+///     description.u32()?;
+///     description.string()
+/// }
+/// ```
+#[non_exhaustive]
+pub struct EventPipeEventDelivered<'a> {
+    /// The provider of the event. The runtime can delete the provider once the callback
+    /// has returned, and give the number to a later one.
+    pub provider: EventPipeProviderId,
+    /// The number of the event, which is unique in its provider.
+    pub event_id: u32,
+    /// The version of the event, which says which layout the values have.
+    pub event_version: u32,
+    /// The description of the event as an EventPipe stream carries it: the number of
+    /// the event, its name, its keywords, its version, its level and its fields.
+    /// See [`Self::description`].
+    pub metadata: &'a [u8],
+    /// The values of the event, one after another without padding.
+    /// See [`Self::payload`].
+    pub data: &'a [u8],
+    /// The activity that the event belongs to, if the writer named one.
+    pub activity_id: Option<sys::GUID>,
+    /// An activity that the activity of the event has to do with, if the writer named one.
+    pub related_activity_id: Option<sys::GUID>,
+    /// The thread that the event is about, which is null when the writer named none.
+    /// The callback runs on the thread that writes the event, which is often but not
+    /// always this one.
+    pub thread: ThreadId,
+    /// The stack that the writer of the event gave with it, if it gave one. The
+    /// runtime walks the stack of the writing thread for the sessions that keep a
+    /// buffer and not for the session of a profiler, so this is empty for every event
+    /// but the samples of the runtime's sample profiler, which
+    /// [`ThreadSampling`](crate::ThreadSampling) reads.
+    pub stack: EventStack<'a>,
+}
+
+/// The stack that came with an event: the instruction pointers of its frames,
+/// innermost first.
+///
+/// Only the runtime makes one, from the frames that it found when it walked a stack.
+/// That is what lets [`EventPipeContext::function_at`](crate::EventPipeContext::function_at)
+/// look up the function of a frame: the runtime is asked only about addresses that
+/// it reported itself, during the callback that reported them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EventStack<'a> {
+    frames: &'a [usize],
+}
+
+impl<'a> EventStack<'a> {
+    /// The stack of the frames that the runtime delivered with an event.
+    pub(crate) const fn new(frames: &'a [usize]) -> Self {
+        Self { frames }
+    }
+
+    /// The instruction pointers of the frames, innermost first. The first is where
+    /// the thread was, and each later one is where a call returns to. They are
+    /// numbers: nothing keeps the code that they point into, and they are not read.
+    #[must_use]
+    pub const fn frames(&self) -> &'a [usize] {
+        self.frames
+    }
+
+    /// The number of frames.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Whether the event came without a stack.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+}
+
+impl fmt::Debug for EventStack<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        /// An instruction pointer, written as an address.
+        struct Frame(usize);
+        impl fmt::Debug for Frame {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{:#x}", self.0)
+            }
+        }
+        f.debug_list()
+            .entries(self.frames.iter().copied().map(Frame))
+            .finish()
+    }
+}
+
+impl<'a> EventPipeEventDelivered<'a> {
+    /// A reader of the values of the event, at the first of them.
+    #[must_use]
+    pub const fn payload(&self) -> EventPayload<'a> {
+        EventPayload::new(self.data)
+    }
+
+    /// A reader of the description of the event, at its start.
+    ///
+    /// The description starts with the number of the event as 32 bits, its name as a
+    /// string, its keywords as 64 bits, its version as 32 bits and its level as 32
+    /// bits. The fields follow, in a layout that depends on their types.
+    #[must_use]
+    pub const fn description(&self) -> EventPayload<'a> {
+        EventPayload::new(self.metadata)
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 /// The generations and reason reported at the start of a garbage collection.

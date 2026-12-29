@@ -52,10 +52,24 @@ Discuss larger items in an issue before starting.
 
 ## Higher-level APIs
 
-- Safe APIs for EventPipe, object handles and allocation sampling, which are currently raw only.
-- Dynamic attach and detach.
-- Enter, leave and tail-call hooks with validated register-preserving stubs.
-- Statistical CPU sampling; see [stack snapshots and CPU profiling](cpu-sampling.md) for the constraints.
+- A call stack for an allocation sample.
+  The runtime gives the session of a profiler no stack, so this needs a stack snapshot that is reviewed for the callback of a delivered event, which runs inside the allocation.
+- EventPipe follow-ups for writing: whether a session has enabled an event, which the runtime reports through the callback of `EventPipeCreateProvider2`, so that a profiler can skip the work of an event that nobody reads; providers and events defined after initialization, which needs a callback where the runtime may collect; and decimal fields.
+- EventPipe follow-ups for sessions: a typed reader of the fields in the description of an event, so that a profiler can read events that it does not know in advance; sessions started after initialization; rundown events, which the runtime writes inside the call that stops a session; and a safe way to stop a session, which needs the SDK to know that a thread is the profiler's own and outside every callback.
+  Typed decoding of the events of the runtime itself is not planned beyond allocation sampling and thread samples.
+- Handles to objects that other callbacks report, such as the roots and references of a collection.
+  `ObjectContext::create_handle` covers allocated and thrown objects; see [decision 0006](decisions/0006-owned-runtime-handles.md).
+- Detach follow-ups: a detach that waits for the threads of the profiler, which needs the SDK to own those threads; stopping the sessions of a profiler as part of the request, which needs the safe way to stop a session above; and why the library of a detached profiler stays mapped on Linux, where the attach example finds it still loaded after the runtime has closed it.
+- Attach follow-ups: the enumerations with which an attached profiler catches up on the modules, the compiled methods and the threads that were there before it, which the SDK does not wrap; and ReJIT requested by an attached profiler, which the runtime allows and no suite has executed.
+- Enter and leave hook follow-ups: the arguments, the return value and the frame information of a hooked function, which the runtime offers a hook on the path with information.
+- Thread sampling follow-ups; see [decision 0007](decisions/0007-cpu-sampling.md).
+  A reviewed way to describe a function from its identifier outside the callback that compiles it, so that a sampled function that was never compiled in view of the profiler has a name, which is all precompiled framework code.
+  The functions of dynamic methods, which `GetFunctionFromIP3` gives and `GetDynamicFunctionInfo` names.
+  The cost of a round of samples for a process with many threads, which is unmeasured.
+  Sampling at a rate and of threads that the profiler chooses, through `SuspendRuntime` and `DoStackSnapshot` of another thread, which stays a raw operation until it is reviewed.
+- Two findings in the runtime to report upstream, with the source in the [safety model](safety.md#code-lookup-evidence).
+  `EventPipeEventDelivered` is given the size of the stack in bytes as its number of frames.
+  `GetFunctionFromIP` takes no lock on a thread that the runtime has no thread for, which leaves the lookup unprotected from the unloading of collectible code, and it ends the process for some addresses that are in no method.
 
 ## Performance
 

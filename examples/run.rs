@@ -9,10 +9,13 @@ use std::{
     env,
     error::Error,
     ffi::{OsStr, OsString},
+    io,
     path::{Path, PathBuf},
-    process::{self, Command},
+    process::{self, Command, Stdio},
+    time::Duration,
 };
 
+mod attach;
 mod support;
 #[cfg(test)]
 use support::profiler_setting;
@@ -123,7 +126,9 @@ fn run() -> Result<i32> {
             --skip-build             Reuse the current profile's DLL and managed Release outputs\n\
             --help                   Show this help\n\n\
             Builds the native DLL and required managed projects, then streams their output.\n\
-            Profiler settings apply only to the managed child. Requires a .NET SDK and runtime."
+            Profiler settings apply only to the managed child. Requires a .NET SDK and runtime.\n\
+            attach-profiler starts its fixture without a profiler and asks the runtime to\n\
+            load the DLL once the fixture is running, twice: the first profiler detaches."
         );
         return Ok(0);
     };
@@ -195,17 +200,23 @@ fn run() -> Result<i32> {
             return Err(format!("missing {}; run without --skip-build", path.display()).into());
         }
     }
+    // The attach example starts its fixture without a profiler and asks the runtime
+    // of the running process for one.
+    let attaching = NAME == "attach-profiler";
     let mut child = clean_command("dotnet", root);
     child
         .args(["--fx-version", &runtime])
         .arg(application)
         .args(spec.arguments)
         .args(options.arguments)
-        .env("CORECLR_ENABLE_PROFILING", "1")
-        .env("CORECLR_PROFILER", CLSID)
-        .env("CORECLR_PROFILER_PATH", &library)
         .env("DOTNET_TieredCompilation", "0")
         .env("DOTNET_ReadyToRun", "0");
+    if !attaching {
+        child
+            .env("CORECLR_ENABLE_PROFILING", "1")
+            .env("CORECLR_PROFILER", CLSID)
+            .env("CORECLR_PROFILER_PATH", &library);
+    }
     if let Some(helper) = spec.helper {
         let (variable, file) = if NAME == "entry-exit-profiler" {
             ("DOTNET_STARTUP_HOOKS", "EntryExit.StartupHook.dll")
@@ -235,6 +246,31 @@ fn run() -> Result<i32> {
         "Running {NAME} on CoreCLR {runtime} ({})",
         library.display()
     );
+    if attaching {
+        let mut child = child.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        // The fixture is ready twice. The first profiler detaches when it has seen
+        // the exceptions of a round, and the second stays until the fixture exits.
+        let requests = [attach::DETACH_DATA, attach::STAY_DATA].map(|data| attach::Request {
+            clsid: CLSID.into(),
+            library: library.clone(),
+            data: data.to_vec(),
+            timeout: Duration::from_secs(10),
+        });
+        let driver = attach::drive(&mut child, requests.into(), io::stdout(), attach::attach)?;
+        let status = child.wait()?;
+        let answers = driver.join().map_err(|_| "the attach driver panicked")??;
+        if let Some(answer) = answers.iter().find(|answer| **answer != 0) {
+            return Err(format!(
+                "the runtime did not attach the profiler: {answer:#010x}, {}",
+                attach::describe(*answer)
+            )
+            .into());
+        }
+        if answers.len() != 2 {
+            return Err("the fixture ended before it was ready for each profiler".into());
+        }
+        return Ok(status.code().unwrap_or(1));
+    }
     // Preserve the application's exit code, including deliberately failing fixtures.
     Ok(child.status()?.code().unwrap_or(1))
 }

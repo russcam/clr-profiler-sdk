@@ -406,8 +406,10 @@ pub type RID = ULONG;
 /// Union passed to enter/leave hooks containing either a CLR function ID or the profiler's mapped client ID.
 /// The hook configuration determines which member is meaningful.
 pub union FunctionIDOrClientID {
-    functionID: FunctionID,
-    clientID: UINT_PTR,
+    /// The function, when the profiler has no function mapper or its mapper returned zero.
+    pub functionID: FunctionID,
+    /// The value that the function mapper of the profiler returned for the function.
+    pub clientID: UINT_PTR,
 }
 
 // token types

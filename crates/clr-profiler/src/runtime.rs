@@ -5,18 +5,47 @@ use crate::sys::{AbiTransferable, Interface};
 use crate::{
     Error, EventMask, FunctionId, ModuleId, ObjectId, Result, RuntimeKind, Token, error::check, sys,
 };
-use std::{ffi::c_void, fmt, marker::PhantomData, mem::ManuallyDrop, ptr};
+use std::{ffi::c_void, fmt, marker::PhantomData, mem::ManuallyDrop, ptr, sync::Arc};
+mod allocation_sample;
 mod assemblies;
 #[cfg(feature = "il")]
 mod assembly_loader;
+mod detach;
+mod event_payload;
+mod event_pipe;
+mod event_session;
+#[cfg(test)]
+pub(crate) mod fake;
 mod gate;
+mod handles;
+mod hook_stubs;
+mod hooks;
 #[cfg(feature = "il")]
 mod il_listing;
 mod modules;
+mod thread_sample;
+pub use allocation_sample::{
+    AllocationKind, AllocationSample, AllocationSampleSource, AllocationSampling,
+};
 pub use assemblies::{AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, AssemblyVersion};
 #[cfg(feature = "il")]
 pub use assembly_loader::{AssemblyLoader, AssemblyLoaderOptions};
+pub use detach::DetachRequester;
+pub use event_payload::EventPayload;
+pub use event_pipe::{
+    EventDefinition, EventField, EventPipeEvent, EventPipeProvider, EventType, EventValue,
+};
+pub use event_session::{EventPipeContext, EventPipeProviderConfig, EventPipeSession};
+#[cfg(test)]
+pub(crate) use gate::as_inside_operation;
+pub(crate) use gate::inside_operation;
+pub use handles::{HandleKind, ObjectHandle};
+#[cfg(all(test, not(miri)))]
+pub(crate) use hook_stubs::call_as_compiled_code;
+pub use hooks::{EnterLeaveHooks, FunctionContext, FunctionMapping};
+pub(crate) use hooks::{HOOKED, HookEntries, release as release_hooks};
 pub use modules::{MetadataScopeInfo, ModuleInfo, TypeInfo};
+pub use thread_sample::{ThreadSample, ThreadSampleKind, ThreadSampling};
 
 /// Metadata table identifier of TypeDef tokens.
 const TYPE_DEF: u8 = 0x02;
@@ -54,22 +83,43 @@ pub struct Capabilities {
     pub rejit: bool,
     /// Whether `ICorProfilerInfo5::SetEventMask2` is available for high-word flags.
     pub high_event_mask: bool,
+    /// Whether `ICorProfilerInfo13` is available, which makes object handles.
+    pub object_handles: bool,
+    /// Whether `ICorProfilerInfo12` is available, which makes EventPipe providers,
+    /// writes their events and starts sessions.
+    pub event_pipe: bool,
 }
 
 pub(crate) struct Runtime {
-    operations: gate::Gate,
+    /// Shared with the values that outlive a callback, which enter it like any other
+    /// operation and are refused once shutdown has closed it; see decision 0006.
+    operations: Arc<gate::Gate>,
+    /// Whether a thread is asking the runtime to detach the profiler, or has been
+    /// told that it will.
+    detaching: Arc<std::sync::atomic::AtomicBool>,
     pub info: sys::ICorProfilerInfo,
     pub info2: sys::ICorProfilerInfo2,
+    pub info3: sys::ICorProfilerInfo3,
     pub info4: Option<sys::ICorProfilerInfo4>,
     pub info5: Option<sys::ICorProfilerInfo5>,
+    pub info12: Option<sys::ICorProfilerInfo12>,
+    pub info13: Option<sys::ICorProfilerInfo13>,
     pub description: RuntimeInfo,
     pub capabilities: Capabilities,
+    /// Whether the runtime loaded the profiler into a process that was already
+    /// running, which limits the events that it may ask for.
+    pub attached: bool,
+    /// The enter and leave hooks of the profiler type that the callback object
+    /// dispatches to, which only the dispatch knows.
+    hooks: Option<HookEntries>,
 }
 
 // SAFETY: ICorProfilerInfo is documented as free-threaded. Interface fields are
 // immutable after Initialize; ownership lasts until the last COM reference is
 // released. The atomic operation gate drains native use before Shutdown returns.
 // Public operations require callback-scoped contexts; raw access is unsafe.
+// The hook entries are functions and the address of the callback object that owns
+// this value, which is only ever handed to the runtime and compared.
 unsafe impl Send for Runtime {}
 // SAFETY: interfaces are free-threaded and shared mutable gate state is atomic.
 unsafe impl Sync for Runtime {}
@@ -92,7 +142,16 @@ impl Runtime {
     pub(crate) fn shutdown(&self) {
         self.operations.close_and_wait();
     }
-    pub unsafe fn initialize(raw: <sys::IUnknown as AbiTransferable>::Abi) -> Result<Self> {
+    /// Enter and leave the operation gate: an error once it has been closed.
+    #[cfg(test)]
+    pub(crate) fn operations_closed(&self) -> Result {
+        self.operations.enter().map(drop)
+    }
+    pub unsafe fn initialize(
+        raw: <sys::IUnknown as AbiTransferable>::Abi,
+        attached: bool,
+        hooks: Option<HookEntries>,
+    ) -> Result<Self> {
         // SAFETY: CLR lends a live IUnknown; ManuallyDrop prevents releasing the borrowed reference.
         let unknown = ManuallyDrop::new(unsafe { sys::IUnknown::from_abi(raw) });
         // SAFETY: CLR supplies a live IUnknown for the duration of Initialize.
@@ -105,6 +164,10 @@ impl Runtime {
         let info4 = unsafe { query::<sys::ICorProfilerInfo4>(&unknown) }.ok();
         // SAFETY: the Initialize argument remains live; query failure leaves no owned reference.
         let info5 = unsafe { query::<sys::ICorProfilerInfo5>(&unknown) }.ok();
+        // SAFETY: the Initialize argument remains live; query failure leaves no owned reference.
+        let info12 = unsafe { query::<sys::ICorProfilerInfo12>(&unknown) }.ok();
+        // SAFETY: the Initialize argument remains live; query failure leaves no owned reference.
+        let info13 = unsafe { query::<sys::ICorProfilerInfo13>(&unknown) }.ok();
         let mut version = 3;
         macro_rules! probe {
             ($ty:ty, $version:expr) => {
@@ -156,13 +219,19 @@ impl Runtime {
             profiler_info_version: version,
             rejit: info4.is_some(),
             high_event_mask: info5.is_some(),
+            object_handles: info13.is_some(),
+            event_pipe: info12.is_some(),
         };
         Ok(Self {
-            operations: gate::Gate::default(),
+            operations: Arc::default(),
+            detaching: Arc::default(),
             info,
             info2,
+            info3,
             info4,
             info5,
+            info12,
+            info13,
             capabilities,
             description: RuntimeInfo {
                 version: text,
@@ -172,6 +241,8 @@ impl Runtime {
                 revision,
                 kind: RuntimeKind::from(kind),
             },
+            attached,
+            hooks,
         })
     }
 }
@@ -215,6 +286,17 @@ impl ProfilerContext<'_> {
     pub fn capabilities(&self) -> Capabilities {
         self.runtime.capabilities
     }
+    /// Whether the profiler is being attached to a process that is already running,
+    /// which is so in [`Profiler::initialize_for_attach`](crate::Profiler::initialize_for_attach).
+    ///
+    /// An attached profiler was not there for what happened before: the modules that
+    /// are loaded, the methods that are compiled and the objects that are allocated
+    /// were not reported to it. It may ask only for the events of
+    /// [`EventMask::ALLOWED_AFTER_ATTACH`].
+    #[must_use]
+    pub fn is_attached(&self) -> bool {
+        self.runtime.attached
+    }
     /// Require at least `minimum` as the negotiated profiling information interface version.
     ///
     /// Returns [`Error::Unsupported`] if that interface version is unavailable.
@@ -230,7 +312,19 @@ impl ProfilerContext<'_> {
     /// Combine [`EventMask`] flags with `|`. This replaces the mask rather than adding to it.
     /// The CLR validates combinations; high-word flags on a runtime without Info5 return
     /// [`Error::Unsupported`]. Native failures are returned as [`Error::HResult`].
+    ///
+    /// A profiler that is being attached may ask only for the flags of
+    /// [`EventMask::ALLOWED_AFTER_ATTACH`]. Any other flag is refused with
+    /// [`Error::InvalidInput`] before the runtime is called. With [`EventMask::GC`] the
+    /// runtime turns concurrent collection off for as long as the profiler is loaded,
+    /// and waits for a collection in progress, for at most the time that the request
+    /// to attach allows.
     pub fn set_event_mask(&self, mask: EventMask) -> Result {
+        if self.runtime.attached && !EventMask::ALLOWED_AFTER_ATTACH.contains(mask) {
+            return Err(Error::InvalidInput(
+                "the event mask has flags that an attached profiler cannot ask for",
+            ));
+        }
         let (low, high) = (mask.low().bits(), mask.high().bits());
         let _operation = self.runtime.operations.enter()?;
         // SAFETY: this context exists only during Initialize, when immutable mask bits may be set.

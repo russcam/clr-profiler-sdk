@@ -25,6 +25,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocation-sampling-profiler"
+version = "0.1.0"
+dependencies = [
+ "clr-profiler",
+]
+
+[[package]]
 name = "anstream"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -76,6 +83,13 @@ dependencies = [
 
 [[package]]
 name = "assembly-loader-profiler"
+version = "0.1.0"
+dependencies = [
+ "clr-profiler",
+]
+
+[[package]]
+name = "attach-profiler"
 version = "0.1.0"
 dependencies = [
  "clr-profiler",
@@ -193,6 +207,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpu-sampling-profiler"
+version = "0.1.0"
+dependencies = [
+ "clr-profiler",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -231,6 +252,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "enter-leave-profiler"
+version = "0.1.0"
+dependencies = [
+ "clr-profiler",
+]
+
+[[package]]
 name = "entry-exit-profiler"
 version = "0.1.0"
 dependencies = [
@@ -242,6 +270,13 @@ name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
+
+[[package]]
+name = "eventpipe-profiler"
+version = "0.1.0"
+dependencies = [
+ "clr-profiler",
+]
 
 [[package]]
 name = "exception-profiler"
@@ -294,6 +329,13 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
+]
+
+[[package]]
+name = "handle-profiler"
+version = "0.1.0"
+dependencies = [
+ "clr-profiler",
 ]
 
 [[package]]

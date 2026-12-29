@@ -40,11 +40,12 @@ pub enum Error {
     Unsupported(&'static str),
     /// An input fails the SDK checks described by this message.
     InvalidInput(&'static str),
-    /// Shutdown has begun, so the runtime and its metadata can no longer be used.
+    /// Shutdown has begun, or the runtime has accepted a request to detach the profiler,
+    /// so the runtime and its metadata can no longer be used.
     ///
     /// Every runtime and metadata operation returns this once the CLR starts shutting the
-    /// profiler down, including operations in callbacks that were already running and on
-    /// worker threads. It is the signal to stop work, not a fault to report.
+    /// profiler down or detaching it, including operations in callbacks that were already
+    /// running and on worker threads. It is the signal to stop work, not a fault to report.
     Shutdown,
     /// The operation is not valid in the current callback or lifecycle state, for the
     /// reason given by this message.

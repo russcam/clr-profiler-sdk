@@ -4,13 +4,18 @@
 //! The public types implement the common traits, checked as another crate sees them.
 
 use clr_profiler::{
-    AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, AssemblyVersion, Capabilities,
-    ClassInfo, CollectedGenerations, Error, EventMask, ExceptionThrown, FunctionId,
-    GarbageCollectionStarted, GcGeneration, GcReason, HResult, JitCompilationFinished,
-    JitCompilationStarted, JitContext, MetadataScopeInfo, MethodInfo, ModuleContext, ModuleId,
-    ModuleInfo, ModuleLoadFinished, ModuleMetadata, ObjectAllocated, ObjectContext,
-    ProfilerContext, RejitCompilationFinished, RejitContext, RejitRequester, RuntimeInfo,
-    RuntimeKind, StackFrame, StackSnapshotSummary, Token, TypeInfo,
+    AllocationKind, AllocationSample, AllocationSampleSource, AllocationSampling, AssemblyMetadata,
+    AssemblyReference, AssemblyReferenceKey, AssemblyVersion, Capabilities, ClassInfo,
+    CollectedGenerations, DetachRequester, EnterLeaveHooks, Error, EventDefinition, EventField,
+    EventLevel, EventMask, EventPayload, EventPipeContext, EventPipeEvent, EventPipeEventDelivered,
+    EventPipeProvider, EventPipeProviderConfig, EventPipeProviderCreated, EventPipeProviderId,
+    EventPipeSession, EventType, EventValue, ExceptionThrown, FunctionContext, FunctionId,
+    FunctionMapping, GarbageCollectionStarted, GcGeneration, GcReason, HResult, HandleKind,
+    JitCompilationFinished, JitCompilationStarted, JitContext, MetadataScopeInfo, MethodInfo,
+    ModuleContext, ModuleId, ModuleInfo, ModuleLoadFinished, ModuleMetadata, ObjectAllocated,
+    ObjectContext, ObjectHandle, ProfilerContext, RejitCompilationFinished, RejitContext,
+    RejitRequester, RuntimeInfo, RuntimeKind, StackFrame, StackSnapshotSummary, ThreadId, Token,
+    TypeInfo,
 };
 use std::{collections::HashSet, fmt::Debug, hash::Hash};
 
@@ -30,7 +35,45 @@ fn every_public_type_implements_the_traits_of_its_kind() {
     scope::<RejitContext<'_>>();
     scope::<ModuleMetadata<'_>>();
     scope::<RejitRequester>();
+    scope::<DetachRequester>();
+    scope::<FunctionContext<'_>>();
+    value::<EnterLeaveHooks>();
+    value::<FunctionMapping>();
+    scope::<ObjectHandle>();
+    scope::<EventPipeProvider<'_>>();
+    scope::<EventPipeEvent>();
+    scope::<EventPipeSession>();
+    scope::<EventPipeContext<'_>>();
+    scope::<AllocationSampling>();
 
+    // A handle, an event and a session are the scopes that leave their callbacks, for
+    // any thread to use.
+    fn shared<T: Send + Sync>() {}
+    shared::<ObjectHandle>();
+    shared::<DetachRequester>();
+    shared::<EventPipeEvent>();
+    shared::<EventPipeSession>();
+    shared::<AllocationSampling>();
+
+    // A value of an event is printable and comparable, and holds floats, which are
+    // neither totally equal nor keys.
+    fn written<T: Debug + Clone + Copy + PartialEq>() {}
+    written::<EventValue<'_>>();
+
+    value::<HandleKind>();
+    value::<EventType>();
+    value::<EventField<'_>>();
+    value::<EventDefinition<'_>>();
+    value::<EventLevel>();
+    value::<EventPipeProviderId>();
+    value::<EventPipeProviderConfig<'_>>();
+    value::<EventPipeProviderCreated>();
+    value::<EventPipeEventDelivered<'_>>();
+    value::<EventPayload<'_>>();
+    value::<ThreadId>();
+    value::<AllocationKind>();
+    value::<AllocationSampleSource>();
+    value::<AllocationSample<'_>>();
     value::<JitCompilationStarted>();
     value::<JitCompilationFinished>();
     value::<ModuleLoadFinished>();

@@ -39,8 +39,78 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     ///
     /// Set the event mask, check requirements and build the profiler's state here; the context
     /// cannot be kept. Returning an error or panicking fails the CLR callback: no profiler is
-    /// created and no other callback, including [`Profiler::shutdown`], runs.
+    /// created and no other callback, including [`Profiler::shutdown`], runs. The runtime
+    /// then unloads the library of the profiler, so an implementation that fails must first
+    /// stop whatever it started that runs code of the library, such as a thread.
     fn initialize(context: &crate::ProfilerContext<'_>) -> Result<Self>;
+    /// Create the profiler when the runtime attaches it to a process that is already running, during the CLR `InitializeForAttach` callback.
+    ///
+    /// The default refuses, with the status that the runtime knows as the answer of a
+    /// profiler that does not attach, and so does any implementation that returns
+    /// [`Error::Unsupported`](crate::Error::Unsupported). A profiler that was written only
+    /// for startup is then not loaded into a running process by a request that names it.
+    ///
+    /// `client_data` is what the program that asked for the attach sent with its request,
+    /// borrowed for this callback. It comes from outside the process: check it.
+    ///
+    /// The context is that of [`Profiler::initialize`], and
+    /// [`ProfilerContext::is_attached`](crate::ProfilerContext::is_attached) is true. An
+    /// attached profiler may ask only for the events of
+    /// [`EventMask::ALLOWED_AFTER_ATTACH`](crate::EventMask::ALLOWED_AFTER_ATTACH), and was
+    /// not there for what happened before: the modules that are loaded, the methods that
+    /// are compiled and the objects that are allocated are not reported to it.
+    ///
+    /// The callback runs on the thread of the runtime that serves diagnostic requests, and
+    /// the program that asked waits for it. The runtime makes no other callback until this
+    /// one has returned. Returning an error or panicking fails the attach: no profiler is
+    /// created, no other callback runs, and the runtime releases the callback object and
+    /// unloads the library of the profiler while the process runs on. An implementation
+    /// that fails must first stop whatever it started that runs code of the library, such
+    /// as a thread.
+    fn initialize_for_attach(
+        context: &crate::ProfilerContext<'_>,
+        client_data: &[u8],
+    ) -> Result<Self> {
+        Err(crate::Error::Unsupported("dynamic attachment"))
+    }
+    /// The runtime has attached the profiler: the callbacks that it asked for in [`Profiler::initialize_for_attach`] are now made, on every thread.
+    ///
+    /// This runs once, on the thread that ran `initialize_for_attach`, and callbacks can
+    /// arrive on other threads before it and during it.
+    fn attach_complete(&self) -> Result {
+        Ok(())
+    }
+    /// The runtime has detached the profiler, after a request that [`DetachRequester::request_detach`](crate::DetachRequester::request_detach) made: this is the last callback.
+    ///
+    /// It runs on a thread of the runtime, when no thread of the application is inside a
+    /// callback. Every operation of the SDK has returned [`Error::Shutdown`](crate::Error::Shutdown)
+    /// since the request was accepted, and does so here. When this returns, the runtime
+    /// releases the callback object, which drops the profiler, and unloads the library: by
+    /// then no thread of the profiler may run its code.
+    ///
+    /// [`Profiler::shutdown`] is not called for a profiler that detaches. If the process
+    /// exits before the runtime gets here, neither callback is made.
+    fn detach_succeeded(&self) -> Result {
+        Ok(())
+    }
+    /// Decide whether the code of a function calls the enter and leave hooks, and with which value. The runtime asks while it compiles the function, once [`ProfilerContext::set_enter_leave_hooks`](crate::ProfilerContext::set_enter_leave_hooks) has set hooks.
+    ///
+    /// It can ask again when it compiles the function another time: answer the same each time. For a generic function, `function` is the one identifier that all its instantiations share. An error leaves the function without hooks, as [`FunctionMapping::Skip`](crate::FunctionMapping::Skip) does.
+    fn map_function(
+        &self,
+        context: &crate::FunctionContext<'_>,
+        function: crate::FunctionId,
+    ) -> Result<crate::FunctionMapping> {
+        Ok(crate::FunctionMapping::Hook)
+    }
+    /// A function was entered. `id` is the value that [`Profiler::map_function`] chose for it, which by default is its identifier, [`FunctionId::as_raw`](crate::FunctionId::as_raw).
+    ///
+    /// The compiled code of the function makes this call itself, on the thread that runs it, before the body of the function. The thread is in the middle of managed code, where the runtime cannot suspend it: return quickly, and never wait for a lock that another thread can hold while it calls the runtime, because a collection waits for this thread. No context is given, so the only operations of the SDK that are in reach are those of values that outlive a callback, such as writing an EventPipe event. Nothing can be reported from here, so there is no result, and a panic disables the profiler.
+    fn function_enter(&self, id: usize) {}
+    /// A function returned to its caller. It is not called for a function that an exception leaves, nor for one that leaves by a tail call. See [`Profiler::function_enter`] for `id` and for what a hook may do.
+    fn function_leave(&self, id: usize) {}
+    /// A function is about to leave by a tail call, after which the function that it calls returns to its caller in its place. See [`Profiler::function_enter`] for `id` and for what a hook may do.
+    fn function_tail_call(&self, id: usize) {}
     /// Release profiler-owned resources after SDK native operations have drained. Other user callbacks may still overlap; do not call CLR APIs here.
     fn shutdown(&self) -> Result {
         Ok(())
@@ -95,6 +165,48 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     }
     /// Observe a completed ReJIT attempt; inspect its status to determine success.
     fn rejit_compilation_finished(&self, event: crate::RejitCompilationFinished) -> Result {
+        Ok(())
+    }
+    /// Observe an event of a session that the profiler started with [`ProfilerContext::start_event_pipe_session`](crate::ProfilerContext::start_event_pipe_session).
+    ///
+    /// The callback runs on the thread that writes the event, inside the write, wherever the
+    /// writer is: it can be inside a garbage collection or hold locks of the runtime. Do
+    /// little here, do not block, and do not wait for another thread. The context names
+    /// the provider; an [`EventPipeEvent`](crate::EventPipeEvent) can be written and an
+    /// [`ObjectHandle`](crate::ObjectHandle) destroyed from here.
+    ///
+    /// # Reports from inside the SDK
+    ///
+    /// The runtime delivers an event from inside the call that writes it. The SDK does not
+    /// call the profiler from inside an operation of the SDK on the same thread, so this
+    /// callback is not made for an event that
+    /// [`EventPipeEvent::write`](crate::EventPipeEvent::write) writes, nor for an event that
+    /// the runtime writes on the calling thread while it carries out any other operation of
+    /// the SDK. The events of every other writer arrive.
+    fn event_pipe_event_delivered(
+        &self,
+        context: &crate::EventPipeContext<'_>,
+        event: crate::EventPipeEventDelivered<'_>,
+    ) -> Result {
+        Ok(())
+    }
+    /// Observe a new EventPipe provider. Enable [`EventMask::EVENT_PIPE`](crate::EventMask::EVENT_PIPE) at startup.
+    ///
+    /// The context names the provider. The providers that exist before the profiler loads,
+    /// which include those of the runtime, are not reported.
+    ///
+    /// # Reports from inside the SDK
+    ///
+    /// The runtime reports a provider from inside the call that creates it. The SDK does
+    /// not call the profiler from inside an operation of the SDK on the same thread, so
+    /// this callback is not made for a provider that
+    /// [`ProfilerContext::create_event_pipe_provider`](crate::ProfilerContext::create_event_pipe_provider)
+    /// creates.
+    fn event_pipe_provider_created(
+        &self,
+        context: &crate::EventPipeContext<'_>,
+        event: crate::EventPipeProviderCreated,
+    ) -> Result {
         Ok(())
     }
     /// Called when an application domain creation has begun and ended.
@@ -1709,6 +1821,13 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     /// - `handleId`: Native declaration: `[in] GCHandleID handleId`.
     /// - `initialObjectId`: Native declaration: `[in] ObjectID initialObjectId`.
     ///
+    /// # Reports from inside the SDK
+    ///
+    /// The runtime also makes this callback from inside the call that causes it, on
+    /// the calling thread. The SDK does not call this method on a thread that is
+    /// inside one of its own native operations, so the profiler is not told of
+    /// a handle that [`ObjectContext::create_handle`](crate::ObjectContext::create_handle) makes.
+    ///
     /// # Safety
     /// Arguments are valid only for this callback. Obey the official thread/GC rules.
     #[allow(unused_variables)]
@@ -1727,6 +1846,13 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     ///
     /// - `handleId`: Native declaration: `[in] GCHandleID handleId`.
     ///
+    /// # Reports from inside the SDK
+    ///
+    /// The runtime also makes this callback from inside the call that causes it, on
+    /// the calling thread. The SDK does not call this method on a thread that is
+    /// inside one of its own native operations, so the profiler is not told of
+    /// the destruction of an [`ObjectHandle`](crate::ObjectHandle).
+    ///
     /// # Safety
     /// Arguments are valid only for this callback. Obey the official thread/GC rules.
     #[allow(unused_variables)]
@@ -1734,26 +1860,6 @@ pub trait Profiler: Send + Sync + Sized + 'static {
         &self,
         handleId: <GCHandleID as AbiTransferable>::Abi,
     ) -> Result {
-        Ok(())
-    }
-    /// Native ICorProfilerCallback3::ProfilerAttachComplete.
-    ///
-    /// Native contract: [ICorProfilerCallback3::ProfilerAttachComplete](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/inc/corprof.idl#L2347).
-    ///
-    /// # Safety
-    /// Arguments are valid only for this callback. Obey the official thread/GC rules.
-    #[allow(unused_variables)]
-    unsafe fn raw_profiler_attach_complete(&self) -> Result {
-        Ok(())
-    }
-    /// Native ICorProfilerCallback3::ProfilerDetachSucceeded.
-    ///
-    /// Native contract: [ICorProfilerCallback3::ProfilerDetachSucceeded](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/inc/corprof.idl#L2349).
-    ///
-    /// # Safety
-    /// Arguments are valid only for this callback. Obey the official thread/GC rules.
-    #[allow(unused_variables)]
-    unsafe fn raw_profiler_detach_succeeded(&self) -> Result {
         Ok(())
     }
     /// Similar to JITCompilationStarted, except called when rejitting a method
@@ -2074,64 +2180,6 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     unsafe fn raw_dynamic_method_unloaded(
         &self,
         functionId: <FunctionID as AbiTransferable>::Abi,
-    ) -> Result {
-        Ok(())
-    }
-    /// This event is triggered whenever an EventPipe event is configured to be delivered.
-    ///
-    /// Documentation Note: All pointers are only valid during the callback
-    ///
-    /// Native contract: [ICorProfilerCallback10::EventPipeEventDelivered](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/inc/corprof.idl#L2623).
-    ///
-    /// # Parameters
-    ///
-    /// - `provider`: Native declaration: `[in] EVENTPIPE_PROVIDER provider`.
-    /// - `eventId`: Native declaration: `[in] DWORD eventId`.
-    /// - `eventVersion`: Native declaration: `[in] DWORD eventVersion`.
-    /// - `cbMetadataBlob`: Native declaration: `[in] ULONG cbMetadataBlob`.
-    /// - `metadataBlob`: Native declaration: `[in, size_is(cbMetadataBlob)] LPCBYTE metadataBlob`.
-    /// - `cbEventData`: Native declaration: `[in] ULONG cbEventData`.
-    /// - `eventData`: Native declaration: `[in, size_is(cbEventData)] LPCBYTE eventData`.
-    /// - `pActivityId`: Native declaration: `[in] LPCGUID pActivityId`.
-    /// - `pRelatedActivityId`: Native declaration: `[in] LPCGUID pRelatedActivityId`.
-    /// - `eventThread`: Native declaration: `[in] ThreadID eventThread`.
-    /// - `numStackFrames`: Native declaration: `[in] ULONG numStackFrames`.
-    /// - `stackFrames`: Native declaration: `[in, length_is(numStackFrames)] UINT_PTR stackFrames[]`.
-    ///
-    /// # Safety
-    /// Arguments are valid only for this callback. Obey the official thread/GC rules.
-    #[allow(unused_variables)]
-    unsafe fn raw_event_pipe_event_delivered(
-        &self,
-        provider: <EVENTPIPE_PROVIDER as AbiTransferable>::Abi,
-        eventId: <DWORD as AbiTransferable>::Abi,
-        eventVersion: <DWORD as AbiTransferable>::Abi,
-        cbMetadataBlob: <ULONG as AbiTransferable>::Abi,
-        metadataBlob: <LPCBYTE as AbiTransferable>::Abi,
-        cbEventData: <ULONG as AbiTransferable>::Abi,
-        eventData: <LPCBYTE as AbiTransferable>::Abi,
-        pActivityId: <LPCGUID as AbiTransferable>::Abi,
-        pRelatedActivityId: <LPCGUID as AbiTransferable>::Abi,
-        eventThread: <ThreadID as AbiTransferable>::Abi,
-        numStackFrames: <ULONG as AbiTransferable>::Abi,
-        stackFrames: <*mut UINT_PTR as AbiTransferable>::Abi,
-    ) -> Result {
-        Ok(())
-    }
-    /// Native ICorProfilerCallback10::EventPipeProviderCreated.
-    ///
-    /// Native contract: [ICorProfilerCallback10::EventPipeProviderCreated](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/inc/corprof.idl#L2637).
-    ///
-    /// # Parameters
-    ///
-    /// - `provider`: Native declaration: `[in] EVENTPIPE_PROVIDER provider`.
-    ///
-    /// # Safety
-    /// Arguments are valid only for this callback. Obey the official thread/GC rules.
-    #[allow(unused_variables)]
-    unsafe fn raw_event_pipe_provider_created(
-        &self,
-        provider: <EVENTPIPE_PROVIDER as AbiTransferable>::Abi,
     ) -> Result {
         Ok(())
     }
