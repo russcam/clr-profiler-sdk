@@ -310,7 +310,12 @@ impl MethodEditor {
             Ok(())
         }
     }
-    /// Insert nonbranch instructions. Use insert_branch_before for a labeled branch.
+    /// Insert nonbranch instructions, and return their labels in order. Use
+    /// insert_branch_before for a labeled branch.
+    ///
+    /// The returned labels name the inserted instructions as the labels of the parsed
+    /// body name theirs: a branch can go to them, and they can be inserted at, replaced
+    /// and removed.
     ///
     /// The stack bound grows by what the instructions push; a [`Probe`] is accounted for
     /// exactly instead. See the [type documentation](Self#stack-bound).
@@ -322,12 +327,13 @@ impl MethodEditor {
         &mut self,
         at: Label,
         instructions: impl IntoIterator<Item = Instruction>,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<Label>, Error> {
         let index = self.position(at)?;
         self.editable(index)?;
         self.insert_at(index, instructions)
     }
-    /// Insert nonbranch instructions immediately after an instruction, including the last.
+    /// Insert nonbranch instructions immediately after an instruction, including the last,
+    /// and return their labels in order.
     ///
     /// Existing labels and incoming branches remain attached to their original
     /// instructions. Exception boundaries retain the same labels; an inserted block
@@ -340,7 +346,7 @@ impl MethodEditor {
         &mut self,
         at: Label,
         instructions: impl IntoIterator<Item = Instruction>,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<Label>, Error> {
         let index = self.position(at)? + 1;
         self.editable(index)?;
         self.insert_at(index, instructions)
@@ -349,7 +355,7 @@ impl MethodEditor {
         &mut self,
         index: usize,
         instructions: impl IntoIterator<Item = Instruction>,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<Label>, Error> {
         let mut inserted = Vec::new();
         let mut pushes = 0usize;
         for instruction in instructions {
@@ -373,12 +379,13 @@ impl MethodEditor {
             });
         }
         self.added = self.raised(pushes, 0)?;
+        let labels = inserted.iter().map(|node| node.label).collect();
         self.next += inserted.len();
         self.nodes.splice(index..index, inserted);
-        Ok(())
+        Ok(labels)
     }
     /// Insert a probe before an instruction, as [`Self::insert_before`] inserts its
-    /// instructions.
+    /// instructions, and return the labels of the probe's instructions in order.
     ///
     /// The stack bound becomes large enough for the probe wherever it runs: the probes of
     /// a method together add the depth of the deepest one. See the
@@ -388,7 +395,7 @@ impl MethodEditor {
     /// [`ErrorKind::InvalidCil`] for a label that is not in this editor or that follows a
     /// prefix, and [`ErrorKind::StackDepth`] when the bound would pass what a header can
     /// state.
-    pub fn insert_probe_before(&mut self, at: Label, probe: &Probe) -> Result<(), Error> {
+    pub fn insert_probe_before(&mut self, at: Label, probe: &Probe) -> Result<Vec<Label>, Error> {
         let index = self.position(at)?;
         self.editable(index)?;
         self.insert_probe_at(index, probe)
@@ -397,12 +404,12 @@ impl MethodEditor {
     /// instructions.
     ///
     /// The stack bound and the errors are those of [`Self::insert_probe_before`].
-    pub fn insert_probe_after(&mut self, at: Label, probe: &Probe) -> Result<(), Error> {
+    pub fn insert_probe_after(&mut self, at: Label, probe: &Probe) -> Result<Vec<Label>, Error> {
         let index = self.position(at)? + 1;
         self.editable(index)?;
         self.insert_probe_at(index, probe)
     }
-    fn insert_probe_at(&mut self, index: usize, probe: &Probe) -> Result<(), Error> {
+    fn insert_probe_at(&mut self, index: usize, probe: &Probe) -> Result<Vec<Label>, Error> {
         self.raised(0, probe.max_stack())?;
         self.probe = self.probe.max(probe.max_stack());
         let first = self.next;
@@ -417,7 +424,7 @@ impl MethodEditor {
             });
         self.nodes.splice(index..index, inserted);
         self.next += probe.instructions().len();
-        Ok(())
+        Ok((first..self.next).map(Label).collect())
     }
     /// What `added` becomes when plain edits add `added` more to the stack bound and a
     /// probe of depth `probe` is inserted, unless the bound would not fit a header.

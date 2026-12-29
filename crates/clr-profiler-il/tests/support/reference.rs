@@ -11,7 +11,7 @@
 //! one thing it takes from the crate under test is the length of each instruction, which
 //! `managed_reference.rs` compares with System.Reflection.Metadata.
 
-use clr_profiler_il::{Instruction, Label, Method, MethodEditor, Opcode, Probe, Signature};
+use clr_profiler_il::{Error, Instruction, Label, Method, MethodEditor, Opcode, Probe, Signature};
 use std::collections::HashMap;
 
 #[path = "effects.rs"]
@@ -119,8 +119,8 @@ enum Counted {
 #[derive(Clone)]
 struct Item {
     /// The index of the instruction in the original body, or a later number for an
-    /// inserted branch. Other inserted instructions cannot be named and have none.
-    id: Option<usize>,
+    /// inserted instruction.
+    id: usize,
     /// The encoding the instruction had. Only the opcode of a branch or switch is used.
     bytes: Vec<u8>,
     flow: Flow,
@@ -243,7 +243,7 @@ struct Model {
     init_locals: bool,
     items: Vec<Item>,
     clauses: Vec<Clause>,
-    /// The identity that the next inserted branch gets.
+    /// The identity that the next inserted instruction gets.
     next: usize,
 }
 
@@ -298,7 +298,7 @@ impl Model {
                 ),
             };
             items.push(Item {
-                id: Some(id),
+                id,
                 bytes: bytes.to_vec(),
                 flow,
                 counted: Counted::Stated,
@@ -363,7 +363,7 @@ impl Model {
     }
 
     fn position(&self, id: usize) -> Option<usize> {
-        self.items.iter().position(|item| item.id == Some(id))
+        self.items.iter().position(|item| item.id == id)
     }
 
     /// Whether an instruction put at `position` would come between a prefix and the
@@ -427,9 +427,10 @@ impl Model {
         }
     }
 
-    /// Insert instructions before `at`, or after it. Everything that referred to an
-    /// instruction still refers to that instruction. The bound grows by what the
-    /// instructions put on the stack, where a call may put one value.
+    /// Insert instructions before `at`, or after it, under the next identities in order.
+    /// Everything that referred to an instruction still refers to that instruction. The
+    /// bound grows by what the instructions put on the stack, where a call may put one
+    /// value.
     fn insert(&mut self, at: usize, after: bool, instructions: &[Instruction]) -> bool {
         let Some(position) = self.position(at) else {
             return false;
@@ -449,8 +450,10 @@ impl Model {
         if !self.raise(put, 0) {
             return false;
         }
-        let inserted = encoded.into_iter().map(|bytes| Item {
-            id: None,
+        let first = self.next;
+        self.next += encoded.len();
+        let inserted = encoded.into_iter().enumerate().map(|(index, bytes)| Item {
+            id: first + index,
             bytes,
             flow: Flow::Plain,
             counted: Counted::Added,
@@ -468,12 +471,18 @@ impl Model {
         if self.splits_prefix(position) || !self.raise(0, probe.depth) {
             return false;
         }
-        let inserted = probe.steps.iter().map(|(bytes, taken)| Item {
-            id: None,
-            bytes: bytes.clone(),
-            flow: Flow::Plain,
-            counted: Counted::Probe(*taken),
-        });
+        let first = self.next;
+        self.next += probe.steps.len();
+        let inserted = probe
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(index, (bytes, taken))| Item {
+                id: first + index,
+                bytes: bytes.clone(),
+                flow: Flow::Plain,
+                counted: Counted::Probe(*taken),
+            });
         self.items.splice(position..position, inserted);
         true
     }
@@ -495,7 +504,7 @@ impl Model {
         self.items.insert(
             position,
             Item {
-                id: Some(id),
+                id,
                 bytes: opcode.to_vec(),
                 flow: Flow::Branch { target, long },
                 // A branch puts nothing on the stack.
@@ -525,7 +534,7 @@ impl Model {
             return false;
         }
         self.items[position] = Item {
-            id: Some(at),
+            id: at,
             bytes,
             flow: Flow::Plain,
             counted: Counted::Added,
@@ -560,9 +569,7 @@ impl Model {
         let mut offsets = HashMap::with_capacity(self.items.len() + 1);
         let mut offset = 0;
         for (item, long) in self.items.iter().zip(long) {
-            if let Some(id) = item.id {
-                offsets.insert(id, offset);
-            }
+            offsets.insert(item.id, offset);
             offset += match &item.flow {
                 Flow::Plain => item.bytes.len(),
                 Flow::Branch { .. } if *long => 5,
@@ -668,9 +675,10 @@ impl Model {
 /// A `MethodEditor` and the reference model of the same body, edited together.
 ///
 /// Instructions are named by number: those of the parsed body by their index, and each
-/// inserted branch by the number that [`Self::insert_branch_before`] returned. Every edit
-/// panics unless the editor and the model both accept it or both reject it, and returns
-/// whether it was accepted.
+/// inserted instruction by the next number, in the order of insertion, so that an accepted
+/// insertion of three instructions when [`Self::count`] is ten adds the numbers ten to
+/// twelve. Every edit panics unless the editor and the model both accept it or both reject
+/// it, and returns whether it was accepted.
 pub struct Differential {
     editor: MethodEditor,
     model: Model,
@@ -693,6 +701,20 @@ impl Differential {
         self.labels.len()
     }
 
+    /// Give the instructions of an accepted insertion the next numbers, in order. The
+    /// editor has to return one new label for each of them.
+    #[track_caller]
+    fn number(&mut self, inserted: Result<Vec<Label>, Error>, count: usize) {
+        if let Ok(labels) = inserted {
+            assert_eq!(labels.len(), count, "one label for each instruction");
+            for label in labels {
+                assert!(!self.labels.contains(&label), "{label:?} was given twice");
+                self.labels.push(label);
+            }
+        }
+        assert_eq!(self.labels.len(), self.model.next);
+    }
+
     /// Insert `instructions` before instruction `at`.
     #[track_caller]
     pub fn insert_before(&mut self, at: usize, instructions: &[Instruction]) -> bool {
@@ -701,6 +723,7 @@ impl Differential {
             .insert_before(self.labels[at], instructions.iter().cloned());
         let expected = self.model.insert(at, false, instructions);
         assert_eq!(edited.is_ok(), expected, "insert before {at}: {edited:?}");
+        self.number(edited, instructions.len());
         expected
     }
 
@@ -712,6 +735,7 @@ impl Differential {
             .insert_after(self.labels[at], instructions.iter().cloned());
         let expected = self.model.insert(at, true, instructions);
         assert_eq!(edited.is_ok(), expected, "insert after {at}: {edited:?}");
+        self.number(edited, instructions.len());
         expected
     }
 
@@ -737,7 +761,7 @@ impl Differential {
             "insert {} to {target} before {at}: {edited:?}",
             opcode.name
         );
-        self.labels.extend(edited);
+        self.number(edited.map(|label| vec![label]), 1);
         expected
     }
 
@@ -799,6 +823,7 @@ impl Differential {
         };
         let accepted = self.model.insert_probe(at, after, &expected);
         assert_eq!(edited.is_ok(), accepted, "insert probe at {at}: {edited:?}");
+        self.number(edited, steps.len());
         accepted
     }
 

@@ -168,7 +168,8 @@ const CATALOGUE: [Transformation; 13] = [
         about: "a call of the probe at entry",
         edit: |probes, _, editor| {
             let first = editor.labels().next().expect("a method has an instruction");
-            editor.insert_probe_before(first, &probes.call)
+            editor.insert_probe_before(first, &probes.call)?;
+            Ok(())
         },
         calls_probe: true,
         expected: Expected::Holds,
@@ -205,7 +206,8 @@ const CATALOGUE: [Transformation; 13] = [
         about: "a pop at entry, where the stack is empty",
         edit: |_, _, editor| {
             let first = editor.labels().next().expect("a method has an instruction");
-            editor.insert_before(first, [Instruction::pop()])
+            editor.insert_before(first, [Instruction::pop()])?;
+            Ok(())
         },
         calls_probe: false,
         expected: Expected::Unverifiable,

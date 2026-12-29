@@ -25,6 +25,7 @@ fn main() -> Result<(), Error> {
 
 Inserting before a label leaves the label attached to the original instruction, so branches to it skip the inserted code.
 An entry probe inserted before the first instruction is therefore outside any original `try` region.
+Every insertion returns the labels of the instructions that it inserted, in order, so inserted code can be the target of a branch and can be inserted at, replaced and removed later.
 
 ### Where inserted code is valid
 

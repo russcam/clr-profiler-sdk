@@ -268,8 +268,10 @@ fn the_editor_rejects_the_reserved_opcodes_that_the_decoder_keeps() {
         let mut editor = MethodEditor::parse(&[0x0a, 0x00, 0x2a]).unwrap();
         let first = editor.labels().next().unwrap();
         for result in [
-            editor.insert_before(first, [instruction.clone()]),
-            editor.insert_after(first, [Instruction::nop(), instruction.clone()]),
+            editor.insert_before(first, [instruction.clone()]).map(drop),
+            editor
+                .insert_after(first, [Instruction::nop(), instruction.clone()])
+                .map(drop),
             editor.replace(first, instruction),
         ] {
             assert_eq!(failure(result), (ErrorKind::InvalidCilOpcode, None));

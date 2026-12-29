@@ -684,6 +684,66 @@ fn a_handler_that_ends_the_body_grows_with_code_inserted_after_its_last_instruct
     sweep(&original);
 }
 
+#[test]
+fn inserted_instructions_are_named_as_the_parsed_ones_are() {
+    // The editor returns one label for each inserted instruction, in order.
+    let mut editor = MethodEditor::parse(&[0x06, 0x2a]).unwrap();
+    let ret = editor.labels().next().unwrap();
+    let pair = editor
+        .insert_before(ret, [Instruction::ldnull(), Instruction::pop()])
+        .unwrap();
+    assert_eq!(editor.labels().collect::<Vec<_>>(), [pair[0], pair[1], ret]);
+    assert_eq!(editor.instruction(pair[0]), Some(&Instruction::ldnull()));
+    assert_eq!(editor.instruction(pair[1]), Some(&Instruction::pop()));
+    let probe = Probe::builder()
+        .instructions([Instruction::ldc_i4_0(), Instruction::pop()])
+        .unwrap()
+        .build()
+        .unwrap();
+    let probed = editor.insert_probe_after(ret, &probe).unwrap();
+    assert_eq!(
+        editor.labels().collect::<Vec<_>>(),
+        [pair[0], pair[1], ret, probed[0], probed[1]]
+    );
+    assert_eq!(
+        editor.instruction(probed[0]),
+        Some(&Instruction::ldc_i4_0())
+    );
+    // Nothing inserted is nothing named, and a rejected insertion names nothing.
+    assert!(editor.insert_after(ret, []).unwrap().is_empty());
+    assert!(
+        editor
+            .insert_probe_before(ret, &Probe::builder().build().unwrap())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(editor.insert_before(ret, [Instruction::br_s(0)]).is_err());
+    let next = editor.insert_before(ret, [Instruction::nop()]).unwrap();
+    assert_eq!(editor.labels().count(), 6);
+    assert!(!pair.contains(&next[0]) && !probed.contains(&next[0]));
+
+    // nop; nop; ret, edited through the labels of what was inserted.
+    let code = [Instruction::nop(), Instruction::nop(), Instruction::ret()];
+    let mut both = Differential::parse(&body(&code, &[])).unwrap();
+    assert_eq!(both.count(), 3);
+    // Two instructions before the second nop are numbered 3 and 4, and one after the
+    // first of them is numbered 5.
+    assert!(both.insert_before(1, &[Instruction::nop(), Instruction::nop()]));
+    assert!(both.insert_after(3, &[Instruction::break_()]));
+    assert_eq!(both.count(), 6);
+    // A branch can go to an inserted instruction, which then cannot be removed.
+    assert_eq!(both.insert_branch_before(0, Opcode::BR_S, 4), Some(6));
+    assert!(!both.remove(4));
+    // The others can be replaced and removed, and inserted at.
+    assert!(both.replace(3, Instruction::ldnull()));
+    assert!(both.remove(5));
+    assert!(both.insert_probe_before(3, &shallow_probe()));
+    assert_eq!(both.count(), 9);
+    assert!(both.remove(7) && both.remove(8) && both.replace(3, Instruction::nop()));
+    // br.s over two instructions; nop; nop; nop; nop; ret
+    assert_eq!(both.emit()[12..], [0x2b, 2, 0, 0, 0, 0, 0x2a]);
+}
+
 /// The body that the editor emits for `body` when nothing is edited.
 fn original_emission(body: &[u8]) -> Vec<u8> {
     Differential::parse(body).unwrap().emit()
