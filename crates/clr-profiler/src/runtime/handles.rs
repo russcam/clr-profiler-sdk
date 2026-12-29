@@ -8,44 +8,7 @@
 //! gate that shutdown closes. See decision 0006.
 use super::{ObjectContext, gate::Gate};
 use crate::{Error, ObjectId, Result, error::check, sys};
-use std::{
-    cell::Cell, ffi::c_void, fmt, marker::PhantomData, mem::ManuallyDrop, ptr, ptr::NonNull,
-    sync::Arc,
-};
-
-thread_local! {
-    /// Whether this thread is inside the `CreateHandle` or `DestroyHandle` of the SDK.
-    ///
-    /// The value has no destructor, so it can be read while a thread is going away.
-    static IN_OPERATION: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Marks the thread as inside a handle operation of the SDK until it is dropped.
-struct OwnOperation(bool);
-
-impl OwnOperation {
-    fn begin() -> Self {
-        Self(IN_OPERATION.replace(true))
-    }
-}
-
-impl Drop for OwnOperation {
-    fn drop(&mut self) {
-        IN_OPERATION.set(self.0);
-    }
-}
-
-/// Whether a `HandleCreated` or `HandleDestroyed` callback on this thread is about a
-/// handle of the SDK.
-///
-/// A runtime that monitors collections reports every handle from inside the function
-/// that makes or destroys it, on the thread that called the function. Neither function
-/// makes or destroys another handle, so a callback that arrives on a thread that is
-/// inside one of them is the report of that one. The profiler is not told: it would run
-/// inside a call that it made, under the operation gate. See decision 0006.
-pub(crate) fn own_notification() -> bool {
-    IN_OPERATION.get()
-}
+use std::{ffi::c_void, fmt, marker::PhantomData, mem::ManuallyDrop, ptr, ptr::NonNull, sync::Arc};
 
 /// How a handle holds its object, from `COR_PRF_HANDLE_TYPE`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -213,7 +176,6 @@ impl ObjectHandle {
     /// Give the slot back to the runtime. The caller makes this the last use of it.
     fn release(&self) -> Result {
         let _operation = self.operations.enter()?;
-        let _own = OwnOperation::begin();
         // SAFETY: the handle is a live slot that this value owns and never uses
         // again, and the gate keeps shutdown from completing during the call.
         check(unsafe { self.info.DestroyHandle(self.handle.as_ptr()) })
@@ -246,7 +208,6 @@ impl ObjectContext<'_> {
         let _operation = self.runtime.operations.enter()?;
         let mut handle = ptr::null_mut();
         let created = {
-            let _own = OwnOperation::begin();
             // SAFETY: the callback is delivered in cooperative mode, so the object is
             // where its identifier says for the whole callback, and the call is made on
             // the thread of the callback, as a synchronous function requires. `handle`
@@ -283,19 +244,12 @@ impl ObjectContext<'_> {
     }
 }
 
-/// Run `f` as if the thread were inside a handle operation of the SDK.
-#[cfg(test)]
-pub(crate) fn as_own_operation<T>(f: impl FnOnce() -> T) -> T {
-    let _own = OwnOperation::begin();
-    f()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         HResult,
-        runtime::{Capabilities, Runtime, RuntimeInfo},
+        runtime::{Capabilities, Runtime, RuntimeInfo, inside_operation},
     };
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
@@ -312,9 +266,6 @@ mod tests {
         destroyed: AtomicUsize,
         /// The kind that the last handle was created with.
         kind: AtomicU32,
-        /// How many of the calls that make or destroy a handle found the thread marked
-        /// as inside a handle operation of the SDK.
-        marked: AtomicUsize,
         /// The status that `CreateHandle` returns, and whether it then gives a handle.
         create: (i32, bool),
         slot: std::cell::UnsafeCell<*mut c_void>,
@@ -353,8 +304,8 @@ mod tests {
         unsafe {
             let fake = fake(this);
             fake.created.fetch_add(1, Ordering::Relaxed);
-            fake.marked
-                .fetch_add(usize::from(own_notification()), Ordering::Relaxed);
+            // The runtime reports the handle from here, on a thread that says so.
+            assert!(inside_operation());
             fake.kind.store(kind, Ordering::Relaxed);
             let (status, given) = fake.create;
             *handle = if given {
@@ -373,8 +324,7 @@ mod tests {
         let fake = unsafe { fake(this) };
         assert_eq!(handle, fake.slot.get());
         fake.destroyed.fetch_add(1, Ordering::Relaxed);
-        fake.marked
-            .fetch_add(usize::from(own_notification()), Ordering::Relaxed);
+        assert!(inside_operation());
         0
     }
     unsafe extern "system" fn object(
@@ -385,7 +335,7 @@ mod tests {
         // SAFETY: as for `add`; the wrapper passes writable storage for the object.
         unsafe {
             assert_eq!(handle, fake(this).slot.get());
-            assert!(!own_notification());
+            assert!(inside_operation());
             *object = (*handle).addr();
         }
         0
@@ -431,7 +381,6 @@ mod tests {
                 created: AtomicUsize::new(0),
                 destroyed: AtomicUsize::new(0),
                 kind: AtomicU32::new(0),
-                marked: AtomicUsize::new(0),
                 create,
                 slot: std::cell::UnsafeCell::new(ptr::null_mut()),
             })
@@ -503,10 +452,9 @@ mod tests {
                 handle.destroy().unwrap();
             }
             assert_eq!(fake.counts(), (1, 1));
-            // The thread is marked for the two calls that the runtime reports, and
-            // for no longer.
-            assert_eq!(fake.marked.load(Ordering::Relaxed), 2);
-            assert!(!own_notification());
+            // The thread is inside an operation for the length of each call, and for
+            // no longer.
+            assert!(!inside_operation());
             assert_eq!(fake.references.load(Ordering::Relaxed), before);
             drop(runtime);
             assert_eq!(fake.references.load(Ordering::Relaxed), 0);

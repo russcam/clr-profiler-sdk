@@ -49,15 +49,11 @@ const SPECIAL: &[(&str, &str)] = &[
     ),
 ];
 
-/// Raw callbacks that reach the profiler through a method of the callback object, which
-/// decides whether the profiler is told. The raw trait method stays.
-const FILTERED: &[(&str, &str)] = &[
-    (
-        "HandleCreated",
-        "object.handle_created(handleId, initialObjectId)",
-    ),
-    ("HandleDestroyed", "object.handle_destroyed(handleId)"),
-];
+/// Raw callbacks that the runtime also makes from inside the profiler's own call into
+/// it, on the calling thread. The profiler is not told of such a report when the SDK
+/// made the call, because it would run under the operation gate; the raw trait method
+/// stays for every other one.
+const REENTRANT: &[&str] = &["HandleCreated", "HandleDestroyed"];
 
 /// Callback outputs the CLR expects initialized when the profiler does not decide.
 const DEFAULTS: &[(&str, &str)] = &[
@@ -229,10 +225,13 @@ pub(super) fn generate(root: &Path, contracts: &Contracts) -> Result<()> {
                 ));
             }
             let defaults = lookup(DEFAULTS, method).unwrap_or_default();
-            let call = special.or(lookup(FILTERED, method)).map_or_else(
-                || format!("object.user()?.raw_{function}({arguments})"),
-                str::to_string,
-            );
+            let call = match special {
+                Some(call) => call.to_string(),
+                None if REENTRANT.contains(&method.as_str()) => {
+                    format!("object.unless_reentrant(|user| user.raw_{function}({arguments}))")
+                }
+                None => format!("object.user()?.raw_{function}({arguments})"),
+            };
             let unsafe_call = special.is_none()
                 || matches!(
                     method.as_str(),

@@ -18,8 +18,8 @@ pub use assemblies::{AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, 
 #[cfg(feature = "il")]
 pub use assembly_loader::{AssemblyLoader, AssemblyLoaderOptions};
 #[cfg(test)]
-pub(crate) use handles::as_own_operation;
-pub(crate) use handles::own_notification;
+pub(crate) use gate::as_inside_operation;
+pub(crate) use gate::inside_operation;
 pub use handles::{HandleKind, ObjectHandle};
 pub use modules::{MetadataScopeInfo, ModuleInfo, TypeInfo};
 

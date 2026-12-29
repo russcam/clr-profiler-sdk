@@ -162,29 +162,14 @@ impl<P: Profiler> Object<P> {
             },
         )
     }
-    /// Report a handle that the runtime has made, unless it is one that the SDK is
-    /// making on this thread; see decision 0006.
-    ///
-    /// # Safety
-    /// The arguments are those of the native callback, which is still running.
-    unsafe fn handle_created(&self, handle: usize, object: usize) -> Result {
-        if crate::runtime::own_notification() {
+    /// Tell the profiler of something that the runtime reports from inside the call
+    /// that causes it, unless this thread is inside such a call of the SDK: the profiler
+    /// is not called under the operation gate. See decisions 0003 and 0006.
+    fn unless_reentrant(&self, tell: impl FnOnce(&P) -> Result) -> Result {
+        if crate::runtime::inside_operation() {
             return Ok(());
         }
-        // SAFETY: the caller passes the arguments of the callback that is running.
-        unsafe { self.user()?.raw_handle_created(handle, object) }
-    }
-    /// Report a handle that the runtime is destroying, unless it is one that the SDK
-    /// is destroying on this thread; see decision 0006.
-    ///
-    /// # Safety
-    /// The argument is that of the native callback, which is still running.
-    unsafe fn handle_destroyed(&self, handle: usize) -> Result {
-        if crate::runtime::own_notification() {
-            return Ok(());
-        }
-        // SAFETY: the caller passes the argument of the callback that is running.
-        unsafe { self.user()?.raw_handle_destroyed(handle) }
+        tell(self.user()?)
     }
     fn exception(&self, object: usize) -> Result {
         let object = ObjectId::from_raw(object);

@@ -266,13 +266,13 @@ fn a_profiler_is_not_told_about_the_handles_that_the_sdk_makes_for_it() {
         assert_eq!(counts(), (1, 1));
         // The runtime reports a handle of the SDK from inside the call that makes or
         // destroys it. The callback succeeds and the profiler is not called.
-        crate::runtime::as_own_operation(|| {
+        crate::runtime::as_inside_operation(|| {
             assert_eq!((table.HandleCreated)(this, 0x30, 0x40), 0);
             assert_eq!((table.HandleDestroyed)(this, 0x30), 0);
         });
         assert_eq!(counts(), (1, 1));
         // Another thread is not inside that call.
-        crate::runtime::as_own_operation(|| {
+        crate::runtime::as_inside_operation(|| {
             let object = std::sync::atomic::AtomicPtr::new(object);
             std::thread::scope(|scope| {
                 scope.spawn(|| {
