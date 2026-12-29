@@ -61,8 +61,9 @@ pub(crate) fn verify(profiler: &str, mode: &str, output: &str) -> Check {
         ("attach-profiler", "success") => attach(output, Attach::Loaded),
         ("attach-profiler", "unattached") => attach(output, Attach::NotAsked),
         ("attach-profiler", "refused") => attach(output, Attach::Refused),
-        ("enter-leave-profiler", "success") => enter_leave(output, true),
-        ("enter-leave-profiler", "unprofiled") => enter_leave(output, false),
+        ("enter-leave-profiler", "success") => enter_leave(output, Some("with-info")),
+        ("enter-leave-profiler", "fast") => enter_leave(output, Some("fast")),
+        ("enter-leave-profiler", "unprofiled") => enter_leave(output, None),
         _ => Err(format!("no {mode:?} oracle for {profiler}")),
     }
 }
@@ -1174,7 +1175,11 @@ fn attach(output: &str, mode: Attach) -> Check {
 /// calls the tail-call hook in its place. A function of any other type calls no hook.
 /// The fixture also checks the results of its calls, which a hook that disturbed a
 /// register would change.
-fn enter_leave(output: &str, profiled: bool) -> Check {
+///
+/// `path` is how the profiler says that the code reaches its hooks: through a helper
+/// of the runtime, or by itself through the stubs of the SDK, with the same counts.
+/// Without a profiler there is none.
+fn enter_leave(output: &str, path: Option<&str>) -> Check {
     let line = |prefix: &str| -> Check<&str> {
         let mut found = output.lines().filter(|line| line.starts_with(prefix));
         match (found.next(), found.next()) {
@@ -1201,13 +1206,26 @@ fn enter_leave(output: &str, profiled: bool) -> Check {
         format!("the fixture threw from every call: {fixture:?}")
     })?;
     called("unhooked")?;
-    if !profiled {
+    let Some(path) = path else {
         return absent(output, "SDK_");
-    }
+    };
     // What each function of the two types calls: the enter, leave and tail-call hooks.
     let expected = [
         ("EnterLeaveWork.Add", [called("add")?, called("add")?, 0]),
         ("EnterLeaveWork.Mix", [called("mix")?, called("mix")?, 0]),
+        ("EnterLeaveWork.Wide", [called("wide")?, called("wide")?, 0]),
+        (
+            "EnterLeaveWork.Split",
+            [called("split")?, called("split")?, 0],
+        ),
+        (
+            "EnterLeaveWork.Scale",
+            [called("scale")?, called("scale")?, 0],
+        ),
+        (
+            "EnterLeaveWork.Halve",
+            [called("halve")?, called("halve")?, 0],
+        ),
         (
             "EnterLeaveWork.Catching",
             [called("catching")?, called("catching")?, 0],
@@ -1248,7 +1266,10 @@ fn enter_leave(output: &str, profiled: bool) -> Check {
             expected.len()
         )
     })?;
-    line("SDK_INITIALIZED ")?;
+    let started = line("SDK_INITIALIZED ")?;
+    ensure(started.ends_with(&format!(" path={path}")), || {
+        format!("the profiler did not set its hooks on the {path} path: {started:?}")
+    })?;
     let summary = line("SDK_SHUTDOWN ")?;
     ensure(number(summary, "hooked")? == expected.len() as u64, || {
         format!("the profiler hooked other functions: {summary:?}")
@@ -2958,19 +2979,24 @@ HANDLE_FIXTURE_RELEASED strong=0/4 pinned=0/4
 
     #[test]
     fn enter_leave_hooks_count_each_way_into_and_out_of_a_function() {
-        const FIXTURE: &str = "ENTER_LEAVE_FIXTURE add=1000 mix=1000 catching=400 throwing=400 \
-                               thrown=100 descend=1025 tail=300 unhooked=1000 results_ok=True\n";
+        const FIXTURE: &str = "ENTER_LEAVE_FIXTURE add=1000 mix=1000 wide=1000 split=1000 \
+                               scale=1000 halve=1000 catching=400 throwing=400 thrown=100 \
+                               descend=1025 tail=300 unhooked=1000 results_ok=True\n";
         let success = format!(
-            "SDK_INITIALIZED runtime=10.0.16 hooks=enter,leave,tail_call\n\
+            "SDK_INITIALIZED runtime=10.0.16 hooks=enter,leave,tail_call path=with-info\n\
              {FIXTURE}\
              SDK_HOOKS function=EnterLeaveEmitted.TailCaller enter=300 leave=0 tail_call=300\n\
              SDK_HOOKS function=EnterLeaveEmitted.TailTarget enter=300 leave=300 tail_call=0\n\
              SDK_HOOKS function=EnterLeaveWork.Add enter=1000 leave=1000 tail_call=0\n\
              SDK_HOOKS function=EnterLeaveWork.Catching enter=400 leave=400 tail_call=0\n\
              SDK_HOOKS function=EnterLeaveWork.Descend enter=1025 leave=1025 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Halve enter=1000 leave=1000 tail_call=0\n\
              SDK_HOOKS function=EnterLeaveWork.Mix enter=1000 leave=1000 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Scale enter=1000 leave=1000 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Split enter=1000 leave=1000 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Wide enter=1000 leave=1000 tail_call=0\n\
              SDK_HOOKS function=EnterLeaveWork.Throwing enter=400 leave=300 tail_call=0\n\
-             SDK_SHUTDOWN hooked=7 skipped=809 compiled_again=2 stray=0\n"
+             SDK_SHUTDOWN hooked=11 skipped=809 compiled_again=2 stray=0\n"
         );
         verify("enter-leave-profiler", "success", &success).unwrap();
         for (from, to, needle) in [
@@ -3029,14 +3055,23 @@ HANDLE_FIXTURE_RELEASED strong=0/4 pinned=0/4
             (
                 "SDK_SHUTDOWN",
                 "SDK_HOOKS function=EnterLeaveOther.Unhooked enter=1000 leave=1000 tail_call=0\nSDK_SHUTDOWN",
-                "8 functions called the hooks",
+                "12 functions called the hooks",
             ),
+            (
+                "Halve enter=1000 leave=1000",
+                "Halve enter=1000 leave=999",
+                "EnterLeaveWork.Halve",
+            ),
+            ("Wide enter=1000", "Wide enter=0", "EnterLeaveWork.Wide"),
+            ("wide=1000", "wide=0", "no wide calls"),
+            // How the code reaches the hooks.
+            ("path=with-info", "path=fast", "on the with-info path"),
             (
                 "SDK_SHUTDOWN",
                 "SDK_HOOKS function=EnterLeaveWork.Add enter=1000 leave=1000 tail_call=0\nSDK_SHUTDOWN",
                 "exactly one SDK_HOOKS line of EnterLeaveWork.Add",
             ),
-            ("hooked=7", "hooked=8", "hooked other functions"),
+            ("hooked=11", "hooked=12", "hooked other functions"),
             ("skipped=809", "skipped=0", "asked about no other function"),
             ("stray=0", "stray=3", "left alone called a hook"),
             (
@@ -3050,6 +3085,18 @@ HANDLE_FIXTURE_RELEASED strong=0/4 pinned=0/4
             assert_ne!(changed, success, "{from}");
             rejects("enter-leave-profiler", "success", &changed, needle);
         }
+
+        // The same counts on the fast path, when the profiler says that it took it.
+        let fast = success.replace("path=with-info", "path=fast");
+        verify("enter-leave-profiler", "fast", &fast).unwrap();
+        rejects("enter-leave-profiler", "fast", &success, "on the fast path");
+        let lost = fast.replace("Split enter=1000 leave=1000", "Split enter=1000 leave=0");
+        rejects(
+            "enter-leave-profiler",
+            "fast",
+            &lost,
+            "EnterLeaveWork.Split",
+        );
 
         // Without a profiler the fixture runs alone and gets the same results.
         verify("enter-leave-profiler", "unprofiled", FIXTURE).unwrap();

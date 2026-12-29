@@ -248,9 +248,8 @@ impl Config {
             let modes: &[&str] = match name {
                 "module-profiler" => &["summary"],
                 "entry-exit-profiler" => &["hook-only", "no-hook"],
-                "handle-profiler" | "eventpipe-profiler" | "enter-leave-profiler" => {
-                    &["unprofiled"]
-                }
+                "handle-profiler" | "eventpipe-profiler" => &["unprofiled"],
+                "enter-leave-profiler" => &["fast", "unprofiled"],
                 "allocation-sampling-profiler" => &["ticks"],
                 ATTACHED => &["unattached", "refused"],
                 "assembly-loader-profiler" => {
@@ -289,6 +288,9 @@ impl Config {
                     }
                     "ticks" => {
                         cmd.env("CLR_ALLOCATION_SAMPLING_TICKS", "1");
+                    }
+                    "fast" => {
+                        cmd.env("CLR_ENTER_LEAVE_FAST", "1");
                     }
                     "race" => {
                         cmd.env("CLR_LOADER_TEST_RACE", "1").arg("--race-loader");

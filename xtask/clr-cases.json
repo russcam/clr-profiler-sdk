@@ -129,16 +129,20 @@
     "EnterLeaveFixture",
     [],
     [
-      "SDK_INITIALIZED runtime=\\S+ hooks=enter,leave,tail_call",
-      "ENTER_LEAVE_FIXTURE add=1000 mix=1000 catching=400 throwing=400 thrown=100 descend=1025 tail=300 unhooked=1000 results_ok=True",
+      "SDK_INITIALIZED runtime=\\S+ hooks=enter,leave,tail_call path=with-info",
+      "ENTER_LEAVE_FIXTURE add=1000 mix=1000 wide=1000 split=1000 scale=1000 halve=1000 catching=400 throwing=400 thrown=100 descend=1025 tail=300 unhooked=1000 results_ok=True",
       "SDK_HOOKS function=EnterLeaveEmitted.TailCaller enter=300 leave=0 tail_call=300",
       "SDK_HOOKS function=EnterLeaveEmitted.TailTarget enter=300 leave=300 tail_call=0",
       "SDK_HOOKS function=EnterLeaveWork.Add enter=1000 leave=1000 tail_call=0",
       "SDK_HOOKS function=EnterLeaveWork.Catching enter=400 leave=400 tail_call=0",
       "SDK_HOOKS function=EnterLeaveWork.Descend enter=1025 leave=1025 tail_call=0",
+      "SDK_HOOKS function=EnterLeaveWork.Halve enter=1000 leave=1000 tail_call=0",
       "SDK_HOOKS function=EnterLeaveWork.Mix enter=1000 leave=1000 tail_call=0",
+      "SDK_HOOKS function=EnterLeaveWork.Scale enter=1000 leave=1000 tail_call=0",
+      "SDK_HOOKS function=EnterLeaveWork.Split enter=1000 leave=1000 tail_call=0",
       "SDK_HOOKS function=EnterLeaveWork.Throwing enter=400 leave=300 tail_call=0",
-      "SDK_SHUTDOWN hooked=7 skipped=[1-9]\\d* compiled_again=\\d+ stray=0"
+      "SDK_HOOKS function=EnterLeaveWork.Wide enter=1000 leave=1000 tail_call=0",
+      "SDK_SHUTDOWN hooked=11 skipped=[1-9]\\d* compiled_again=\\d+ stray=0"
     ]
   ],
   [

@@ -28,7 +28,7 @@ See [compatibility](../docs/compatibility.md) for tested platforms.
 | `allocation-profiler` | Allocation count and byte aggregation |
 | `handle-profiler` | Objects held by weak, strong and pinned handles across collections, then released from a profiler thread |
 | `allocation-sampling-profiler` | Bytes allocated by two marker types, estimated from the runtime's randomized allocation samples or, with `CLR_ALLOCATION_SAMPLING_TICKS=1`, from its allocation ticks |
-| `enter-leave-profiler` | How often the functions of two types are entered, left and left by a tail call, counted by hooks in their compiled code |
+| `enter-leave-profiler` | How often the functions of two types are entered, left and left by a tail call, counted by hooks in their compiled code; with `CLR_ENTER_LEAVE_FAST=1` the code calls the hooks itself, on the fast path of the runtime |
 | `attach-profiler` | A profiler loaded into a fixture that is already running: the exceptions thrown and the allocations sampled after the attach, and none of what came before; a detach on request, and a second attach to the same process |
 | `eventpipe-profiler` | Events of an application event source read through an EventPipe session, and events of the profiler's own provider read back by the fixture as a tool would |
 | `gc-profiler` | GC generations, collection counts and timing |

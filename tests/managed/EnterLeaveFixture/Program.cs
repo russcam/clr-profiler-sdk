@@ -8,8 +8,9 @@ using System.Runtime.CompilerServices;
 // Calls for a profiler to count with enter and leave hooks. Each function of
 // EnterLeaveWork is called a known number of times and is never inlined, so the
 // counts of the hooks have one right answer. The results of the calls are checked as
-// well: a hook runs between a call and the body of the function, so a hook that
-// disturbs a register changes an argument or a result.
+// well: a hook runs between a call and the body of the function, and between the
+// body and the return, so a hook that disturbs a register changes an argument or a
+// result. The functions take and return values in every kind of register for that.
 const int Calls = 1000;
 const int Attempts = 400;
 const int Depth = 40;
@@ -30,6 +31,14 @@ for (var index = 0; index < Calls; index++)
 {
     var mixed = EnterLeaveWork.Mix(index, 1.5, 3, index * 0.25, -index, 2.0f, 7, 0.125);
     ok &= mixed.Whole == index + 3 - index + 7 && mixed.Real == 1.5 + index * 0.25 + 2.0 + 0.125;
+}
+
+for (var index = 0; index < Calls; index++)
+{
+    ok &= EnterLeaveWork.Wide(index, 0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, index) == 2 * index + 303;
+    ok &= EnterLeaveWork.Split(index) == new Pair(index / 3, index % 3);
+    ok &= EnterLeaveWork.Scale(index, 0.25) == new Blend(index + 1, index * 0.25);
+    ok &= EnterLeaveWork.Halve(index) == new Halves(index * 0.5, index * 0.5);
 }
 
 var thrown = 0;
@@ -67,8 +76,9 @@ for (var index = 0; index < Calls; index++)
 ok &= others == Calls;
 
 Console.WriteLine(
-    $"ENTER_LEAVE_FIXTURE add={Calls} mix={Calls} catching={Attempts} throwing={Attempts} thrown={thrown} " +
-    $"descend={Descents * (Depth + 1)} tail={Tails} unhooked={Calls} results_ok={ok}");
+    $"ENTER_LEAVE_FIXTURE add={Calls} mix={Calls} wide={Calls} split={Calls} scale={Calls} halve={Calls} " +
+    $"catching={Attempts} throwing={Attempts} thrown={thrown} descend={Descents * (Depth + 1)} tail={Tails} " +
+    $"unhooked={Calls} results_ok={ok}");
 return ok ? 0 : 1;
 
 // The functions that the profiler counts.
@@ -82,6 +92,23 @@ internal static class EnterLeaveWork
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static Mixed Mix(long a, double b, int c, double d, long e, float f, long g, double h) =>
         new(a + c + e + g, b + d + f + h, a);
+
+    // Ten floating-point arguments, which is more than there are registers for them.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static double Wide(
+        double a, double b, double c, double d, double e, double f, double g, double h, double i, double j, int k) =>
+        a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j + k;
+
+    // Small structures, which some platforms return in two integer registers, in an
+    // integer and a floating-point register, and in two floating-point registers.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static Pair Split(long value) => new(value / 3, value % 3);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static Blend Scale(long whole, double factor) => new(whole + 1, whole * factor);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static Halves Halve(double value) => new(value / 2, value - value / 2);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static int Catching(int attempt)
@@ -113,6 +140,12 @@ internal static class EnterLeaveOther
 }
 
 internal readonly record struct Mixed(long Whole, double Real, long First);
+
+internal readonly record struct Pair(long Quotient, long Remainder);
+
+internal readonly record struct Blend(long Whole, double Real);
+
+internal readonly record struct Halves(double First, double Second);
 
 internal sealed class MarkerException : Exception;
 

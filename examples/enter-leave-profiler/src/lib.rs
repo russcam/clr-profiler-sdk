@@ -9,6 +9,10 @@
 //! a table, and the runtime compiles calls of the hooks with that place into the
 //! function. A hook then has nothing to look up: it counts in the place that it is
 //! given. Every other function is compiled without the calls.
+//!
+//! The runtime calls the hooks through a helper of its own. With
+//! `CLR_ENTER_LEAVE_FAST=1` the code of a function calls them itself, through the
+//! stubs of the SDK, which is the fast path of the runtime.
 use clr_profiler::{EnterLeaveHooks, Error, Result, prelude::*};
 use std::{
     num::NonZeroUsize,
@@ -58,13 +62,25 @@ impl Hooked {
 
 impl Profiler for Hooked {
     fn initialize(context: &ProfilerContext<'_>) -> Result<Self> {
-        // The first flag has the compiler emit the calls, and the second has the
-        // runtime make them through a helper that keeps the registers of the function.
-        context.set_event_mask(EventMask::ENTERLEAVE | EventMask::ENABLE_FRAME_INFO)?;
-        context.set_enter_leave_hooks(EnterLeaveHooks::all())?;
+        let fast = std::env::var_os("CLR_ENTER_LEAVE_FAST").is_some_and(|on| on == "1");
+        if fast {
+            // Without a flag for the information of a function, the runtime takes
+            // hooks that the code of a function calls itself.
+            context.set_event_mask(EventMask::ENTERLEAVE)?;
+            // SAFETY: the example is loaded by .NET 10 and 11, whose compiler passes
+            // the value of a function where the stubs of the SDK look for it.
+            unsafe { context.set_fast_enter_leave_hooks(EnterLeaveHooks::all()) }?;
+        } else {
+            // The first flag has the compiler emit the calls, and the second has the
+            // runtime make them through a helper that keeps the registers of the
+            // function.
+            context.set_event_mask(EventMask::ENTERLEAVE | EventMask::ENABLE_FRAME_INFO)?;
+            context.set_enter_leave_hooks(EnterLeaveHooks::all())?;
+        }
         println!(
-            "SDK_INITIALIZED runtime={} hooks=enter,leave,tail_call",
-            context.runtime_info().version
+            "SDK_INITIALIZED runtime={} hooks=enter,leave,tail_call path={}",
+            context.runtime_info().version,
+            if fast { "fast" } else { "with-info" }
         );
         Ok(Self::default())
     }
