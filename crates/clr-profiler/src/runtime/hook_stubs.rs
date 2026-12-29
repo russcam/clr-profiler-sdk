@@ -506,6 +506,58 @@ pub(crate) mod compiled {
     use target::{ENTERED, LEFT};
     pub(crate) use target::{INTEGERS, SKEWS, VECTORS, VOLATILE};
 
+    /// Calls the function in `r12` with the stack pointer `r15` bytes below a multiple
+    /// of 16, and touches no other register.
+    ///
+    /// The stack pointer moves here and not in the assembly of [`call`], because this
+    /// frame is one that an unwinder can describe: the frame pointer is set in the
+    /// prologue and the stack pointer moves only after it. A panic in a handler takes
+    /// a backtrace, which walks from the handler through the stub and through here,
+    /// and the unwinder finds the frame of a function that moved its stack pointer
+    /// without saying so in the wrong place.
+    #[cfg(all(target_arch = "x86_64", windows))]
+    #[unsafe(naked)]
+    unsafe extern "C" fn skewed() {
+        std::arch::naked_asm!(
+            ".seh_proc {this}",
+            "push rbp",
+            ".seh_pushreg rbp",
+            "mov rbp, rsp",
+            ".seh_setframe rbp, 0",
+            ".seh_endprologue",
+            "and rsp, -16",
+            "sub rsp, r15",
+            "call r12",
+            "lea rsp, [rbp]",
+            "pop rbp",
+            "ret",
+            ".seh_endproc",
+            this = sym skewed,
+        )
+    }
+
+    /// As above.
+    #[cfg(all(target_arch = "x86_64", unix))]
+    #[unsafe(naked)]
+    unsafe extern "C" fn skewed() {
+        std::arch::naked_asm!(
+            ".cfi_startproc",
+            "push rbp",
+            ".cfi_def_cfa_offset 16",
+            ".cfi_offset rbp, -16",
+            "mov rbp, rsp",
+            ".cfi_def_cfa_register rbp",
+            "and rsp, -16",
+            "sub rsp, r15",
+            "call r12",
+            "mov rsp, rbp",
+            "pop rbp",
+            ".cfi_def_cfa rsp, 8",
+            "ret",
+            ".cfi_endproc",
+        )
+    }
+
     /// Call `stub` with the registers set from `registers` and the stack `skew` bytes
     /// off its alignment, and return what the registers hold afterwards.
     ///
@@ -521,19 +573,14 @@ pub(crate) mod compiled {
         } = registers;
         // SAFETY: both are 16 bytes of integers.
         let mut v = vectors.map(|vector| unsafe { transmute::<[u64; 2], __m128i>(vector) });
-        // SAFETY: the stack pointer is kept in a register that every function keeps
-        // and put back, with room below it for the 32 bytes that a called function
-        // may use. Every register that the stub or its handler may overwrite is an
-        // output.
+        // SAFETY: `skewed` moves the stack pointer in a frame of its own and puts it
+        // back, with room below it for the 32 bytes that a called function may use.
+        // Every register that the stub or its handler may overwrite is an output.
         unsafe {
             asm!(
-                "mov r13, rsp",
-                "and rsp, -16",
-                "sub rsp, r15",
-                "call r12",
-                "mov rsp, r13",
+                "call {skewed}",
+                skewed = sym skewed,
                 in("r12") stub,
-                out("r13") _,
                 in("r15") 32 + skew,
                 inout("rax") i[0],
                 inout("rcx") i[1],
@@ -570,20 +617,15 @@ pub(crate) mod compiled {
         } = registers;
         // SAFETY: both are 16 bytes of integers.
         let mut v = vectors.map(|vector| unsafe { transmute::<[u64; 2], __m128i>(vector) });
-        // SAFETY: the stack pointer is kept in a register that every function keeps
-        // and put back, and moved past the 128 bytes below it that this function may
-        // be using. Every register that the stub or its handler may overwrite is an
-        // output.
+        // SAFETY: `skewed` moves the stack pointer in a frame of its own and puts it
+        // back. The assembly is not marked as leaving the stack alone, so this
+        // function keeps nothing in the 128 bytes below its stack pointer. Every
+        // register that the stub or its handler may overwrite is an output.
         unsafe {
             asm!(
-                "mov r13, rsp",
-                "sub rsp, 128",
-                "and rsp, -16",
-                "sub rsp, r15",
-                "call r12",
-                "mov rsp, r13",
+                "call {skewed}",
+                skewed = sym skewed,
                 in("r12") stub,
-                out("r13") _,
                 inout("r14") i[9],
                 in("r15") skew,
                 inout("rax") i[0],
@@ -856,9 +898,24 @@ mod tests {
         SKEWED.set(SKEWED.get().max(stack % 16));
     }
 
+    thread_local! {
+        /// The stack that the tracing handler found itself on.
+        static TRACE: Cell<String> = const { Cell::new(String::new()) };
+    }
+
+    /// A handler that walks the stack that it is on, as a panic in a hook does when
+    /// backtraces are on.
+    extern "C" fn trace(_: usize) {
+        TRACE.set(std::backtrace::Backtrace::force_capture().to_string());
+    }
+
     stub!(
         /// A stub of a function that is entered, with the handler above.
         entered => overwrite, enter
+    );
+    stub!(
+        /// A stub of a function that is entered, with the handler that walks the stack.
+        traced => trace, enter
     );
     stub!(
         /// A stub of a function that is left, with the handler above.
@@ -883,6 +940,23 @@ mod tests {
         // The handler was called each time, with the value and an aligned stack.
         assert_eq!(GIVEN.take(), expected);
         assert_eq!(SKEWED.get(), 0);
+    }
+
+    /// The unwind information of a stub describes its frame: a walk of the stack from
+    /// the handler passes the stub and reaches the function that called it, at either
+    /// alignment of the stack.
+    #[test]
+    fn a_walk_of_the_stack_from_a_handler_passes_the_stub() {
+        for &skew in SKEWS {
+            // SAFETY: the function is a stub of this module.
+            let after = unsafe { call(traced as *const (), skew, Registers::numbered()) };
+            assert_eq!(after, Registers::numbered(), "skew: {skew}");
+            let trace = TRACE.take();
+            assert!(
+                trace.contains("a_walk_of_the_stack_from_a_handler_passes_the_stub"),
+                "skew: {skew}, the walk ended early:\n{trace}"
+            );
+        }
     }
 
     /// The harness sees a function that keeps no more than the calling convention
