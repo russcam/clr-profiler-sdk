@@ -6,6 +6,7 @@ use crate::{
     Error, EventMask, FunctionId, ModuleId, ObjectId, Result, RuntimeKind, Token, error::check, sys,
 };
 use std::{ffi::c_void, fmt, marker::PhantomData, mem::ManuallyDrop, ptr, sync::Arc};
+mod allocation_sample;
 mod assemblies;
 #[cfg(feature = "il")]
 mod assembly_loader;
@@ -19,6 +20,9 @@ mod handles;
 #[cfg(feature = "il")]
 mod il_listing;
 mod modules;
+pub use allocation_sample::{
+    AllocationKind, AllocationSample, AllocationSampleSource, AllocationSampling,
+};
 pub use assemblies::{AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, AssemblyVersion};
 #[cfg(feature = "il")]
 pub use assembly_loader::{AssemblyLoader, AssemblyLoaderOptions};

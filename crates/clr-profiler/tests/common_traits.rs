@@ -4,9 +4,10 @@
 //! The public types implement the common traits, checked as another crate sees them.
 
 use clr_profiler::{
-    AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, AssemblyVersion, Capabilities,
-    ClassInfo, CollectedGenerations, Error, EventDefinition, EventField, EventLevel, EventMask,
-    EventPayload, EventPipeContext, EventPipeEvent, EventPipeEventDelivered, EventPipeProvider,
+    AllocationKind, AllocationSample, AllocationSampleSource, AllocationSampling, AssemblyMetadata,
+    AssemblyReference, AssemblyReferenceKey, AssemblyVersion, Capabilities, ClassInfo,
+    CollectedGenerations, Error, EventDefinition, EventField, EventLevel, EventMask, EventPayload,
+    EventPipeContext, EventPipeEvent, EventPipeEventDelivered, EventPipeProvider,
     EventPipeProviderConfig, EventPipeProviderCreated, EventPipeProviderId, EventPipeSession,
     EventType, EventValue, ExceptionThrown, FunctionId, GarbageCollectionStarted, GcGeneration,
     GcReason, HResult, HandleKind, JitCompilationFinished, JitCompilationStarted, JitContext,
@@ -38,6 +39,7 @@ fn every_public_type_implements_the_traits_of_its_kind() {
     scope::<EventPipeEvent>();
     scope::<EventPipeSession>();
     scope::<EventPipeContext<'_>>();
+    scope::<AllocationSampling>();
 
     // A handle, an event and a session are the scopes that leave their callbacks, for
     // any thread to use.
@@ -45,6 +47,7 @@ fn every_public_type_implements_the_traits_of_its_kind() {
     shared::<ObjectHandle>();
     shared::<EventPipeEvent>();
     shared::<EventPipeSession>();
+    shared::<AllocationSampling>();
 
     // A value of an event is printable and comparable, and holds floats, which are
     // neither totally equal nor keys.
@@ -62,6 +65,9 @@ fn every_public_type_implements_the_traits_of_its_kind() {
     value::<EventPipeEventDelivered<'_>>();
     value::<EventPayload<'_>>();
     value::<ThreadId>();
+    value::<AllocationKind>();
+    value::<AllocationSampleSource>();
+    value::<AllocationSample<'_>>();
     value::<JitCompilationStarted>();
     value::<JitCompilationFinished>();
     value::<ModuleLoadFinished>();

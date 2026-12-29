@@ -26,16 +26,17 @@ pub use ids::{
     AssemblyId, ClassId, EventPipeProviderId, FunctionId, ModuleId, ObjectId, RejitId, ThreadId,
 };
 pub use raw_callbacks::Profiler;
+pub use runtime::{
+    AllocationKind, AllocationSample, AllocationSampleSource, AllocationSampling, AssemblyMetadata,
+    AssemblyReference, AssemblyReferenceKey, AssemblyVersion, Capabilities, ClassInfo,
+    EventDefinition, EventField, EventPayload, EventPipeContext, EventPipeEvent, EventPipeProvider,
+    EventPipeProviderConfig, EventPipeSession, EventType, EventValue, HandleKind, JitContext,
+    MetadataScopeInfo, MethodInfo, ModuleContext, ModuleInfo, ModuleMetadata, ObjectContext,
+    ObjectHandle, ProfilerContext, RejitContext, RejitRequester, RuntimeInfo, StackFrame,
+    StackSnapshotSummary, TypeInfo,
+};
 #[cfg(feature = "il")]
 pub use runtime::{AssemblyLoader, AssemblyLoaderOptions};
-pub use runtime::{
-    AssemblyMetadata, AssemblyReference, AssemblyReferenceKey, AssemblyVersion, Capabilities,
-    ClassInfo, EventDefinition, EventField, EventPayload, EventPipeContext, EventPipeEvent,
-    EventPipeProvider, EventPipeProviderConfig, EventPipeSession, EventType, EventValue,
-    HandleKind, JitContext, MetadataScopeInfo, MethodInfo, ModuleContext, ModuleInfo,
-    ModuleMetadata, ObjectContext, ObjectHandle, ProfilerContext, RejitContext, RejitRequester,
-    RuntimeInfo, StackFrame, StackSnapshotSummary, TypeInfo,
-};
 pub use sys::Token;
 pub use values::{EventLevel, GcGeneration, GcReason, RuntimeKind};
 
