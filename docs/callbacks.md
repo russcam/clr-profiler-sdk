@@ -19,14 +19,14 @@ Event masks themselves can incur substantial runtime overhead.
 
 | Context | Permitted SDK operations | Lifetime |
 | --- | --- | --- |
-| ProfilerContext | Runtime description, capabilities, initial event mask | Initialize only |
+| ProfilerContext | Runtime description, capabilities, initial event mask, EventPipe provider and event definition | Initialize only |
 | JitContext | Current method metadata/IL, initial IL replacement | JITCompilationStarted, safe-to-block required |
 | ModuleContext | Method metadata within the delivered loaded module | Successful ModuleLoadFinished |
 | ObjectContext | Delivered object's size/class snapshot, stack snapshot, handle creation, the object of a handle | ObjectAllocated or ExceptionThrown only |
 | RejitContext | Current method metadata and replacement IL | GetReJITParameters only |
 
 Contexts cannot be sent to other threads or retained.
-An object handle is what a profiler keeps when it needs an object again later.
+An object handle is what a profiler keeps when it needs an object again later, and an EventPipe event is what it keeps to write events with.
 A copied numeric ID is not a root, lifetime lease or stable address.
 Object IDs can move at GC; module, function and class IDs can be invalidated by unloading.
 Metadata results copy native buffers before releasing the import interface.
@@ -45,10 +45,35 @@ A profiler that monitors collections is told about every handle of the process t
 The runtime reports those from inside the call that makes or destroys them, and the SDK does not call the profiler from inside a call that the profiler made.
 See [decision 0006](decisions/0006-owned-runtime-handles.md).
 
+## EventPipe events
+
+A profiler writes its own events to EventPipe, where tools such as `dotnet-trace` read them with the events of the runtime.
+`ProfilerContext::create_event_pipe_provider` creates a provider, which is what a session asks for by name, and `EventPipeProvider::define_event` defines an event of it from an `EventDefinition`: a name, a number and a version, keywords, a level and typed fields.
+Both happen in `initialize`, because the runtime takes the lock of its EventPipe configuration for them and may collect.
+They need `ICorProfilerInfo12`, which `Capabilities::event_pipe` reports.
+
+`define_event` returns an `EventPipeEvent`, which the profiler keeps, usually in itself.
+`write` takes one `EventValue` for each field, in order, and can be called from any callback and any thread.
+A value that is not of the type of its field, a string that contains NUL, an array of more than 65535 elements and a time outside the years 1601 to 9999 are refused before the runtime is called.
+Nothing is written while no session listens, and an event that a session has no room for is dropped without a report.
+
+| `EventType` | Rust value | Bytes written |
+| --- | --- | --- |
+| `Bool` | `bool` | 4, zero or one |
+| `Char` | `u16` | 2 |
+| `I8` to `U64`, `F32`, `F64` | The number | Its size, little-endian |
+| `Guid` | `sys::GUID` | 16, in the native field layout |
+| `String` | `&str` | UTF-16 code units and a zero unit |
+| `DateTime` | `SystemTime` | 8, a Windows file time |
+| An array of any of them | A slice | A 16-bit count, then the elements |
+
+A profiler that listens to its own provider is not told about the events that it writes here, and one that monitors EventPipe is not told about the provider that it creates here, for the reason given for handles above.
+Sessions and the delivery of events are raw only for now; see the [roadmap](roadmap.md#higher-level-apis).
+
 ## Shutdown
 
 When shutdown begins, new runtime/metadata operations return `Error::Shutdown`.
-An object handle returns it too, from any thread, and no longer calls the runtime.
+An object handle and an EventPipe event return it too, from any thread, and no longer call the runtime.
 Shutdown drains SDK operations already in progress before calling user shutdown.
 It does not wait for whole user callbacks; those can still finish concurrently.
 Raw interface access and unsafe worker requests bypass this operation gate and retain their explicit caller-owned lifetime obligations.

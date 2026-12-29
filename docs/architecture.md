@@ -36,7 +36,7 @@ The runtime loads the profiler library named by `CORECLR_PROFILER_PATH` and call
    The final `Release` owns destruction, including dropping the profiler value.
 
 See [decision 0002](decisions/0002-callback-scopes.md) for the context design and [decision 0003](decisions/0003-shutdown-operations.md) for shutdown ordering.
-An object handle is the one value that outlives its callback: it owns a reference to the profiling interface and a share of the operation gate, so it is refused after shutdown like a context operation; see [decision 0006](decisions/0006-owned-runtime-handles.md).
+An object handle and an EventPipe event are the values that outlive their callbacks: each owns a reference to the profiling interface and a share of the operation gate, so it is refused after shutdown like a context operation; see [decision 0006](decisions/0006-owned-runtime-handles.md).
 
 ## Bindings and generated code
 

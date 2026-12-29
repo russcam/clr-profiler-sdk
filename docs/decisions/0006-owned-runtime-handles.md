@@ -63,10 +63,15 @@ The runtime delivers those two callbacks inside the SDK's native call, so user c
 - under the operation gate, which decision 0003 forbids, because a callback that waits for the shutdown callback would then keep shutdown from ever reaching it;
 - inside a safe function that the profiler called, possibly with a lock of the profiler held, which a `raw_handle_created` that takes the same lock would wait for forever.
 
-`create_handle` and the destruction of a handle mark the thread for the length of the native call.
+The guard of the operation gate marks its thread for as long as it lives, which is the length of a native call and of the copying of what it returned.
 The dispatch of `HandleCreated` and `HandleDestroyed` returns success without calling the profiler on a marked thread.
-The mark is exact: neither native function makes or destroys another handle, neither triggers a collection, and the callback arrives on the calling thread.
+The mark is exact for a handle: neither native function makes or destroys another handle, neither triggers a collection, and the callback arrives on the calling thread.
 `ObjectHandle::as_raw` is the number that the callbacks would have carried, for a profiler that matches handles with the roots of a collection.
+
+The mark belongs to the gate and not to the handle operations, because the rule is about the gate.
+A callback of this kind on a marked thread is a report from inside an operation of the SDK whichever operation that is, so it is kept from the profiler without each operation having to know what the runtime reports from it.
+The first version of this decision marked the thread around the two handle functions only.
+That left the profiler to be called under the gate if any other operation made the runtime report a handle.
 
 Two alternatives were rejected.
 Delivering the callback under the gate keeps the native event stream whole and brings back both hazards above.
@@ -77,8 +82,9 @@ Delivering it after the native call returns needs the profiler value, which an o
 Entering the gate reads one more pointer.
 A callback that calls nothing still causes no gate traffic.
 
-The mark is a thread-local `Cell<bool>` with no destructor, read by two callbacks and written by two operations.
-It is the first thread-local of the SDK.
+The mark is a thread-local count with no destructor, raised and lowered by the guard of every operation and read by the callbacks that the runtime makes from inside calls.
+It is the first thread-local of the SDK, and it adds a thread-local increment and decrement to every native operation.
+A guard no longer moves between threads, which none did.
 
 A profiler that monitors collections sees every handle of the process except its own.
 This is a deliberate difference from the native event stream, and the rustdoc of `ObjectHandle` states it.
@@ -90,10 +96,29 @@ Detach is different: the process goes on, so handles must be destroyed before th
 Handles are made only for allocated and thrown objects.
 Objects that other callbacks report, such as the roots and references of a collection, are delivered in other thread states and need their own review.
 
-This decision covers values whose native operations do not exist to call the profiler back.
-An EventPipe session delivers an event to the profiler on the thread that writes it, and there the callback is the purpose of the call.
-That case is decided with the EventPipe work.
+## EventPipe providers and events
+
+An event that the profiler writes has the same shape as a handle: `EventPipeEvent` holds the profiling interface and a share of the gate, is `Send` and `Sync`, and returns `Error::Shutdown` once shutdown has begun.
+A provider does not: creating one and defining its events take the lock of the EventPipe configuration and may trigger a collection, and a release runtime does not refuse them inside a callback that must not.
+`EventPipeProvider` is therefore a scope of `Initialize`, like the context that makes it, and only the events leave.
+
+The runtime makes two callbacks from inside these calls.
+It reports a new provider from inside `EventPipeCreateProvider`, and it delivers a written event to the sessions of the profiler from inside `EventPipeWriteEvent`, on the calling thread in both cases.
+Both are kept from the profiler by the rule above, for the reasons above.
+A profiler is not told about the provider that it creates through the SDK, which it has just been given.
+A profiler that listens to its own provider is not told about the events that it writes through the SDK, which it has just written.
+
+Delivery of the profiler's own events to itself was considered, because a session exists to deliver events.
+It was rejected: the delivery callback would run under the gate and inside `EventPipeEvent::write`, a profiler that writes events with a lock held and takes that lock when an event arrives would wait for itself, and the profiler gains nothing that it did not have when it called `write`.
+The events of every other writer reach the profiler on the threads that write them, outside any operation of the SDK.
+
+The rule also covers an event that some other operation of the SDK makes the runtime write on the calling thread, such as the event that the runtime writes for a new handle.
+A profiler that listens for those is not told about the ones that its own calls cause.
+The safe session API has to state that, and to decide what the operations that start and stop a session report from inside themselves.
+
+## Evidence
 
 Unit tests drive a handle through a fake `ICorProfilerInfo13`: creation of each kind, resolution, native failures, use from other threads, and refusal after shutdown without a native call.
-A dispatch test checks that the two callbacks reach the profiler from an unmarked thread and not from a marked one.
+Unit tests drive a provider and its events through the same fake; see the [safety model](../safety.md#eventpipe-provider-and-event-evidence).
+Dispatch tests check that each of the four callbacks reaches the profiler from an unmarked thread and not from a marked one.
 The handle example checks the same on a real runtime against a managed fixture that refers to its own objects only weakly; see the [safety model](../safety.md#object-handle-evidence).

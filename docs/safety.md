@@ -148,7 +148,7 @@ Each of the four acquires the operation gate for the native call and nothing els
 `ObjectContext::resolve` reads the object of a handle through a context that cannot leave the object callback it was made in.
 
 The two callbacks of item 6 would run profiler code inside the SDK's native call and under the gate.
-The SDK marks the thread for the length of `CreateHandle` and `DestroyHandle`, and its dispatch of the two callbacks returns without calling the profiler on a marked thread.
+The guard of the gate marks its thread for as long as it lives, and the dispatch of the two callbacks returns without calling the profiler on a marked thread.
 A profiler that monitors collections is therefore told about every handle except the ones it made through the SDK.
 `ObjectHandle` is `Send` and `Sync` on the grounds of items 4 and 5; see [decision 0006](decisions/0006-owned-runtime-handles.md).
 
@@ -156,6 +156,45 @@ The handle example runs this on a real runtime.
 Its fixture refers to its objects only weakly and forces collections: the weakly held ones go, the strongly held and pinned ones stay until a thread of the profiler destroys their handles, the pinned ones do not move, and none stay without a profiler.
 The example also counts the handle reports that reached it from inside its own `create_handle` calls, which must be none, and uses a handle on its own thread until that handle returns `Error::Shutdown`.
 These are bounded runs of one process each, not a proof for every hosting or termination path.
+
+## EventPipe provider and event evidence
+
+At pinned runtime revision `db819c2bdb5aa4c2efc4de8d935de245dd100e36`:
+
+1. [EventPipeCreateProvider](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7111) and [EventPipeDefineEvent](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7224) are asynchronous entry points that may trigger a collection.
+   The [entry check](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L212-L228) of an asynchronous function refuses a detaching profiler and nothing else: it uses the flag that says a function triggers [in a checked-build assertion only](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L215), so a release runtime does not refuse either function inside a callback that must not trigger.
+2. [ep_create_provider](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep.c#L1333-L1358) and [ep_provider_add_event](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-provider.c#L254-L298) take the lock of the EventPipe configuration, which is an [ordinary runtime lock](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eventing/eventpipe/ep-rt-coreclr.h#L285) that a thread waits for in preemptive mode.
+   A thread that takes it where the runtime has suspended the others for a collection can wait for a thread that will not run again until the collection ends.
+3. The runtime's own test of this interface [creates its provider and defines its events in `Initialize`](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/tests/profiler/native/eventpipeprofiler/eventpipewritingprofiler.cpp#L34-L175), which runs before the runtime starts managed threads and where a collection may be triggered.
+4. `EventPipeDefineEvent` [rejects a null provider or name and a field of type object](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7253-L7272), and [stores what the event pipe gave](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7274-L7291) without checking it, so it can report success with no event.
+5. [EventPipeWriteEvent](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7297) is an asynchronous entry point that does not throw or trigger a collection and needs no thread of the runtime.
+   [write_event](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep.c#L761-L792) returns at once for an event that no session has enabled.
+   For a session that keeps a buffer, [ep_buffer_manager_write_event](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-buffer-manager.c#L959-L1078) copies the payload into a buffer of the writing thread, takes a spin lock only to register the thread or to add a buffer, walks the managed stack of the writing thread if the event asks for one, and sets an event to wake the reader; it drops the event if it cannot get a buffer, and [reports nothing](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7325-L7327).
+   It takes no lock of the runtime, does not wait and runs no managed code.
+6. [ep_create_provider](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep.c#L1358) [reports the new provider to a profiler that monitors EventPipe](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eventing/eventpipe/ep-rt-coreclr.h#L622-L632) before it returns, on the calling thread.
+7. A session that a profiler starts is synchronous: [ep_session_write_event](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-session.c#L938-L955) calls [the profiler's callback](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7333-L7370) with the event from inside the write, on the writing thread.
+   [EventPipeEventDelivered](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L5869) must not trigger a collection.
+
+`ProfilerContext::create_event_pipe_provider` is the only way to create a provider, and `EventPipeProvider::define_event` the only way to define an event.
+The provider borrows the initialization context, which cannot leave `Initialize` or its thread, so both native functions run where item 3 runs them and nowhere that item 2 makes dangerous.
+Each acquires the operation gate for the native call and nothing else.
+A definition that succeeds without an event is reported as `Error::InvalidNativeData`.
+
+`EventPipeEvent::write` runs on any thread and in any callback, on the grounds of item 5.
+It checks the values against the fields of the event and lays them out in one buffer before it acquires the gate, so the gate covers only the native call, which copies the buffer.
+An event written after shutdown has begun gets `Error::Shutdown` and does not call the runtime.
+`EventPipeEvent` is `Send` and `Sync` on the same grounds.
+The runtime keeps a provider and its events until the process exits; nothing in the profiling interface deletes them.
+
+The callbacks of items 6 and 7 would run profiler code inside the SDK's native call and under the gate, as the handle callbacks would.
+The dispatch of `EventPipeProviderCreated` and `EventPipeEventDelivered` returns without calling the profiler on a thread that is inside an operation of the SDK.
+A profiler that listens to its own provider is therefore not told about the events that it writes through the SDK, and a profiler that monitors EventPipe is not told about the provider that it creates through it.
+The first rule is wider than the write: an event that any other operation of the SDK makes the runtime write on the calling thread is not delivered either.
+See [decision 0006](decisions/0006-owned-runtime-handles.md).
+
+Unit tests check the layout of every field type and of arrays against the sizes that the runtime's test profiler writes, the definition that reaches the runtime, the refusal of values that do not match, native failures, use from many threads and refusal after shutdown.
+A dispatch test checks that the two callbacks reach the profiler from a thread that is outside an operation and not from one that is inside.
+No example runs these functions on a real runtime yet: that needs a session to read the events back, and arrives with the safe session API; see the [roadmap](roadmap.md#higher-level-apis).
 
 ## Failure policy
 

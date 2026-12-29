@@ -52,7 +52,9 @@ Discuss larger items in an issue before starting.
 
 ## Higher-level APIs
 
-- Safe APIs for EventPipe and allocation sampling, which are currently raw only.
+- Safe EventPipe sessions and event delivery, and allocation sampling on top of them, which are currently raw only.
+  Providers and events are safe to create and write, with unit tests against a fake interface; the example that runs them on a real runtime needs a session to read the events back.
+- EventPipe follow-ups: whether a session has enabled an event, which the runtime reports through the callback of `EventPipeCreateProvider2`, so that a profiler can skip the work of an event that nobody reads; providers and events defined after initialization, which needs a callback where the runtime may collect; and decimal fields.
 - Handles to objects that other callbacks report, such as the roots and references of a collection.
   `ObjectContext::create_handle` covers allocated and thrown objects; see [decision 0006](decisions/0006-owned-runtime-handles.md).
 - Dynamic attach and detach.

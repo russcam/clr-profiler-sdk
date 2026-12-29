@@ -90,10 +90,11 @@ No COM registration is required.
 Callbacks can run concurrently and reentrantly, so `Profiler` implementations must be `Send + Sync`.
 Contexts borrow runtime state for the duration of one callback and cannot be stored or sent to other threads.
 An `ObjectHandle`, made by `ObjectContext::create_handle`, is the value to keep when an object is needed again later: it can be stored, sent to other threads, and is refused once shutdown has begun.
+An `EventPipeEvent`, defined during `initialize`, is kept in the same way and writes an event of the profiler's own EventPipe provider from any callback or thread.
 
 | Context | Callback | Operations |
 | --- | --- | --- |
-| `ProfilerContext` | `initialize` | Runtime identity, interface capabilities, event mask, ReJIT requester |
+| `ProfilerContext` | `initialize` | Runtime identity, interface capabilities, event mask, ReJIT requester, EventPipe providers and events |
 | `JitContext` | `jit_compilation_started` | Method identity, module metadata, IL body and instructions, IL replacement |
 | `ModuleContext` | `module_load_finished` | Module identity, metadata, assembly loader definition |
 | `ObjectContext` | `object_allocated`, `exception_thrown` | Object size and class, synchronous stack snapshots, object handles |
