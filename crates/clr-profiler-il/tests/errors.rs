@@ -173,6 +173,51 @@ fn rejected_edits_and_sizes_report_no_position() {
 }
 
 #[test]
+fn edits_that_would_break_a_prefix_group_or_an_encoding_are_rejected() {
+    // volatile. ldsfld 0x04000001; pop; ret
+    let body = [38, 0xfe, 0x13, 0x7e, 1, 0, 0, 4, 0x26, 0x2a];
+    let mut editor = MethodEditor::parse(&body).unwrap();
+    let labels: Vec<_> = editor.labels().collect();
+    let invalid = (ErrorKind::InvalidCil, None);
+    // A prefix cannot be inserted: it would qualify whatever follows it.
+    assert_eq!(
+        failure(editor.insert_before(labels[2], [Instruction::volatile()])),
+        invalid
+    );
+    // A prefix cannot be replaced, and nothing can be replaced by a prefix or a branch.
+    assert_eq!(
+        failure(editor.replace(labels[0], Instruction::nop())),
+        invalid
+    );
+    assert_eq!(
+        failure(editor.replace(labels[2], Instruction::volatile())),
+        invalid
+    );
+    assert_eq!(
+        failure(editor.replace(labels[2], Instruction::br_s(0))),
+        invalid
+    );
+    // An operand that the opcode does not take, and an opcode without its operand.
+    let extra = Instruction {
+        opcode: Opcode::NOP,
+        operand: Operand::InlineI(5),
+    };
+    let missing = Instruction {
+        opcode: Opcode::LDC_I4,
+        operand: Operand::InlineNone,
+    };
+    for instruction in [extra, missing] {
+        assert_eq!(
+            failure(editor.insert_before(labels[2], [instruction.clone()])),
+            invalid
+        );
+        assert_eq!(failure(editor.replace(labels[2], instruction)), invalid);
+    }
+    // Nothing changed.
+    assert_eq!(editor.emit().unwrap(), body);
+}
+
+#[test]
 fn the_editor_rejects_the_reserved_opcodes_that_the_decoder_keeps() {
     // The runtime's table reserves 0x24 and names it `unused`. The decoder keeps the
     // entry, because it describes the table and not what a method may contain.
