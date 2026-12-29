@@ -39,7 +39,9 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     ///
     /// Set the event mask, check requirements and build the profiler's state here; the context
     /// cannot be kept. Returning an error or panicking fails the CLR callback: no profiler is
-    /// created and no other callback, including [`Profiler::shutdown`], runs.
+    /// created and no other callback, including [`Profiler::shutdown`], runs. The runtime
+    /// then unloads the library of the profiler, so an implementation that fails must first
+    /// stop whatever it started that runs code of the library, such as a thread.
     fn initialize(context: &crate::ProfilerContext<'_>) -> Result<Self>;
     /// Create the profiler when the runtime attaches it to a process that is already running, during the CLR `InitializeForAttach` callback.
     ///

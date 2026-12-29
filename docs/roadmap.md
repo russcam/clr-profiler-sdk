@@ -59,7 +59,8 @@ Discuss larger items in an issue before starting.
   Typed decoding of the events of the runtime itself is not planned beyond allocation sampling.
 - Handles to objects that other callbacks report, such as the roots and references of a collection.
   `ObjectContext::create_handle` covers allocated and thrown objects; see [decision 0006](decisions/0006-owned-runtime-handles.md).
-- Dynamic attach and detach.
+- Profiler detach, and attaching again after it.
+- Attach follow-ups: the enumerations with which an attached profiler catches up on the modules, the compiled methods and the threads that were there before it, which the SDK does not wrap; and ReJIT requested by an attached profiler, which the runtime allows and no suite has executed.
 - Enter, leave and tail-call hooks with validated register-preserving stubs.
 - Statistical CPU sampling; see [stack snapshots and CPU profiling](cpu-sampling.md) for the constraints.
 

@@ -281,6 +281,50 @@ The fixture allocates two million objects of 80 bytes and 400 arrays of 160 KB, 
 The oracle requires each estimate to be within a fifth of that count, which is eight standard deviations for the randomized samples, and the sizes, the heaps and the classes of the samples to be those of the two types.
 By item 7 the example is also told of the event that describes the process, when the runtime stops its session at exit.
 
+## Dynamic attach evidence
+
+At pinned runtime revision `db819c2bdb5aa4c2efc4de8d935de245dd100e36`:
+
+1. A diagnostics client asks for a profiler with the `AttachProfiler` command, whose [payload](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ds-profiler-protocol.c#L55-L80) is a timeout in milliseconds, the class of the profiler, the path of its library and counted client data.
+   The server [answers](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ds-profiler-protocol.c#L127-L135) with the status of the attach after the attach has finished.
+   It listens on a [named pipe](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ds-ipc-pal-namedpipe.c#L143-L149) or a [Unix domain socket](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ds-ipc-pal-socket.c#L713-L740) named after the process.
+2. The thread of the diagnostics server [marks itself](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eventing/eventpipe/ds-rt-coreclr.h#L248-L274) as the attach thread and loads the profiler on itself.
+3. The runtime [turns away](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/profilinghelper.cpp#L1004-L1012) a profiler without `ICorProfilerCallback3`, and a request while [a profiler is loaded](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/profilinghelper.cpp#L1192-L1198).
+4. It calls [InitializeForAttach](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/profilinghelper.cpp#L1228-L1236) with the client data, which is part of the request and lives until the command has been answered.
+   While the status of the profiler is that of an attach in progress the runtime [makes no callback](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L141-L166) apart from the ones of initialization.
+5. When `InitializeForAttach` fails, the runtime reports `E_NOTIMPL` and `CORPROF_E_PROFILER_NOT_ATTACHABLE` as [a profiler that does not attach](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/profilinghelper.cpp#L1255-L1268), and [terminates](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/profilinghelper.cpp#L1282-L1285) the profiler, which releases the callback interfaces and [frees the library](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L970-L979) unless the runtime is shutting down.
+   A failed `Initialize` at startup takes the same path.
+6. When it succeeds, the runtime [makes the profiler active](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/profilinghelper.cpp#L1298-L1301), which turns the callbacks on for every thread, and then calls [ProfilerAttachComplete](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/profilinghelper.cpp#L1389-L1397) on the attach thread, before it answers the client.
+7. `SetEventMask` and `SetEventMask2` [refuse](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L2241-L2252) a flag outside `COR_PRF_ALLOWABLE_AFTER_ATTACH` and `COR_PRF_HIGH_ALLOWABLE_AFTER_ATTACH` from an attached profiler with `CORPROF_E_UNSUPPORTED_FOR_ATTACHING_PROFILER`.
+   With `COR_PRF_MONITOR_GC` they [turn concurrent collection off](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L2346-L2365), which the runtime allows only on the attach thread inside `InitializeForAttach`.
+8. Every function of the profiling interface states whether an attached profiler may call it, and one that may not [fails](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L175-L186) with the same status.
+
+The SDK answers `InitializeForAttach` as it answers `Initialize`: it queries the interfaces, creates the profiler with `Profiler::initialize_for_attach` and only then dispatches callbacks, so by item 4 and item 6 no callback reaches a profiler that is not there.
+It lends the client data to that call and keeps nothing of it, by item 4.
+A profiler that does not implement the method, and one that returns `Error::Unsupported`, answers `CORPROF_E_PROFILER_NOT_ATTACHABLE`, which is the answer that item 5 gives a name to.
+
+`ProfilerContext::set_event_mask` refuses the flags of item 7 itself, so an attached profiler learns from an error of the SDK which rule it broke.
+`EventMask::ALLOWED_AFTER_ATTACH` is the two native masks, which come from the pinned `corprof.idl`.
+
+By item 8, every native function that a safe operation of the SDK calls is one that an attached profiler may call: the runtime description, both event mask functions, the metadata and IL functions, the allocator of method bodies, ReJIT requests, function, class, module and object information, stack snapshots, handles, and the EventPipe functions.
+No safe operation is therefore refused only because the profiler was attached.
+The enter and leave hooks, which the SDK does not wrap, are for startup only.
+
+The operation gate is used as at startup.
+`initialize_for_attach` runs on the diagnostics server thread, outside every lock that the callbacks of the profiler take, and the SDK holds no gate guard while it runs.
+The thread is the one on which the runtime starts and stops the EventPipe sessions of tools, so a session that a profiler starts there takes the locks of EventPipe in the order that the runtime itself does.
+
+By item 5, a failed attach unloads the library from a process that runs on.
+The SDK has nothing left in the process at that point: the runtime has released the callback object, which drops the interfaces that the SDK held, and the SDK starts no thread.
+What a profiler started in `initialize_for_attach` before it failed is its own to stop.
+
+The `attach-profiler` example and its fixture show this on .NET 10 and 11.
+The fixture throws three exceptions, says that it is ready, waits to be let go, throws five more and allocates 20 MB.
+The harness asks the runtime of the waiting fixture for the profiler with a client of its own, which speaks the protocol of item 1 with the standard library alone, and lets the fixture go when the runtime has answered.
+The oracle requires that the profiler was created for attach with the data of the request, that it was refused the allocation callbacks, that it was told of the completed attach once and before the fixture went on, that it saw exactly the five later exceptions, and that the allocation sampling session that it started during the attach delivered samples.
+One control run asks for nothing and requires that no profiler ran and no profiler library is loaded.
+Another asks the runtime to attach the `minimal-profiler` example, which does not implement `initialize_for_attach`, and requires the answer `CORPROF_E_PROFILER_NOT_ATTACHABLE`, no output of that profiler, a fixture that runs to its end, and on Windows that the library is no longer loaded.
+
 ## Failure policy
 
 ### Application-executed assembly loader

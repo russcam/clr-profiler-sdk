@@ -27,6 +27,7 @@ The runtime loads the profiler library named by `CORECLR_PROFILER_PATH` and call
    It runs no profiler code; the object starts without a profiler value.
    The object keeps a single `IUnknown` identity across all callback interface versions, and atomic `AddRef`/`Release` control its storage.
 3. `Initialize` queries the available `ICorProfilerInfo` versions once, copies the runtime identity and calls `Profiler::initialize`, which returns the profiler value, before any other callback is dispatched.
+   `InitializeForAttach` does the same for a profiler that the runtime loads into a running process, and calls `Profiler::initialize_for_attach` with the data of the request.
    The object stores that value once and only then starts dispatching; a failed or panicking `Profiler::initialize` leaves it empty and inactive.
    Capability negotiation reflects `QueryInterface` results, not a guessed runtime version.
 4. Generated native callbacks call the concrete `Profiler` implementation directly.

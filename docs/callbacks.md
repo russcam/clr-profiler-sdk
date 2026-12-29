@@ -20,7 +20,7 @@ Event masks themselves can incur substantial runtime overhead.
 
 | Context | Permitted SDK operations | Lifetime |
 | --- | --- | --- |
-| ProfilerContext | Runtime description, capabilities, initial event mask, EventPipe provider and event definition, EventPipe session start | Initialize only |
+| ProfilerContext | Runtime description, capabilities, whether the profiler is attached, initial event mask, EventPipe provider and event definition, EventPipe session start | Initialize or InitializeForAttach only |
 | JitContext | Current method metadata/IL, initial IL replacement | JITCompilationStarted, safe-to-block required |
 | ModuleContext | Method metadata within the delivered loaded module | Successful ModuleLoadFinished |
 | ObjectContext | Delivered object's size/class snapshot, stack snapshot, handle creation, the object of a handle | ObjectAllocated or ExceptionThrown only |
@@ -152,6 +152,49 @@ The runtime walks the stack for the sessions of tools such as `dotnet-trace` and
 
 The runtime stops the session when the process exits, before it calls `shutdown`.
 
+## Dynamic attach
+
+A runtime loads a profiler into a process that is already running when a diagnostics client asks it to.
+`dotnet-trace`, `Microsoft.Diagnostics.NETCore.Client` and the launcher of the `attach-profiler` example are such clients.
+The runtime then calls `Profiler::initialize_for_attach` in place of `Profiler::initialize`, with the bytes that the client sent with its request.
+
+```rust,ignore
+fn initialize_for_attach(context: &ProfilerContext<'_>, client_data: &[u8]) -> Result<Self> {
+    let options = Options::parse(client_data)?;
+    context.set_event_mask(EventMask::EXCEPTIONS | EventMask::GC)?;
+    Ok(Self::new(options))
+}
+
+fn attach_complete(&self) -> Result {
+    // Every callback that the profiler asked for is on from here.
+    Ok(())
+}
+```
+
+A profiler attaches only if it implements `initialize_for_attach`.
+The default refuses with `CORPROF_E_PROFILER_NOT_ATTACHABLE`, so a profiler that was written for startup is not loaded into a running process by a request that names it, and an implementation that returns `Error::Unsupported` refuses in the same way.
+
+An attached profiler is limited in three ways.
+
+- It may ask only for the events of `EventMask::ALLOWED_AFTER_ATTACH`.
+  The allocation callbacks, the enter and leave hooks and the flags that change how code is compiled for the whole process are not among them, because code has been compiled and objects have been allocated without them.
+  `set_event_mask` refuses any other flag with `Error::InvalidInput` before it calls the runtime, and `ProfilerContext::is_attached` says which of the two ways the profiler was loaded.
+- It was not there for what happened before.
+  The modules that are loaded, the methods that are compiled and the threads that run were not reported to it, and the SDK does not yet wrap the enumerations with which the runtime lets a profiler catch up.
+  A method that was compiled before the attach keeps its code unless the profiler asks for ReJIT.
+- With `EventMask::GC` the runtime turns concurrent collection off for as long as the profiler is loaded, and first waits for a collection in progress for at most the time that the request allows.
+
+Everything else that a `ProfilerContext` offers works as it does at startup, which includes EventPipe providers and sessions and so allocation sampling.
+
+`initialize_for_attach` runs on the thread of the runtime that serves diagnostic requests, and the client waits for it.
+The client data comes from another process of the same user: check it before use.
+The runtime makes no other callback until `initialize_for_attach` has returned, then turns the callbacks on, calls `attach_complete` on the same thread and answers the client.
+Callbacks on other threads can arrive before `attach_complete` and during it.
+
+When `initialize_for_attach` returns an error or panics, the runtime reports the failure to the client, releases the callback object and unloads the library while the process runs on.
+An implementation that fails must first stop whatever it started that runs code of the library, such as a thread.
+The same holds for `initialize` at startup.
+
 ## Shutdown
 
 When shutdown begins, new runtime/metadata operations return `Error::Shutdown`.
@@ -180,5 +223,4 @@ This handshake is part of that example's safety contract; do not transplant it u
 A production implementation needs a module-lifetime and shutdown strategy, with separate handling of ReJITError callbacks.
 A successful request does not prove every method was recompiled.
 
-Dynamic attachment/detachment, asynchronous stack walking and enter/leave assembly stubs are currently low-level research areas, not safe high-level capabilities.
-InitializeForAttach returns an unsupported error.
+Detachment, asynchronous stack walking and enter/leave assembly stubs are currently low-level research areas, not safe high-level capabilities.
