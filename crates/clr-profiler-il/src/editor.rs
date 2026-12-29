@@ -61,8 +61,9 @@ pub struct MethodEditor {
 impl MethodEditor {
     /// Parse a complete method body and resolve branches, switches and EH boundaries to labels.
     ///
-    /// Rejects malformed bodies, targets outside instruction boundaries and split prefix
-    /// groups. It does not resolve metadata tokens or verify stack/type semantics.
+    /// Rejects malformed bodies, internal and reserved opcodes, targets outside instruction
+    /// boundaries and split prefix groups. It does not resolve metadata tokens or verify
+    /// stack/type semantics.
     ///
     /// # Errors
     /// Every failure but a malformed method header says where it is; see
@@ -539,8 +540,11 @@ impl MethodEditor {
         Ok(result)
     }
 }
+/// Reject an instruction that no method body may contain, or whose operand does not have
+/// the encoding its opcode requires.
 fn validate_instruction(instruction: &Instruction) -> Result<(), Error> {
-    if instruction.opcode.opcode_kind == OpcodeKind::Internal {
+    // The decoder keeps the internal and reserved entries of the runtime's table.
+    if instruction.opcode.opcode_kind == OpcodeKind::Internal || instruction.opcode.is_reserved() {
         return Err(ErrorKind::InvalidCilOpcode.into());
     }
     let bytes = instruction.to_bytes();

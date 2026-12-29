@@ -27,6 +27,10 @@ const LEAVE_S: u8 = 0xde;
 const TWO_BYTE: u8 = 0xfe;
 /// The second byte of each prefix opcode: `unaligned.`, `volatile.`, `tail.`,
 /// `constrained.`, `no.` and `readonly.`.
+///
+/// The runtime reserves the encoding of `no.`, so the editor rejects a body that has it
+/// and the model never sees one. It is listed because ECMA-335 defines it: fuzzing found
+/// through this entry that the editor accepted reserved opcodes.
 const PREFIXES: [u8; 6] = [0x12, 0x13, 0x14, 0x16, 0x19, 0x1e];
 
 /// What relocation has to know about an instruction, read from its first bytes.

@@ -30,7 +30,9 @@ Emission validates structure, not semantics.
 The editor keeps the max stack of the header it parsed, and `emit` writes it back.
 There is no automatic stack inference for arbitrary calls, so raise the bound with `set_max_stack` when inserted code needs more.
 The caller is also responsible for correct call signatures, tokens, locals and exception-handling semantics.
-Invalid and reserved opcodes are rejected by the editor.
+Invalid and reserved opcodes are rejected by the editor, when it parses a body and when an edit supplies an instruction.
+`Opcode::is_reserved` identifies the reserved entries, which the runtime's table names `unused`.
+One of them is `0xFE 0x19`, which ECMA-335 assigns to the `no.` prefix: the runtime does not implement that prefix, so a body that uses it is rejected.
 
 The opcode table is a set of associated constants on `Opcode`, such as `Opcode::CALL` and `Opcode::RET`, so an instruction's opcode is compared or matched by name.
 The constants and the byte decoding tables are generated from the .NET runtime's `opcode.def`; see the [development guide](development.md#opcodes).

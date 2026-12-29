@@ -25,7 +25,8 @@ pub enum ErrorKind {
     /// An instruction or operand is truncated or malformed, a branch target is not an
     /// instruction, or an edit is not allowed.
     InvalidCil,
-    /// The byte sequence does not identify a supported instruction opcode.
+    /// The byte sequence does not identify an opcode, or the opcode is an internal or
+    /// reserved entry of the runtime's table that no method body may contain.
     InvalidCilOpcode,
     /// A signature blob is truncated, malformed or uses an unsupported encoding.
     InvalidSignature,

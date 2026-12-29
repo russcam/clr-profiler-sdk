@@ -388,6 +388,16 @@ mod tests {
         assert_eq!(find("SWITCH").operand, "InlineSwitch");
         assert_eq!(find("CONSTRAINED").kind, "Prefix");
         assert_eq!(find("UNUSED69").second, 0x19);
+        // `Opcode::is_reserved` in the template goes by the mnemonic, which the table
+        // gives to its reserved entries and to nothing else.
+        for opcode in &opcodes {
+            assert_eq!(
+                opcode.name.starts_with("UNUSED"),
+                opcode.mnemonic == "unused",
+                "{}",
+                opcode.name
+            );
+        }
     }
 
     #[test]

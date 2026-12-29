@@ -172,6 +172,69 @@ fn rejected_edits_and_sizes_report_no_position() {
     );
 }
 
+#[test]
+fn the_editor_rejects_the_reserved_opcodes_that_the_decoder_keeps() {
+    // The runtime's table reserves 0x24 and names it `unused`. The decoder keeps the
+    // entry, because it describes the table and not what a method may contain.
+    assert_eq!(Opcode::from_byte(0x24), Opcode::UNUSED49);
+    assert!(Opcode::UNUSED49.is_reserved());
+    assert!(!Opcode::NOP.is_reserved());
+    // A tiny header for two bytes of code: the reserved opcode, then ret.
+    let body = [0x0a, 0x24, 0x2a];
+    assert_eq!(Method::parse(&body).unwrap().instructions.len(), 2);
+    assert_eq!(
+        failure(MethodEditor::parse(&body)),
+        (ErrorKind::InvalidCilOpcode, Some(1))
+    );
+    // Found by fuzzing: ldloca.s 0x11, then 0xfe 0x19. ECMA-335 gives that encoding to
+    // the `no.` prefix, which the runtime does not implement and reserves.
+    assert_eq!(
+        failure(MethodEditor::parse(&[0x12, 0x12, 0x11, 0xfe, 0x19])),
+        (ErrorKind::InvalidCilOpcode, Some(3))
+    );
+    // Every reserved entry of the table is rejected, wherever it is in the body.
+    let mut reserved = 0;
+    let single = (0..=0xff)
+        .filter(|byte| *byte != 0xfe)
+        .map(Opcode::from_byte);
+    let double = (0..=0xff).filter_map(|byte| Opcode::from_byte_pair((0xfe, byte)).ok());
+    for opcode in single.chain(double).filter(Opcode::is_reserved) {
+        reserved += 1;
+        assert_eq!(opcode.name, "unused");
+        assert_eq!(opcode.operand_params, OperandParams::InlineNone);
+        let instruction = Instruction {
+            opcode,
+            operand: Operand::InlineNone,
+        };
+        // nop; the reserved opcode; ret.
+        let mut code = vec![0x00];
+        code.extend(instruction.to_bytes());
+        code.push(0x2a);
+        let mut body = vec![(code.len() as u8) << 2 | 2];
+        body.extend(code);
+        assert_eq!(
+            failure(MethodEditor::parse(&body)),
+            (ErrorKind::InvalidCilOpcode, Some(2)),
+            "{:02x} {:02x}",
+            opcode.byte_1,
+            opcode.byte_2
+        );
+        // An edit cannot bring one in either, and a rejected edit changes nothing.
+        let mut editor = MethodEditor::parse(&[0x0a, 0x00, 0x2a]).unwrap();
+        let first = editor.labels().next().unwrap();
+        for result in [
+            editor.insert_before(first, [instruction.clone()]),
+            editor.insert_after(first, [Instruction::nop(), instruction.clone()]),
+            editor.replace(first, instruction),
+        ] {
+            assert_eq!(failure(result), (ErrorKind::InvalidCilOpcode, None));
+        }
+        assert_eq!(editor.emit().unwrap(), [0x0a, 0x00, 0x2a]);
+    }
+    // The pinned table has 65 entries named `unused`.
+    assert_eq!(reserved, 65);
+}
+
 /// A small exception clause: flags, try offset and length, handler offset and length,
 /// then a class token or filter offset.
 fn small_clause(flags: u8, try_range: (u16, u8), handler: (u16, u8), extra: u32) -> Vec<u8> {
