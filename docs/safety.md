@@ -319,11 +319,61 @@ The SDK has nothing left in the process at that point: the runtime has released 
 What a profiler started in `initialize_for_attach` before it failed is its own to stop.
 
 The `attach-profiler` example and its fixture show this on .NET 10 and 11.
-The fixture throws three exceptions, says that it is ready, waits to be let go, throws five more and allocates 20 MB.
+The fixture throws three exceptions, and then in each of two rounds says that it is ready, waits to be let go, allocates 20 MB and throws five more.
 The harness asks the runtime of the waiting fixture for the profiler with a client of its own, which speaks the protocol of item 1 with the standard library alone, and lets the fixture go when the runtime has answered.
 The oracle requires that the profiler was created for attach with the data of the request, that it was refused the allocation callbacks, that it was told of the completed attach once and before the fixture went on, that it saw exactly the five later exceptions, and that the allocation sampling session that it started during the attach delivered samples.
 One control run asks for nothing and requires that no profiler ran and no profiler library is loaded.
 Another asks the runtime to attach the `minimal-profiler` example, which does not implement `initialize_for_attach`, and requires the answer `CORPROF_E_PROFILER_NOT_ATTACHABLE`, no output of that profiler, a fixture that runs to its end, and on Windows that the library is no longer loaded.
+
+## Detach evidence
+
+At pinned runtime revision `db819c2bdb5aa4c2efc4de8d935de245dd100e36`:
+
+1. [RequestProfilerDetach](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L9661-L9695) may be called on any thread, in any mode and by an attached profiler, and may trigger a collection, because it takes a lock.
+2. The [request](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/profdetach.cpp#L147-L267) is refused before the runtime has started, while the profiler is being initialized, and when the profiler is not active because a detach or shutdown is under way.
+   It is made under the lock that guards the status of the profiler.
+   A wait of zero becomes 2.5 seconds.
+3. A profiler [cannot be detached](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L1945-L1997) once it has done what the runtime cannot take back.
+   `CORPROF_E_IMMUTABLE_FLAGS_SET` is the answer when the event mask has a flag of `COR_PRF_MONITOR_IMMUTABLE` or `COR_PRF_HIGH_MONITOR_IMMUTABLE`.
+   `CORPROF_E_IRREVERSIBLE_INSTRUMENTATION_PRESENT` is the answer when enter, leave or tail-call hooks are set, when [SetILFunctionBody](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L4446), [RequestReJIT](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L9320), [RequestReJITWithInliners](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L6667) or [RequestRevert](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L9382) has been called, and when the event mask [enabled ReJIT](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L2380-L2388).
+4. An accepted request sets the status of the profiler to detaching and wakes the detach thread of the runtime.
+   From then on the [entry check](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L141-L166) of every callback but the last one returns without calling the profiler, and the entry check of every function of the profiling interface fails with `CORPROF_E_PROFILER_DETACHING`.
+5. The detach thread [loops](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/profdetach.cpp#L277-L340) with the status lock held: it [sleeps](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/profdetach.cpp#L349-L453) until the wait of the request has passed, though no less than 300 milliseconds and no more than 5 seconds, and then asks whether the profiler [has been evacuated](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/profilinghelper.cpp#L1415-L1509).
+   That check takes the thread store lock and reads a counter of each thread that the runtime tracks, which a thread raises while it is inside a callback.
+   The lock also keeps the check apart from a collection, whose callbacks run on threads without a counter.
+   A thread that the profiler created has no counter and is not waited for.
+6. When no counter is raised, the thread [unloads](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/profdetach.cpp#L470-L517) the profiler under the status lock: it calls [ProfilerDetachSucceeded](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L5800-L5835), the one callback that a detaching profiler gets, releases the callback interfaces, frees the library and resets the status so that a profiler can be attached again.
+7. [Shutdown](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/profilinghelper.cpp#L1520-L1566) of the runtime leaves a detaching profiler to the detach thread and does not call its `Shutdown`, and at process exit the runtime unloads nothing.
+8. The runtime [does not stop](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7334-L7358) the EventPipe sessions of a profiler that detaches: the callback of a session finds no profiler and returns, and the session and its providers stay enabled.
+
+`DetachRequester::request_detach` is unsafe, because items 5 and 6 leave to the profiler what the runtime cannot see: its own threads, a callback on an untracked thread, and whatever else holds a pointer into the library.
+The request is an operation of the SDK and so is not made after shutdown.
+When the runtime accepts, the SDK closes the operation gate, so every later operation returns `Error::Shutdown` without reaching the entry check of item 4.
+
+The request does not wait for the operations that are under way, as shutdown does.
+It may be made inside any callback, and an operation of another thread can be waiting for that callback to return: an operation that waits for a collection does while a collection callback runs.
+The SDK waits in `ProfilerDetachSucceeded` instead, which by item 6 runs on the detach thread after every tracked thread has left the profiler.
+The only lock held there is the status lock, and the one function that the SDK calls which takes it is `RequestProfilerDetach`, by item 2.
+The SDK therefore makes one request at a time and none after an accepted one, so no operation can be waiting for that lock when the last callback waits for the operations.
+
+`Profiler::detach_succeeded` is dispatched as `shutdown` is: once, to an initialized profiler, with the gate closed.
+By item 7 the SDK calls one of the two and never both.
+The runtime releases the callback object after it, which drops the profiler value and the interfaces that the SDK held.
+A `DetachRequester`, an object handle, an event or a session that a thread of the profiler still owns keeps its interface reference until that thread drops it, which the safety contract requires before the library is gone.
+
+By item 3 a profiler that rewrote IL, asked for ReJIT, or asked for allocation callbacks cannot be detached, and learns so from the error of the request while it stays loaded.
+By item 8 a profiler stops its sessions before it asks, with `EventPipeSession::stop` on a thread of its own.
+
+The `attach-profiler` example and its fixture show the whole sequence on .NET 10 and 11.
+The fixture is ready for a profiler twice.
+The first profiler is asked to detach after the five exceptions of a round: its exception callback tells a thread of the profiler, which stops the allocation sampling session, asks for the detach with a wait of 300 milliseconds and returns.
+The oracle requires that the session was stopped and the request accepted, that `detach_succeeded` came after them with exactly the five exceptions and with samples, that the profiler value was dropped after it, and that `shutdown` was not called for it.
+The fixture then counts its loaded profiler libraries until there is none, for at most a second, and on Windows the oracle requires that there is none.
+On Linux the library was still mapped after that second in every run, on both runtimes: the runtime closes its handle, and the loader keeps the image.
+The second profiler then runs in the image of the first, so its statics are the ones that the first left behind.
+The SDK keeps nothing in statics but the balanced counts of its live objects, and a profiler must not assume that its own statics are fresh.
+The second profiler is attached to the same process only after that, sees exactly the five exceptions of the second round, and stays until the fixture exits.
+The harness runs this with a profiler that asks for nothing and one that the runtime turns away as controls.
 
 ## Failure policy
 

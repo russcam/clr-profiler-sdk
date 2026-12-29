@@ -94,10 +94,11 @@ An `EventPipeEvent`, defined during `initialize`, is kept in the same way and wr
 An EventPipe session, started during `initialize`, delivers the events of the providers that it names to `event_pipe_event_delivered`.
 `AllocationSampling` reads the allocation samples of the runtime from such a session, with an estimate of the bytes that each sample stands for.
 A profiler that implements `initialize_for_attach` can also be loaded into a process that is already running, where it may ask for the events of `EventMask::ALLOWED_AFTER_ATTACH`.
+A `DetachRequester`, taken during initialization, asks the runtime to unload the profiler while the process runs on, which ends with `detach_succeeded`.
 
 | Context | Callback | Operations |
 | --- | --- | --- |
-| `ProfilerContext` | `initialize`, `initialize_for_attach` | Runtime identity, interface capabilities, whether the profiler was attached, event mask, ReJIT requester, EventPipe providers, events and sessions |
+| `ProfilerContext` | `initialize`, `initialize_for_attach` | Runtime identity, interface capabilities, whether the profiler was attached, event mask, ReJIT and detach requesters, EventPipe providers, events and sessions |
 | `JitContext` | `jit_compilation_started` | Method identity, module metadata, IL body and instructions, IL replacement |
 | `ModuleContext` | `module_load_finished` | Module identity, metadata, assembly loader definition |
 | `ObjectContext` | `object_allocated`, `exception_thrown` | Object size and class, synchronous stack snapshots, object handles |

@@ -36,7 +36,7 @@ The structure layouts were recorded on x64, and the ARM64 probes must measure th
 | EventPipe sessions and event delivery (`ICorProfilerInfo12`, `ICorProfilerCallback10`) | Available | Sessions started during initialization, events delivered with borrowed values and a checked reader, stop as an unsafe operation of a profiler thread |
 | Allocation sampling (events of the runtime's EventPipe provider) | `AllocationSampled` from .NET 10, `GCAllocationTick` on every runtime | Both read as typed samples with the estimate of the bytes that each stands for; no stack |
 | Attach (`ICorProfilerCallback3`) | Available | `initialize_for_attach` with the data of the request, the events that the runtime allows after attach checked before the call, and `attach_complete`; a profiler without it refuses to attach; no catch-up enumerations |
-| Detach | Raw interfaces | None |
+| Detach (`ICorProfilerInfo3`, `ICorProfilerCallback3`) | Available | `DetachRequester::request_detach` as an unsafe operation of any thread, `detach_succeeded` as the last callback, and attaching again afterwards; refused by the runtime after IL replacement, ReJIT or startup-only event flags |
 | Enter/leave/tail-call hooks | Function-pointer declarations | None; register-preserving stubs are not provided |
 
 Default integration runs disable tiered compilation and ReadyToRun for deterministic coverage, and separate runs enable both.

@@ -195,10 +195,59 @@ When `initialize_for_attach` returns an error or panics, the runtime reports the
 An implementation that fails must first stop whatever it started that runs code of the library, such as a thread.
 The same holds for `initialize` at startup.
 
+## Detach
+
+A profiler can ask the runtime to unload it while the process runs on, whether it was attached or loaded at startup.
+It takes a `DetachRequester` from `ProfilerContext::detach_requester` during initialization and keeps it.
+
+```rust,ignore
+fn initialize_for_attach(context: &ProfilerContext<'_>, _: &[u8]) -> Result<Self> {
+    context.set_event_mask(EventMask::EXCEPTIONS)?;
+    Ok(Self { detach: context.detach_requester(), seen: AtomicUsize::new(0) })
+}
+
+fn exception_thrown(&self, _: &ObjectContext<'_>, _: ExceptionThrown) -> Result {
+    if self.seen.fetch_add(1, Ordering::Relaxed) + 1 == LIMIT {
+        // SAFETY: this profiler starts no thread and gives no other code a way into
+        // its library.
+        unsafe { self.detach.request_detach(Duration::from_secs(1)) }?;
+    }
+    Ok(())
+}
+
+fn detach_succeeded(&self) -> Result {
+    // The last callback. The runtime drops the profiler and unloads the library next.
+    Ok(())
+}
+```
+
+When the runtime accepts the request, it makes no new callback, and every operation of the SDK returns `Error::Shutdown` from then on, on every thread.
+The request itself waits for nothing, so it can be made inside any callback and on any thread.
+The runtime waits for the time that the request names, though no less than 300 milliseconds and no more than 5 seconds, and then for as long as a thread of the application is still inside a callback.
+It then calls `Profiler::detach_succeeded` on a thread of its own, releases the callback object, which drops the profiler value, and unloads the library.
+`Profiler::shutdown` is not called for a profiler that detaches, and a process that exits before the runtime gets that far makes neither callback.
+A profiler can be attached again once the first one is gone, and is a new profiler value.
+On Windows the library is loaded anew for it.
+On Linux the loader can keep the library of the first profiler mapped, so the statics of a profiler keep what the first one left in them: initialize them explicitly.
+
+`request_detach` is unsafe because the runtime knows only of the callbacks on the threads of the application.
+The caller guarantees that nothing else runs code of the library once it is unloaded.
+
+- A thread that the profiler started has ended, or has left the library for good, before the runtime looks.
+  A thread that makes the request itself returns right after it.
+- No other code holds a function or a value of the library.
+- The EventPipe sessions of the profiler are stopped first, with `EventPipeSession::stop` on a thread of the profiler, because the runtime keeps a session that is not stopped for the rest of the process.
+
+The runtime refuses to detach a profiler that has done what cannot be taken back, and the profiler then stays loaded and works as before.
+It answers `CORPROF_E_IMMUTABLE_FLAGS_SET` when the event mask has a flag that is fixed at startup, such as the allocation callbacks.
+It answers `CORPROF_E_IRREVERSIBLE_INSTRUMENTATION_PRESENT` when the profiler has replaced the IL of a method, asked for ReJIT or enabled it in the event mask, or set enter and leave hooks.
+A profiler that rewrites IL therefore stays until the process exits.
+
 ## Shutdown
 
 When shutdown begins, new runtime/metadata operations return `Error::Shutdown`.
 An object handle and an EventPipe event return it too, from any thread, and no longer call the runtime.
+An accepted request to detach has the same effect.
 Shutdown drains SDK operations already in progress before calling user shutdown.
 It does not wait for whole user callbacks; those can still finish concurrently.
 Raw interface access and unsafe worker requests bypass this operation gate and retain their explicit caller-owned lifetime obligations.
@@ -223,4 +272,4 @@ This handshake is part of that example's safety contract; do not transplant it u
 A production implementation needs a module-lifetime and shutdown strategy, with separate handling of ReJITError callbacks.
 A successful request does not prove every method was recompiled.
 
-Detachment, asynchronous stack walking and enter/leave assembly stubs are currently low-level research areas, not safe high-level capabilities.
+Asynchronous stack walking and enter/leave assembly stubs are currently low-level research areas, not safe high-level capabilities.
