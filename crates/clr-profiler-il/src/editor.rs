@@ -10,6 +10,100 @@ use std::collections::HashMap;
 /// Stable position in one editor. Labels remain attached to their original instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Label(usize);
+
+/// Where the branches and switch cases that go to an instruction go once code has been
+/// inserted in front of it.
+///
+/// Later versions may add choices, so match with a wildcard arm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Incoming {
+    /// They keep going to the instruction, past the inserted code, which then runs only
+    /// when control falls into it from the instruction before.
+    Keep,
+    /// They go to the first inserted instruction, so the inserted code runs on every
+    /// path to the instruction.
+    Redirect,
+}
+
+/// Which exception regions the code inserted between two instructions belongs to, when
+/// a protected block, a filter or a handler starts or ends between the two.
+///
+/// Anywhere else the two instructions are in the same regions and the choice makes no
+/// difference.
+///
+/// Later versions may add choices, so match with a wildcard arm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum RegionMembership {
+    /// The regions of the instruction before the inserted code: a region that ended
+    /// there grows to hold the inserted code, and a region that started there starts
+    /// after it.
+    Preceding,
+    /// The regions of the instruction after the inserted code: a region that started
+    /// there starts with the inserted code, and a region that ended there ends before
+    /// it. After the last instruction of the body that is no region.
+    Following,
+}
+
+/// What an insertion does with the branches that go to the place where code is inserted
+/// and with the exception regions that start or end there.
+///
+/// The two choices are independent. [`Self::DETACHED`] and [`Self::ATTACHED`] name the
+/// two combinations that most edits want.
+///
+/// The editor moves references as the policy says and does not check that control may
+/// flow the way the result has it; see
+/// [exception regions](MethodEditor#exception-regions).
+///
+/// ```
+/// use clr_profiler_il::{Incoming, InsertPolicy, Instruction, MethodEditor, RegionMembership};
+///
+/// // br.s to the ret; nop; ret
+/// let mut editor = MethodEditor::parse(&[0x12, 0x2b, 0x01, 0x00, 0x2a])?;
+/// let ret = editor.labels().last().unwrap();
+/// // Code that runs however the ret is reached, by the branch as well.
+/// editor.insert_before_with(ret, InsertPolicy::ATTACHED, [Instruction::nop()])?;
+/// // br.s over one instruction to the inserted nop; nop; nop; ret
+/// assert_eq!(editor.emit()?, [0x16, 0x2b, 0x01, 0x00, 0x00, 0x2a]);
+/// // The same choice spelled out.
+/// let policy = InsertPolicy {
+///     incoming: Incoming::Redirect,
+///     regions: RegionMembership::Following,
+/// };
+/// assert_eq!(policy, InsertPolicy::ATTACHED);
+/// # Ok::<(), clr_profiler_il::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct InsertPolicy {
+    /// Where branches and switch cases to the instruction after the inserted code go.
+    pub incoming: Incoming,
+    /// Which exception regions the inserted code belongs to.
+    pub regions: RegionMembership,
+}
+impl InsertPolicy {
+    /// The inserted code follows the instruction before it: branches keep going to the
+    /// instruction after it, and it belongs to the regions of the instruction before it.
+    ///
+    /// This is what [`MethodEditor::insert_before`] and [`MethodEditor::insert_after`]
+    /// do. It suits code that runs once on the way in, such as an entry probe in front
+    /// of a first instruction that a loop branches back to or that starts a protected
+    /// block.
+    pub const DETACHED: Self = Self {
+        incoming: Incoming::Keep,
+        regions: RegionMembership::Preceding,
+    };
+    /// The inserted code takes the place of the instruction after it: branches to that
+    /// instruction go to the inserted code, and it belongs to the regions of that
+    /// instruction.
+    ///
+    /// It suits code that has to run whenever the instruction does, such as a probe in
+    /// front of a `ret` that branches go to, or at the start of a handler.
+    pub const ATTACHED: Self = Self {
+        incoming: Incoming::Redirect,
+        regions: RegionMembership::Following,
+    };
+}
 #[derive(Debug, Clone)]
 enum Target {
     None,
@@ -48,17 +142,29 @@ struct Region {
 /// Edits instructions while retaining branch, switch and exception boundaries.
 ///
 /// Inserting before a label leaves existing branches/EH boundaries attached to the
-/// original instruction. Thus an entry prelude is outside an original try region.
-/// Prefix groups cannot be split. Removed labels must be unreferenced.
+/// original instruction, unless the insertion is given an [`InsertPolicy`] that moves
+/// them. Thus an entry prelude is outside an original try region. Prefix groups cannot
+/// be split. Removed labels must be unreferenced.
 ///
 /// # Exception regions
-/// What is inserted between two instructions joins the exception regions of the first of
-/// them. Code inserted before the first instruction of a handler or a filter, or before
-/// the instruction that follows a protected block or a handler, is therefore the last
-/// code of the region before it, where nothing reaches it. The runtime rejects the
-/// method unless such code ends with a transfer of control, such as a `leave`: the JIT
-/// does not let any block, reached or not, fall from one region into another. The
-/// editor does not check this. Insert after the first instruction of the region instead.
+/// What [`Self::insert_before`] and [`Self::insert_after`] put between two instructions
+/// joins the exception regions of the first of them. Code inserted before the first
+/// instruction of a handler or a filter, or before the instruction that follows a
+/// protected block or a handler, is therefore the last code of the region before it,
+/// where nothing reaches it. The runtime rejects the method unless such code ends with a
+/// transfer of control, such as a `leave`: the JIT does not let any block, reached or
+/// not, fall from one region into another.
+///
+/// [`Self::insert_before_with`] and the other methods that take an [`InsertPolicy`] can
+/// put the code into the regions of the second instruction instead and send the
+/// branches that went to that instruction to the inserted code. With
+/// [`InsertPolicy::ATTACHED`], code that falls through and leaves the stack as it found
+/// it is valid before every instruction that it can be inserted before, apart from the
+/// `ret` that has to follow a `tail.` call.
+///
+/// The editor moves what a policy says and does not check that control may flow the way
+/// the result has it. Nothing that falls through is valid after the last instruction
+/// of a body, under any policy.
 ///
 /// Exception clauses are always emitted in a fat section, whichever kind was parsed.
 ///
@@ -339,9 +445,27 @@ impl MethodEditor {
         at: Label,
         instructions: impl IntoIterator<Item = Instruction>,
     ) -> Result<Vec<Label>, Error> {
+        self.insert_before_with(at, InsertPolicy::DETACHED, instructions)
+    }
+    /// Insert nonbranch instructions before an instruction as [`Self::insert_before`]
+    /// does, with a choice of what happens to the branches that go to `at` and to the
+    /// exception regions that start or end there.
+    ///
+    /// With [`InsertPolicy::ATTACHED`] the instructions run on every path to `at`, in
+    /// the exception regions that `at` is in. Nothing is moved when no instructions are
+    /// given.
+    ///
+    /// # Errors
+    /// Those of [`Self::insert_before`]. A rejected insertion changes nothing.
+    pub fn insert_before_with(
+        &mut self,
+        at: Label,
+        policy: InsertPolicy,
+        instructions: impl IntoIterator<Item = Instruction>,
+    ) -> Result<Vec<Label>, Error> {
         let index = self.position(at)?;
         self.editable(index)?;
-        self.insert_at(index, instructions)
+        self.insert_at(index, policy, instructions)
     }
     /// Insert nonbranch instructions immediately after an instruction, including the last,
     /// and return their labels in order.
@@ -362,13 +486,34 @@ impl MethodEditor {
         at: Label,
         instructions: impl IntoIterator<Item = Instruction>,
     ) -> Result<Vec<Label>, Error> {
+        self.insert_after_with(at, InsertPolicy::DETACHED, instructions)
+    }
+    /// Insert nonbranch instructions after an instruction as [`Self::insert_after`]
+    /// does, with a choice of what happens to the branches that go to the instruction
+    /// after `at` and to the exception regions that start or end between the two.
+    ///
+    /// Inserting after an instruction is inserting before the next one, so the policy
+    /// means what it means for [`Self::insert_before_with`] at the next instruction.
+    /// After the last instruction of the body there are no branches to move, and
+    /// [`RegionMembership::Following`] leaves the inserted code outside the regions
+    /// that ran to the end of the body.
+    ///
+    /// # Errors
+    /// Those of [`Self::insert_after`]. A rejected insertion changes nothing.
+    pub fn insert_after_with(
+        &mut self,
+        at: Label,
+        policy: InsertPolicy,
+        instructions: impl IntoIterator<Item = Instruction>,
+    ) -> Result<Vec<Label>, Error> {
         let index = self.position(at)? + 1;
         self.editable(index)?;
-        self.insert_at(index, instructions)
+        self.insert_at(index, policy, instructions)
     }
     fn insert_at(
         &mut self,
         index: usize,
+        policy: InsertPolicy,
         instructions: impl IntoIterator<Item = Instruction>,
     ) -> Result<Vec<Label>, Error> {
         let mut inserted = Vec::new();
@@ -394,10 +539,57 @@ impl MethodEditor {
             });
         }
         self.added = self.raised(pushes, 0)?;
-        let labels = inserted.iter().map(|node| node.label).collect();
+        let labels: Vec<Label> = inserted.iter().map(|node| node.label).collect();
         self.next += inserted.len();
+        self.attach(index, labels.first().copied(), policy);
         self.nodes.splice(index..index, inserted);
         Ok(labels)
+    }
+    /// Move what refers to the position `index` to `first`, the first of the
+    /// instructions that are about to be inserted there, as far as `policy` says.
+    ///
+    /// The position is that of an instruction, or of the end of the body when `index`
+    /// is past the last one, which only the ends of exception regions refer to.
+    fn attach(&mut self, index: usize, first: Option<Label>, policy: InsertPolicy) {
+        let Some(first) = first else {
+            return;
+        };
+        let at = self.nodes.get(index).map_or(self.end, |node| node.label);
+        let moved = |label: &mut Label| {
+            if *label == at {
+                *label = first;
+            }
+        };
+        match policy.incoming {
+            Incoming::Keep => {}
+            Incoming::Redirect => {
+                for node in &mut self.nodes {
+                    match &mut node.target {
+                        Target::None => {}
+                        Target::Branch(target) => moved(target),
+                        Target::Switch(targets) => targets.iter_mut().for_each(moved),
+                    }
+                }
+            }
+        }
+        match policy.regions {
+            RegionMembership::Preceding => {}
+            // A filter runs from its start to the start of its handler, so moving the
+            // handler start ends the filter in front of the inserted code as well.
+            RegionMembership::Following => {
+                for region in &mut self.regions {
+                    [
+                        &mut region.try_start,
+                        &mut region.try_end,
+                        &mut region.handler_start,
+                        &mut region.handler_end,
+                    ]
+                    .into_iter()
+                    .chain(&mut region.filter)
+                    .for_each(moved);
+                }
+            }
+        }
     }
     /// Insert a probe before an instruction, as [`Self::insert_before`] inserts its
     /// instructions, and return the labels of the probe's instructions in order.
@@ -411,23 +603,79 @@ impl MethodEditor {
     /// [`ErrorKind::SplitPrefix`] for one that follows a prefix, and
     /// [`ErrorKind::StackDepth`] when the bound would pass what a header can state.
     pub fn insert_probe_before(&mut self, at: Label, probe: &Probe) -> Result<Vec<Label>, Error> {
+        self.insert_probe_before_with(at, InsertPolicy::DETACHED, probe)
+    }
+    /// Insert a probe before an instruction as [`Self::insert_probe_before`] does, with
+    /// the choices of [`Self::insert_before_with`].
+    ///
+    /// A probe leaves the stack as it found it, so with [`InsertPolicy::ATTACHED`] it
+    /// can go in front of any instruction that does not follow a prefix: it runs
+    /// whenever the instruction does, in the exception regions of the instruction.
+    ///
+    /// # Examples
+    /// ```
+    /// use clr_profiler_il::{InsertPolicy, Instruction, MethodEditor, Probe};
+    ///
+    /// // br.s to the ret; nop; ret
+    /// let mut editor = MethodEditor::parse(&[0x12, 0x2b, 0x01, 0x00, 0x2a])?;
+    /// let ret = editor.labels().last().unwrap();
+    /// let probe = Probe::builder()
+    ///     .instructions([Instruction::ldnull(), Instruction::pop()])?
+    ///     .build()?;
+    /// let inserted = editor.insert_probe_before_with(ret, InsertPolicy::ATTACHED, &probe)?;
+    /// assert_eq!(editor.instruction(inserted[0]), Some(&Instruction::ldnull()));
+    /// // The branch goes to the probe now: br.s; nop; ldnull; pop; ret. The code follows
+    /// // a fat header of twelve bytes, because the stack bound is nine.
+    /// assert_eq!(editor.emit()?[12..], [0x2b, 0x01, 0x00, 0x14, 0x26, 0x2a]);
+    /// # Ok::<(), clr_profiler_il::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Those of [`Self::insert_probe_before`].
+    pub fn insert_probe_before_with(
+        &mut self,
+        at: Label,
+        policy: InsertPolicy,
+        probe: &Probe,
+    ) -> Result<Vec<Label>, Error> {
         let index = self.position(at)?;
         self.editable(index)?;
-        self.insert_probe_at(index, probe)
+        self.insert_probe_at(index, policy, probe)
     }
     /// Insert a probe after an instruction, as [`Self::insert_after`] inserts its
     /// instructions.
     ///
     /// The stack bound and the errors are those of [`Self::insert_probe_before`].
     pub fn insert_probe_after(&mut self, at: Label, probe: &Probe) -> Result<Vec<Label>, Error> {
+        self.insert_probe_after_with(at, InsertPolicy::DETACHED, probe)
+    }
+    /// Insert a probe after an instruction as [`Self::insert_probe_after`] does, with
+    /// the choices of [`Self::insert_after_with`].
+    ///
+    /// # Errors
+    /// Those of [`Self::insert_probe_before`].
+    pub fn insert_probe_after_with(
+        &mut self,
+        at: Label,
+        policy: InsertPolicy,
+        probe: &Probe,
+    ) -> Result<Vec<Label>, Error> {
         let index = self.position(at)? + 1;
         self.editable(index)?;
-        self.insert_probe_at(index, probe)
+        self.insert_probe_at(index, policy, probe)
     }
-    fn insert_probe_at(&mut self, index: usize, probe: &Probe) -> Result<Vec<Label>, Error> {
+    fn insert_probe_at(
+        &mut self,
+        index: usize,
+        policy: InsertPolicy,
+        probe: &Probe,
+    ) -> Result<Vec<Label>, Error> {
         self.raised(0, probe.max_stack())?;
         self.probe = self.probe.max(probe.max_stack());
         let first = self.next;
+        if !probe.instructions().is_empty() {
+            self.attach(index, Some(Label(first)), policy);
+        }
         let inserted = probe
             .steps()
             .enumerate()
@@ -489,6 +737,33 @@ impl MethodEditor {
         target: Label,
     ) -> Result<Label, Error> {
         let index = self.position(at)?;
+        self.insert_branch_at(index, opcode, target)
+    }
+    /// Insert a branch to `target` immediately after `at`, including after the last
+    /// instruction, returning the new label.
+    ///
+    /// The branch belongs to the exception regions of `at`, and branches to the
+    /// instruction after `at` keep going there. The stack bound is treated as
+    /// [`Self::insert_branch_before`] treats it.
+    ///
+    /// # Errors
+    /// Those of [`Self::insert_branch_before`], where [`ErrorKind::SplitPrefix`] for
+    /// `at` means that it is a prefix.
+    pub fn insert_branch_after(
+        &mut self,
+        at: Label,
+        opcode: Opcode,
+        target: Label,
+    ) -> Result<Label, Error> {
+        let index = self.position(at)? + 1;
+        self.insert_branch_at(index, opcode, target)
+    }
+    fn insert_branch_at(
+        &mut self,
+        index: usize,
+        opcode: Opcode,
+        target: Label,
+    ) -> Result<Label, Error> {
         self.editable(index)?;
         self.editable(self.position(target)?)?;
         let operand = match opcode.operand_params {

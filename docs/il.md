@@ -8,6 +8,7 @@
   It is a structural view for inspection.
 - `MethodEditor` is the editing API.
   It converts relative branch targets, switch targets and exception-region boundaries to stable labels before editing, widens short branches (including `leave.s`) when they no longer fit, writes every exception clause in a fat section, and rejects edits that would split a prefix from its instruction.
+  An insertion says whether the branches that went to its place run the inserted code and which exception regions that code joins; see [insertion policies](#insertion-policies).
 
 ```rust
 use clr_profiler_il::{Error, Instruction, MethodEditor};
@@ -27,17 +28,82 @@ Inserting before a label leaves the label attached to the original instruction, 
 An entry probe inserted before the first instruction is therefore outside any original `try` region.
 Every insertion returns the labels of the instructions that it inserted, in order, so inserted code can be the target of a branch and can be inserted at, replaced and removed later.
 
+### Insertion policies
+
+Two things refer to the place where code is inserted: the branches and switch cases that go to the instruction after it, and the exception regions that start or end there.
+An `InsertPolicy` says what happens to each, in two fields that are independent of each other.
+
+| Field | Choice | Effect |
+| --- | --- | --- |
+| `incoming` | `Incoming::Keep` | Branches and switch cases keep going to the instruction, past the inserted code, which runs only when control falls into it. |
+| `incoming` | `Incoming::Redirect` | Branches and switch cases go to the first inserted instruction, so the inserted code runs on every path to the instruction. |
+| `regions` | `RegionMembership::Preceding` | The inserted code is in the exception regions of the instruction before it: a region that ended there grows to hold it, and a region that started there starts after it. |
+| `regions` | `RegionMembership::Following` | The inserted code is in the exception regions of the instruction after it: a region that started there starts with it, and a region that ended there ends before it. |
+
+Two combinations have names:
+
+- `InsertPolicy::DETACHED` keeps the branches and joins the regions before.
+  It is what `insert_before`, `insert_after`, `insert_probe_before` and `insert_probe_after` do.
+  An entry probe inserted this way runs once for each call, even when a loop branches back to the first instruction, and stays outside a `try` block that starts there.
+- `InsertPolicy::ATTACHED` redirects the branches and joins the regions after, so the inserted code takes the place of the instruction.
+  A probe inserted this way before a `ret` runs however the `ret` is reached, and one inserted before the first instruction of a handler is the first code of that handler.
+
+```rust
+use clr_profiler_il::{Error, InsertPolicy, Instruction, MethodEditor, Probe};
+
+fn main() -> Result<(), Error> {
+    // br.s to the ret; nop; ret
+    let mut method = MethodEditor::parse(&[0x12, 0x2b, 0x01, 0x00, 0x2a])?;
+    let ret = method.labels().last().unwrap();
+    let probe = Probe::builder()
+        .instructions([Instruction::ldnull(), Instruction::pop()])?
+        .build()?;
+    method.insert_probe_before_with(ret, InsertPolicy::ATTACHED, &probe)?;
+    // The branch goes to the probe: br.s; nop; ldnull; pop; ret, after a fat header.
+    assert_eq!(method.emit()?[12..], [0x2b, 0x01, 0x00, 0x14, 0x26, 0x2a]);
+    Ok(())
+}
+```
+
+`insert_before_with`, `insert_after_with`, `insert_probe_before_with` and `insert_probe_after_with` take a policy.
+Inserting after an instruction is inserting before the next one, so a policy means the same for both.
+After the last instruction there are no branches to move, and `RegionMembership::Following` leaves the code outside the regions that ran to the end of the body.
+Where no region starts or ends, the two choices for `regions` do the same.
+A filter ends where its handler starts, so code inserted before the first instruction of the handler of a filter clause is in the filter with `RegionMembership::Preceding` and in the handler with `RegionMembership::Following`.
+`insert_branch_before` and `insert_branch_after` insert a branch detached.
+Only the first inserted instruction takes anything over, and an insertion of no instructions moves nothing.
+
+The ILRewriter of the CLR profiler samples, and rewriters derived from it such as [the Datadog tracer's](https://github.com/DataDog/dd-trace-dotnet/blob/76ea08276a77979578d1aa8616e44415c6db6432/shared/src/native-src/il_rewriter.cpp#L337-L346), keep a clause as four pointers to instructions.
+Their try end points at the first instruction after the block and their handler end at the last instruction of the handler.
+Code that they insert before the instruction after a block therefore joins a `try` block, as `RegionMembership::Preceding` does, and stays out of a handler, as `RegionMembership::Following` does.
+Where a handler and the `try` block around it end at the same instruction, those pointers put the code in the block and outside the handler.
+One insertion here puts it in both or in neither; changing one boundary of a region is [roadmap](roadmap.md#il-rewriting) work.
+
 ### Where inserted code is valid
 
-What is inserted between two instructions joins the exception regions of the first of them, whether it is inserted after the first or before the second.
-Code inserted before the first instruction of a handler or a filter, or before the instruction that follows a protected block or a handler, is therefore the last code of the region before it, after that region's `leave`, `endfinally`, `endfilter`, `throw` or `rethrow`.
-Nothing reaches such code, and it still must not fall through into what follows.
-The JIT checks the control flow between exception regions for every block of a method, reached or not, in [`fgCheckBasicBlockControlFlow`](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/fgbasic.cpp#L4113-L4220), and it refuses a method whose last instruction [does not transfer control](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/fgbasic.cpp#L3326-L3333), so nothing that falls through can be inserted after the last instruction either.
-On .NET 10.0.16 and 11.0.1, a `nop` inserted at any of these places makes the method throw `InvalidProgramException` when it is first called, and ILVerify reports nothing.
-Until the editor can put code into the region that it is inserted in front of, which is [roadmap](roadmap.md#il-rewriting) work, insert after the first instruction of that region, or end the inserted code with a `leave` or a branch.
+The editor moves what the policy says and does not check that control may flow the way the result has it.
+The runtime does: the JIT checks the control flow between exception regions for every block of a method, reached or not, in [`fgCheckBasicBlockControlFlow`](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/fgbasic.cpp#L4113-L4220).
+What follows was observed on .NET 10.0.16, where each body that is called invalid makes its method throw `InvalidProgramException` when it is first called.
+The first three points were observed on .NET 11.0.1 as well.
 
-Two sequences have to stay whole for a method to stay verifiable, although it runs either way.
-A delegate is verifiable only when `ldftn; newobj` or `dup; ldvirtftn; newobj` makes it, with nothing in between (ECMA-335 III.1.8.1.5), so ILVerify reports `DelegatePattern` after an insertion there.
+- Attached code that falls through and leaves the stack as it found it, such as a `Probe`, is valid before every instruction, apart from the sequences below that have to stay whole.
+  It runs whenever the instruction does, in the regions of the instruction.
+- Detached code is valid where the instruction before it falls through, and where the two instructions around it are in the same regions.
+  Before the first instruction of a handler or a filter, or before the instruction that follows a protected block or a handler, detached code is the last code of the region before it, after that region's `leave`, `endfinally`, `endfilter`, `throw` or `rethrow`.
+  Nothing reaches such code, and it still must not fall through into what follows.
+  ILVerify reports nothing for it.
+  Attach the code instead, or end it with a `leave` or a branch.
+- Nothing that falls through is valid after the last instruction, under any policy: the JIT refuses a method whose last instruction [does not transfer control](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/fgbasic.cpp#L3326-L3333).
+- `Incoming::Keep` with `RegionMembership::Following` is invalid at the first instruction of a `try` block that a branch outside the block goes to.
+  The branch then goes [into the middle of the block](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/fgbasic.cpp#L4451-L4457), which ILVerify reports as `BranchIntoTry`.
+  The C# compiler emits no such branch, because it puts a `nop` in front of a block that is branched to.
+- `Incoming::Redirect` with `RegionMembership::Preceding` is invalid at the first instruction of a `try` block that a branch inside the block goes back to.
+  The branch then [leaves the block without a `leave`](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/fgbasic.cpp#L4444-L4449), which ILVerify reports as `BranchOutOfTry`.
+
+Some sequences have to stay whole.
+The editor refuses to part a prefix from the instruction that it qualifies.
+A delegate is verifiable only when `ldftn; newobj` or `dup; ldvirtftn; newobj` makes it, with nothing in between (ECMA-335 III.1.8.1.5), so ILVerify reports `DelegatePattern` after an insertion there, although the method runs either way.
+The JIT requires a `tail.` call to be [followed by its `ret`](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/fgbasic.cpp#L3176-L3186), so nothing can go between the two; this is read from the JIT and was not observed, because the fixture has no `tail.` call.
 
 Emission validates structure, not semantics.
 The caller is responsible for correct call signatures, tokens, locals and exception-handling semantics.
@@ -165,7 +231,7 @@ Unit fixtures compare 15 compiler-produced method bodies with `System.Reflection
 Relocation is tested against a reference model in `crates/clr-profiler-il/tests/support/reference.rs` that shares no code with the editor.
 The model reads headers, branch operands and exception clauses from the raw bytes, knows each instruction only by where it was in the original body, and predicts every byte of the emitted body, including all six fields of every exception clause.
 The relocation tests apply each edit to the editor and to the model, which must agree on whether the edit is accepted and on the emitted body.
-They cover chains of short branches in which widening one pushes the next out of range, forward and backward, for every short branch form at its exact limit; switches with no cases, with cases before, after and at the switch, and with a large table; insertion at every boundary of catch, filter, finally and fault regions, nested and adjacent regions, and small clause fields that outgrow their width; and every insertion point, removal, replacement and inserted branch in the 15 compiler-produced bodies.
+They cover chains of short branches in which widening one pushes the next out of range, forward and backward, for every short branch form at its exact limit; switches with no cases, with cases before, after and at the switch, and with a large table; insertion at every boundary of catch, filter, finally and fault regions under every insertion policy, nested and adjacent regions, and small clause fields that outgrow their width; and every insertion point under every policy, removal, replacement and inserted branch in the 15 compiler-produced bodies.
 The stack bound is part of what the model predicts: it has its own table of what each instruction takes from the stack and puts on it, written out from ECMA-335, and reads call signatures from their blobs.
 The same table is compared with the generated opcode table for every opcode.
 Probes are tested for each call form, for every kind of instruction they reject, and at the largest bound a header can state.
@@ -174,5 +240,5 @@ Fuzzing exercises malformed bodies and signatures, and edits every body the edit
 These tests validate structure; they do not prove that a transformation preserves program meaning.
 `cargo xtask coverage` reports the line and branch coverage of these tests; see the [development guide](development.md#coverage).
 `cargo xtask verify-il` goes further for a compiled program: it rewrites every method body with a catalogue of transformations, and requires ILVerify to accept every method that it accepted before and the program to print what it printed before; see the [development guide](development.md#ilverify-differential-testing).
-That is how the limits on [where inserted code is valid](#where-inserted-code-is-valid) were found.
+Its catalogue attaches a probe before every instruction of every method of its fixture, apart from the sequences that have to stay whole, which is the evidence for what [where inserted code is valid](#where-inserted-code-is-valid) says about attached code, and it is how the limits on detached code were found.
 Exact max-stack inference from signatures is not implemented.

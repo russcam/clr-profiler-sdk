@@ -12,7 +12,7 @@ mod decode;
 pub use decode::{DecodedInstruction, decode_instructions};
 mod editor;
 mod error;
-pub use editor::{Label, MethodEditor};
+pub use editor::{Incoming, InsertPolicy, Label, MethodEditor, RegionMembership};
 mod probe;
 pub use probe::{Probe, ProbeBuilder};
 mod signature;

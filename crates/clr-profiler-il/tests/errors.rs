@@ -199,9 +199,28 @@ fn edits_that_would_break_a_prefix_group_or_an_encoding_are_rejected() {
         editor
             .insert_branch_before(labels[1], Opcode::BR_S, labels[3])
             .map(drop),
+        editor
+            .insert_branch_after(labels[0], Opcode::BR_S, labels[3])
+            .map(drop),
+        // Whatever the insertion would move.
+        editor
+            .insert_before_with(labels[1], InsertPolicy::ATTACHED, [Instruction::nop()])
+            .map(drop),
+        editor
+            .insert_after_with(labels[0], InsertPolicy::ATTACHED, [Instruction::nop()])
+            .map(drop),
+        editor
+            .insert_probe_before_with(labels[1], InsertPolicy::ATTACHED, &probe)
+            .map(drop),
+        editor
+            .insert_probe_after_with(labels[0], InsertPolicy::ATTACHED, &probe)
+            .map(drop),
         // A branch cannot go there either.
         editor
             .insert_branch_before(labels[3], Opcode::BR_S, labels[1])
+            .map(drop),
+        editor
+            .insert_branch_after(labels[3], Opcode::BR_S, labels[1])
             .map(drop),
         // Neither of the two can be replaced or removed.
         editor.replace(labels[0], Instruction::nop()),
@@ -281,6 +300,24 @@ fn a_rejected_edit_says_which_label_was_wrong() {
             .map(drop),
         editor
             .insert_branch_before(labels[2], Opcode::BR_S, gone)
+            .map(drop),
+        editor
+            .insert_branch_after(gone, Opcode::BR_S, labels[2])
+            .map(drop),
+        editor
+            .insert_branch_after(labels[2], Opcode::BR_S, gone)
+            .map(drop),
+        editor
+            .insert_before_with(gone, InsertPolicy::ATTACHED, [Instruction::nop()])
+            .map(drop),
+        editor
+            .insert_after_with(gone, InsertPolicy::ATTACHED, [Instruction::nop()])
+            .map(drop),
+        editor
+            .insert_probe_before_with(gone, InsertPolicy::ATTACHED, &probe)
+            .map(drop),
+        editor
+            .insert_probe_after_with(gone, InsertPolicy::ATTACHED, &probe)
             .map(drop),
         editor.replace(gone, Instruction::nop()),
         editor.remove(gone),

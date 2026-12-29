@@ -4,7 +4,8 @@
 //! Fuzz binary decoders and structural IL editing with arbitrary input bytes.
 #![no_main]
 use clr_profiler_il::{
-    Error, ErrorKind, Instruction, Method, MethodEditor, Opcode, Section, Signature, Token,
+    Error, ErrorKind, Incoming, InsertPolicy, Instruction, Method, MethodEditor, Opcode,
+    RegionMembership, Section, Signature, Token,
 };
 
 #[path = "../../crates/clr-profiler-il/tests/support/reference.rs"]
@@ -57,11 +58,25 @@ fn edit(bytes: &[u8]) {
         (Instruction::pop(), None),
     ];
     // Three bytes a step, read from the end of the input: what to do, the instruction to
-    // do it at, and a second instruction for a branch to go to.
+    // do it at, and a second instruction for a branch to go to or, for an insertion that
+    // takes a policy, the policy.
     for step in bytes.rchunks_exact(3).take(12) {
         let at = step[1] as usize % both.count();
         let other = step[2] as usize % both.count();
-        match step[0] % 17 {
+        // What an insertion moves to its first instruction, for the steps that say.
+        let policy = InsertPolicy {
+            incoming: if step[2] & 1 == 0 {
+                Incoming::Keep
+            } else {
+                Incoming::Redirect
+            },
+            regions: if step[2] & 2 == 0 {
+                RegionMembership::Preceding
+            } else {
+                RegionMembership::Following
+            },
+        };
+        match step[0] % 24 {
             0 => drop(both.insert_before(at, &one)),
             1 => drop(both.insert_after(at, &one)),
             2 => drop(both.insert_before(at, &many)),
@@ -84,6 +99,13 @@ fn edit(bytes: &[u8]) {
                 both.insert_branch_before(at, Opcode::SWITCH, other)
                     .is_none()
             ),
+            16 => drop(both.insert_before_with(at, policy, &one)),
+            17 => drop(both.insert_after_with(at, policy, &one)),
+            18 => drop(both.insert_before_with(at, policy, &many)),
+            19 => drop(both.insert_probe_before_with(at, policy, &shallow)),
+            20 => drop(both.insert_probe_after_with(at, policy, &calling)),
+            21 => drop(both.insert_branch_after(at, Opcode::BR_S, other)),
+            22 => drop(both.insert_branch_after(at, Opcode::LEAVE, other)),
             _ => assert!(!both.insert_probe_before(at, &[(Instruction::ret(), None)])),
         }
         both.emit();

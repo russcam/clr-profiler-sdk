@@ -744,6 +744,461 @@ fn inserted_instructions_are_named_as_the_parsed_ones_are() {
     assert_eq!(both.emit()[12..], [0x2b, 2, 0, 0, 0, 0, 0x2a]);
 }
 
+/// Both choices for incoming branches with both choices for regions.
+const POLICIES: [InsertPolicy; 4] = [
+    InsertPolicy::DETACHED,
+    InsertPolicy::ATTACHED,
+    InsertPolicy {
+        incoming: Incoming::Redirect,
+        regions: RegionMembership::Preceding,
+    },
+    InsertPolicy {
+        incoming: Incoming::Keep,
+        regions: RegionMembership::Following,
+    },
+];
+
+/// The clause kinds to give `guarded`, and the instructions of it to insert at.
+///
+/// Miri gets a catch clause and a filter clause, and the instructions that start the try
+/// block and the handler: it takes seconds to interpret each emission of a crate that
+/// has no unsafe code.
+fn sampled() -> (Vec<CorExceptionFlag>, Vec<usize>) {
+    if cfg!(miri) {
+        (CLAUSE_KINDS[..2].to_vec(), vec![1, 5])
+    } else {
+        (CLAUSE_KINDS.to_vec(), (0..9).collect())
+    }
+}
+
+/// Every branch displacement and switch case of an emitted body, in order.
+fn displacements(emitted: &[u8]) -> Vec<i32> {
+    let method = Method::parse(emitted).unwrap();
+    let of = |instruction: &Instruction| match &instruction.operand {
+        Operand::ShortInlineBrTarget(displacement) => vec![i32::from(*displacement)],
+        Operand::InlineBrTarget(displacement) => vec![*displacement],
+        Operand::InlineSwitch(_, cases) => cases.clone(),
+        _ => Vec::new(),
+    };
+    method.instructions.iter().flat_map(of).collect()
+}
+
+/// Insert `instructions` before or after instruction `at` of `body` under `policy`, check
+/// the emission against the reference and return it.
+fn inserted_with(
+    body: &[u8],
+    at: usize,
+    after: bool,
+    policy: InsertPolicy,
+    instructions: &[Instruction],
+) -> Vec<u8> {
+    let mut both = Differential::parse(body).unwrap();
+    let accepted = if after {
+        both.insert_after_with(at, policy, instructions)
+    } else {
+        both.insert_before_with(at, policy, instructions)
+    };
+    assert!(accepted, "insertion at {at} was rejected");
+    both.emit()
+}
+
+#[test]
+fn the_named_policies_are_the_two_ways_to_take_a_side() {
+    assert_eq!(
+        InsertPolicy::DETACHED,
+        InsertPolicy {
+            incoming: Incoming::Keep,
+            regions: RegionMembership::Preceding,
+        }
+    );
+    assert_eq!(
+        InsertPolicy::ATTACHED,
+        InsertPolicy {
+            incoming: Incoming::Redirect,
+            regions: RegionMembership::Following,
+        }
+    );
+    // The methods that take no policy are detached, for instructions and for probes.
+    let nop = [Instruction::nop()];
+    let (kinds, positions) = sampled();
+    for flag in kinds {
+        let original = guarded(flag);
+        for &at in &positions {
+            for after in [false, true] {
+                assert_eq!(
+                    inserted_with(&original, at, after, InsertPolicy::DETACHED, &nop),
+                    inserted(&original, at, after, &nop)
+                );
+                let mut plain = Differential::parse(&original).unwrap();
+                let mut detached = Differential::parse(&original).unwrap();
+                if after {
+                    assert!(plain.insert_probe_after(at, &shallow_probe()));
+                    assert!(detached.insert_probe_after_with(
+                        at,
+                        InsertPolicy::DETACHED,
+                        &shallow_probe()
+                    ));
+                } else {
+                    assert!(plain.insert_probe_before(at, &shallow_probe()));
+                    assert!(detached.insert_probe_before_with(
+                        at,
+                        InsertPolicy::DETACHED,
+                        &shallow_probe()
+                    ));
+                }
+                assert_eq!(plain.emit(), detached.emit());
+            }
+        }
+    }
+}
+
+#[test]
+fn inserted_code_joins_the_regions_that_its_policy_names() {
+    // The try offset and length, handler offset and length, and filter offset after one
+    // byte is inserted before each instruction of `guarded` in turn.
+    //
+    // With the regions of the instruction before, a boundary stays with its instruction:
+    // code put before the first instruction of a block is outside the block, and code
+    // put before the instruction after a block is inside it.
+    let preceding = [
+        [2, 3, 8, 3, 5],
+        [2, 3, 8, 3, 5],
+        [1, 4, 8, 3, 5],
+        [1, 4, 8, 3, 5],
+        [1, 3, 8, 3, 4],
+        [1, 3, 8, 3, 4],
+        [1, 3, 7, 4, 4],
+        [1, 3, 7, 4, 4],
+        [1, 3, 7, 3, 4],
+    ];
+    // With the regions of the instruction after, a boundary moves to the inserted code:
+    // code put before the first instruction of a block starts the block, and code put
+    // before the instruction after a block follows the block. Before the handler of a
+    // filter clause the code starts the handler, so the filter ends in front of it.
+    let following = [
+        [2, 3, 8, 3, 5],
+        [1, 4, 8, 3, 5],
+        [1, 4, 8, 3, 5],
+        [1, 3, 8, 3, 4],
+        [1, 3, 8, 3, 4],
+        [1, 3, 7, 4, 4],
+        [1, 3, 7, 4, 4],
+        [1, 3, 7, 3, 4],
+        [1, 3, 7, 3, 4],
+    ];
+    let unchanged = [1, 3, 7, 3, 4];
+    let nop = [Instruction::nop()];
+    let (kinds, positions) = sampled();
+    for flag in kinds {
+        let original = guarded(flag);
+        // The class token of a catch clause, or the unused field, is copied; only the
+        // last field of a filter clause is an offset.
+        let last = |fields: [u32; 5]| {
+            let last = match flag {
+                CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FILTER => fields[4],
+                CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE => 0x0100_0002,
+                _ => 0,
+            };
+            [fields[0], fields[1], fields[2], fields[3], last]
+        };
+        for policy in POLICIES {
+            let expected = match policy.regions {
+                RegionMembership::Preceding => preceding,
+                RegionMembership::Following => following,
+                _ => unreachable!("a choice that this test does not know"),
+            };
+            for &at in &positions {
+                let emitted = inserted_with(&original, at, false, policy, &nop);
+                let fields = expected[at];
+                assert_eq!(
+                    clauses(&emitted),
+                    [last(fields)],
+                    "{flag:?} before {at}, {policy:?}"
+                );
+                // Inserting after an instruction is inserting before the next one.
+                let fields = expected.get(at + 1).copied().unwrap_or(unchanged);
+                let emitted = inserted_with(&original, at, true, policy, &nop);
+                assert_eq!(
+                    clauses(&emitted),
+                    [last(fields)],
+                    "{flag:?} after {at}, {policy:?}"
+                );
+            }
+            // The two leaves go to the ret, seven bytes and one byte ahead of them. Code
+            // in front of the ret is either skipped by them or reached by them.
+            let emitted = inserted_with(&original, 8, false, policy, &nop);
+            let expected = match policy.incoming {
+                Incoming::Keep => [8, 2],
+                Incoming::Redirect => [7, 1],
+                _ => unreachable!("a choice that this test does not know"),
+            };
+            assert_eq!(displacements(&emitted), expected, "{flag:?}, {policy:?}");
+        }
+    }
+}
+
+#[test]
+fn code_after_the_last_instruction_is_outside_the_regions_only_when_it_follows() {
+    // nop in a try block; ret; then a handler of pop and rethrow that runs to the end.
+    let code = [
+        Instruction::nop(),
+        Instruction::ret(),
+        Instruction::pop(),
+        Instruction::rethrow(),
+    ];
+    let flag = CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE;
+    let original = body(&code, &[region(&code, flag, 0..1, 2..4, 0x0100_0002)]);
+    let two = [Instruction::nop(), Instruction::ret()];
+    for policy in POLICIES {
+        let emitted = inserted_with(&original, 3, true, policy, &two);
+        let handler_length = match policy.regions {
+            RegionMembership::Preceding => 5,
+            RegionMembership::Following => 3,
+            _ => unreachable!("a choice that this test does not know"),
+        };
+        assert_eq!(
+            clauses(&emitted),
+            [[0, 1, 2, handler_length, 0x0100_0002]],
+            "{policy:?}"
+        );
+        // More code after that joins what the code before it is in: the handler if that
+        // was extended, and nothing if it was closed.
+        let mut both = Differential::parse(&original).unwrap();
+        assert!(both.insert_after_with(3, policy, &two));
+        assert!(both.insert_after(5, &two));
+        let handler_length = match policy.regions {
+            RegionMembership::Preceding => 7,
+            _ => 3,
+        };
+        assert_eq!(
+            clauses(&both.emit()),
+            [[0, 1, 2, handler_length, 0x0100_0002]],
+            "{policy:?}"
+        );
+    }
+}
+
+#[test]
+fn incoming_branches_and_switch_cases_go_where_the_policy_sends_them() {
+    // 0 ldc.i4.0
+    // 1 switch      to 3 and to 5
+    // 2 br.s        to 3
+    // 3 nop
+    // 4 br.s        to 4, itself
+    // 5 ret
+    let code = [
+        Instruction::ldc_i4_0(),
+        Instruction::switch(2, vec![2, 5]),
+        Instruction::br_s(0),
+        Instruction::nop(),
+        Instruction::br_s(-2),
+        Instruction::ret(),
+    ];
+    let original = body(&code, &[]);
+    assert_eq!(displacements(&original_emission(&original)), [2, 5, 0, -2]);
+    let nop = [Instruction::nop()];
+    // The displacements after one byte is inserted before instructions 3, 4 and 5.
+    let kept = [[3, 6, 1, -2], [2, 6, 0, -2], [2, 6, 0, -2]];
+    let redirected = [[2, 6, 0, -2], [2, 6, 0, -3], [2, 5, 0, -2]];
+    for policy in POLICIES {
+        let expected = match policy.incoming {
+            Incoming::Keep => kept,
+            Incoming::Redirect => redirected,
+            _ => unreachable!("a choice that this test does not know"),
+        };
+        for (at, displacements_at) in (3..).zip(expected) {
+            let emitted = inserted_with(&original, at, false, policy, &nop);
+            assert_eq!(
+                displacements(&emitted),
+                displacements_at,
+                "before {at}, {policy:?}"
+            );
+            let emitted = inserted_with(&original, at - 1, true, policy, &nop);
+            assert_eq!(
+                displacements(&emitted),
+                displacements_at,
+                "after {}, {policy:?}",
+                at - 1
+            );
+        }
+        // Only the first inserted instruction takes anything over.
+        let three = [Instruction::nop(), Instruction::nop(), Instruction::nop()];
+        let emitted = inserted_with(&original, 3, false, policy, &three);
+        let expected = match policy.incoming {
+            Incoming::Redirect => [2, 8, 0, -2],
+            _ => [5, 8, 3, -2],
+        };
+        assert_eq!(displacements(&emitted), expected, "{policy:?}");
+    }
+    // A probe is placed the same way.
+    for policy in POLICIES {
+        let mut both = Differential::parse(&original).unwrap();
+        assert!(both.insert_probe_before_with(3, policy, &shallow_probe()));
+        let before = both.emit();
+        let mut both = Differential::parse(&original).unwrap();
+        assert!(both.insert_probe_after_with(2, policy, &shallow_probe()));
+        assert_eq!(both.emit(), before);
+        let expected = match policy.incoming {
+            Incoming::Redirect => [2, 7, 0, -2],
+            _ => [4, 7, 2, -2],
+        };
+        assert_eq!(displacements(&before), expected, "{policy:?}");
+    }
+}
+
+#[test]
+fn an_insertion_that_inserts_nothing_moves_nothing() {
+    let nop = [Instruction::nop()];
+    let (kinds, positions) = sampled();
+    for flag in kinds {
+        let original = guarded(flag);
+        let unedited = original_emission(&original);
+        for policy in POLICIES {
+            for &at in &positions {
+                let mut both = Differential::parse(&original).unwrap();
+                // No instructions, a probe without instructions, and a rejected insertion.
+                assert!(both.insert_before_with(at, policy, &[]));
+                assert!(both.insert_after_with(at, policy, &[]));
+                assert!(both.insert_probe_before_with(at, policy, &[]));
+                assert!(both.insert_probe_after_with(at, policy, &[]));
+                assert!(!both.insert_before_with(
+                    at,
+                    policy,
+                    &[Instruction::nop(), Instruction::br_s(0)]
+                ));
+                assert!(!both.insert_after_with(at, policy, &[Instruction::volatile()]));
+                assert!(!both.insert_probe_before_with(at, policy, &[(Instruction::ret(), None)]));
+                assert_eq!(both.emit(), unedited, "{flag:?} at {at}, {policy:?}");
+                // What was inserted with a policy is an instruction like any other.
+                assert!(both.insert_before_with(at, policy, &nop));
+                assert!(both.replace(9, Instruction::ldnull()));
+                assert!(both.insert_after_with(9, policy, &[Instruction::pop()]));
+                both.emit();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_branch_inserted_after_an_instruction_stays_with_that_instruction() {
+    let (kinds, mut positions) = sampled();
+    // After the last instruction, where there is no next one, in every run.
+    positions.push(8);
+    positions.dedup();
+    for flag in kinds {
+        let original = guarded(flag);
+        let unedited = clauses(&original_emission(&original));
+        for &at in &positions {
+            // A branch after an instruction is a branch before the next one.
+            let mut after = Differential::parse(&original).unwrap();
+            assert_eq!(after.insert_branch_after(at, Opcode::BR_S, 0), Some(9));
+            let after = after.emit();
+            if at < 8 {
+                let mut before = Differential::parse(&original).unwrap();
+                assert_eq!(
+                    before.insert_branch_before(at + 1, Opcode::BR_S, 0),
+                    Some(9)
+                );
+                assert_eq!(after, before.emit(), "{flag:?} after {at}");
+            } else {
+                // After the last instruction nothing ends, so the clause is as it was.
+                assert_eq!(clauses(&after), unedited);
+                let last = Method::parse(&after).unwrap().instructions.pop().unwrap();
+                assert_eq!(last, Instruction::br_s(-14));
+            }
+        }
+        // Only a branch can be inserted this way, and only to an instruction.
+        let mut both = Differential::parse(&original).unwrap();
+        assert_eq!(both.insert_branch_after(0, Opcode::SWITCH, 0), None);
+        assert_eq!(both.insert_branch_after(0, Opcode::NOP, 0), None);
+        assert_eq!(both.insert_branch_after(8, Opcode::LEAVE, 8), Some(9));
+        // The inserted branch is the last instruction now, and can be branched to.
+        assert_eq!(both.insert_branch_after(9, Opcode::BR, 9), Some(10));
+        both.emit();
+    }
+    // Nothing can come between a prefix and its instruction.
+    // volatile. ldsfld 0x04000001; pop; ret
+    let prefixed = [38, 0xfe, 0x13, 0x7e, 1, 0, 0, 4, 0x26, 0x2a];
+    let mut both = Differential::parse(&prefixed).unwrap();
+    assert_eq!(both.insert_branch_after(0, Opcode::BR_S, 3), None);
+    assert_eq!(both.insert_branch_after(2, Opcode::BR_S, 1), None);
+    assert_eq!(both.insert_branch_after(1, Opcode::BR_S, 3), Some(4));
+    both.emit();
+}
+
+#[test]
+fn the_end_conventions_of_pointer_based_rewriters_are_one_policy_each() {
+    // The ILRewriter of the CLR profiler samples, which the Datadog tracer's rewriter
+    // derives from, keeps a clause as four instruction pointers. Its try end points at
+    // the first instruction after the try block, and its handler end at the last
+    // instruction of the handler. Code that it inserts before the instruction after a
+    // block therefore lands inside a try block and outside a handler.
+    let catch = CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE;
+    let original = guarded(catch);
+    let nop = [Instruction::nop()];
+    let preceding = InsertPolicy {
+        incoming: Incoming::Keep,
+        regions: RegionMembership::Preceding,
+    };
+    let following = InsertPolicy {
+        incoming: Incoming::Keep,
+        regions: RegionMembership::Following,
+    };
+    // Before instruction 3, which follows the try block: the block grows by one byte.
+    assert_eq!(
+        clauses(&inserted_with(&original, 3, false, preceding, &nop)),
+        [[1, 4, 8, 3, 0x0100_0002]]
+    );
+    // Before instruction 7, which follows the handler: the handler is as long as it was.
+    assert_eq!(
+        clauses(&inserted_with(&original, 7, false, following, &nop)),
+        [[1, 3, 7, 3, 0x0100_0002]]
+    );
+
+    // Where a handler and the try block around it end at the same instruction, those
+    // pointers give the two ends different answers and one policy gives both the same:
+    //
+    // 0 nop          the outer try block starts
+    // 1 leave.s 7    the inner try block
+    // 2 pop          the inner handler starts
+    // 3 leave.s 7
+    // 4 pop          the inner handler and the outer try block end, the outer handler starts
+    // 5 leave.s 7
+    // 6 nop          the outer handler ends
+    // 7 ret
+    let code = resolve_leaves(vec![
+        Instruction::nop(),
+        Instruction::leave_s(7),
+        Instruction::pop(),
+        Instruction::leave_s(7),
+        Instruction::pop(),
+        Instruction::leave_s(7),
+        Instruction::nop(),
+        Instruction::ret(),
+    ]);
+    let original = body(
+        &code,
+        &[
+            region(&code, catch, 1..2, 2..4, 0x0100_0002),
+            region(&code, catch, 0..4, 4..6, 0x0100_0003),
+        ],
+    );
+    assert_eq!(
+        clauses(&original_emission(&original)),
+        [[1, 2, 3, 3, 0x0100_0002], [0, 6, 6, 3, 0x0100_0003]]
+    );
+    // In the inner handler and in the outer try block, in front of the outer handler.
+    assert_eq!(
+        clauses(&inserted_with(&original, 4, false, preceding, &nop)),
+        [[1, 2, 3, 4, 0x0100_0002], [0, 7, 7, 3, 0x0100_0003]]
+    );
+    // In neither, at the start of the outer handler.
+    assert_eq!(
+        clauses(&inserted_with(&original, 4, false, following, &nop)),
+        [[1, 2, 3, 3, 0x0100_0002], [0, 6, 6, 4, 0x0100_0003]]
+    );
+}
+
 /// The body that the editor emits for `body` when nothing is edited.
 fn original_emission(body: &[u8]) -> Vec<u8> {
     Differential::parse(body).unwrap().emit()
@@ -886,6 +1341,9 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
     let (shallow, calling) = (shallow_probe(), calling_probe());
     // What the sweep reached, so that it cannot pass by doing nothing.
     let (mut bodies, mut widened, mut removed, mut kept, mut probed) = (0, 0, 0, 0, 0);
+    // How often a policy sent a branch or a switch case, or a region boundary, somewhere
+    // else than the detached insertion did.
+    let (mut redirected, mut rejoined) = (0, 0);
     for line in manifest.lines().filter(|line| !line.starts_with('#')) {
         let name = line.split_whitespace().next().unwrap();
         let original = std::fs::read(directory.join(format!("{name}.bin"))).unwrap();
@@ -909,6 +1367,35 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
                     widened += usize::from(emitted > size + inserted);
                 }
             }
+            // One instruction under each policy. The body differs from the detached one
+            // exactly when something referred to the place and the policy moved it.
+            for after in [false, true] {
+                let insert = |policy: InsertPolicy| {
+                    let mut both = parse();
+                    let accepted = if after {
+                        both.insert_after_with(at, policy, &one)
+                    } else {
+                        both.insert_before_with(at, policy, &one)
+                    };
+                    (accepted, both.emit())
+                };
+                let [detached, attached, redirect, rejoin] = POLICIES.map(insert);
+                assert_eq!(
+                    [&attached, &redirect, &rejoin].map(|other| other.0),
+                    [detached.0; 3]
+                );
+                redirected += usize::from(redirect.1 != detached.1);
+                rejoined += usize::from(rejoin.1 != detached.1);
+                // Taking over the place is both moves at once.
+                assert_eq!(
+                    attached.1 == detached.1,
+                    redirect.1 == detached.1 && rejoin.1 == detached.1,
+                    "{name} at {at}"
+                );
+            }
+            let mut both = parse();
+            both.insert_before_with(at, InsertPolicy::ATTACHED, &many);
+            both.emit();
             let mut both = parse();
             if both.remove(at) {
                 removed += 1;
@@ -928,6 +1415,14 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
                 };
                 probed += usize::from(accepted);
                 both.emit();
+                let mut both = parse();
+                let attached = if after {
+                    both.insert_probe_after_with(at, InsertPolicy::ATTACHED, steps)
+                } else {
+                    both.insert_probe_before_with(at, InsertPolicy::ATTACHED, steps)
+                };
+                assert_eq!(attached, accepted);
+                both.emit();
             }
             for (opcode, target) in [
                 (Opcode::BR_S, (at + count / 2) % count),
@@ -937,6 +1432,10 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
             ] {
                 let mut both = parse();
                 let branch = both.insert_branch_before(at, opcode, target);
+                assert_eq!(branch.is_some(), both.count() > count);
+                both.emit();
+                let mut both = parse();
+                let branch = both.insert_branch_after(at, opcode, target);
                 assert_eq!(branch.is_some(), both.count() > count);
                 both.emit();
             }
@@ -969,6 +1468,16 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
                 both.insert_probe_before(at, &shallow);
                 both.set_max_stack(3);
             }
+            // Insertions that move what refers to the place, and a branch after it.
+            if at % 5 == 2 {
+                both.insert_before_with(at, POLICIES[at % 4], &one);
+            }
+            if at % 9 == 4 {
+                both.insert_probe_after_with(at, InsertPolicy::ATTACHED, &shallow);
+            }
+            if at % 13 == 6 {
+                both.insert_branch_after(at, Opcode::BR, at * 3 % count);
+            }
             if at % 4 == 0 {
                 both.emit();
             }
@@ -981,6 +1490,8 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
         ("removed", removed),
         ("kept", kept),
         ("probed", probed),
+        ("redirected a branch to", redirected),
+        ("moved a region boundary to", rejoined),
     ] {
         assert!(reached > 0, "no edit {what} an instruction");
     }

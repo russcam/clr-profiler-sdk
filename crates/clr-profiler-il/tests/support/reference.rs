@@ -11,7 +11,10 @@
 //! one thing it takes from the crate under test is the length of each instruction, which
 //! `managed_reference.rs` compares with System.Reflection.Metadata.
 
-use clr_profiler_il::{Error, Instruction, Label, Method, MethodEditor, Opcode, Probe, Signature};
+use clr_profiler_il::{
+    Error, Incoming, InsertPolicy, Instruction, Label, Method, MethodEditor, Opcode, Probe,
+    RegionMembership, Signature,
+};
 use std::collections::HashMap;
 
 #[path = "effects.rs"]
@@ -221,6 +224,31 @@ impl Checked {
     }
 }
 
+/// What follows the first instruction of an insertion instead of staying with the
+/// instruction that the insertion is in front of.
+#[derive(Clone, Copy)]
+struct Moves {
+    /// Branches and switch cases.
+    branches: bool,
+    /// The starts and ends of try blocks, filters and handlers.
+    boundaries: bool,
+}
+
+impl Moves {
+    /// Nothing: every reference stays with its instruction.
+    const NONE: Self = Self {
+        branches: false,
+        boundaries: false,
+    };
+
+    fn of(policy: InsertPolicy) -> Self {
+        Self {
+            branches: policy.incoming == Incoming::Redirect,
+            boundaries: policy.regions == RegionMembership::Following,
+        }
+    }
+}
+
 struct Clause {
     flags: u32,
     /// The identities of the try start, try end, handler start and handler end.
@@ -427,11 +455,43 @@ impl Model {
         }
     }
 
+    /// Make what referred to the instruction at `position`, or to the end of the code
+    /// when `position` is past the last instruction, refer to `first` instead, as far as
+    /// `moves` says. `first` is about to be put at `position`.
+    fn hand_over(&mut self, position: usize, first: usize, moves: Moves) {
+        let old = self.items.get(position).map_or(END, |item| item.id);
+        let renamed = |id: usize| if id == old { first } else { id };
+        if moves.branches {
+            for item in &mut self.items {
+                match &mut item.flow {
+                    Flow::Plain => {}
+                    Flow::Branch { target, .. } => *target = renamed(*target),
+                    Flow::Switch(targets) => {
+                        *targets = targets.iter().copied().map(renamed).collect();
+                    }
+                }
+            }
+        }
+        if moves.boundaries {
+            for clause in &mut self.clauses {
+                clause.bounds = clause.bounds.map(renamed);
+                clause.filter = clause.filter.map(renamed);
+            }
+        }
+    }
+
     /// Insert instructions before `at`, or after it, under the next identities in order.
-    /// Everything that referred to an instruction still refers to that instruction. The
+    /// What referred to the instruction that they are put in front of refers to the
+    /// first of them as far as `moves` says, and to that instruction otherwise. The
     /// bound grows by what the instructions put on the stack, where a call may put one
     /// value.
-    fn insert(&mut self, at: usize, after: bool, instructions: &[Instruction]) -> bool {
+    fn insert(
+        &mut self,
+        at: usize,
+        after: bool,
+        moves: Moves,
+        instructions: &[Instruction],
+    ) -> bool {
         let Some(position) = self.position(at) else {
             return false;
         };
@@ -452,6 +512,9 @@ impl Model {
         }
         let first = self.next;
         self.next += encoded.len();
+        if !encoded.is_empty() {
+            self.hand_over(position, first, moves);
+        }
         let inserted = encoded.into_iter().enumerate().map(|(index, bytes)| Item {
             id: first + index,
             bytes,
@@ -462,8 +525,9 @@ impl Model {
         true
     }
 
-    /// Insert a probe before `at`, or after it. The bound has room for the deepest probe.
-    fn insert_probe(&mut self, at: usize, after: bool, probe: &Checked) -> bool {
+    /// Insert a probe before `at`, or after it, as `insert` inserts instructions. The
+    /// bound has room for the deepest probe.
+    fn insert_probe(&mut self, at: usize, after: bool, moves: Moves, probe: &Checked) -> bool {
         let Some(position) = self.position(at) else {
             return false;
         };
@@ -473,6 +537,9 @@ impl Model {
         }
         let first = self.next;
         self.next += probe.steps.len();
+        if !probe.steps.is_empty() {
+            self.hand_over(position, first, moves);
+        }
         let inserted = probe
             .steps
             .iter()
@@ -487,9 +554,16 @@ impl Model {
         true
     }
 
-    /// Insert a branch with the opcode bytes `opcode` before `at`, and return its identity.
-    fn insert_branch(&mut self, at: usize, opcode: &[u8], target: usize) -> Option<usize> {
-        let position = self.position(at)?;
+    /// Insert a branch with the opcode bytes `opcode` before `at`, or after it, and
+    /// return its identity. Every reference stays with its instruction.
+    fn insert_branch(
+        &mut self,
+        at: usize,
+        after: bool,
+        opcode: &[u8],
+        target: usize,
+    ) -> Option<usize> {
+        let position = self.position(at)? + usize::from(after);
         let target_position = self.position(target)?;
         let long = match kind(opcode) {
             Kind::Short => false,
@@ -715,26 +789,74 @@ impl Differential {
         assert_eq!(self.labels.len(), self.model.next);
     }
 
-    /// Insert `instructions` before instruction `at`.
+    /// Insert `instructions` before instruction `at`. Every reference stays with its
+    /// instruction.
     #[track_caller]
     pub fn insert_before(&mut self, at: usize, instructions: &[Instruction]) -> bool {
         let edited = self
             .editor
             .insert_before(self.labels[at], instructions.iter().cloned());
-        let expected = self.model.insert(at, false, instructions);
+        let expected = self.model.insert(at, false, Moves::NONE, instructions);
         assert_eq!(edited.is_ok(), expected, "insert before {at}: {edited:?}");
         self.number(edited, instructions.len());
         expected
     }
 
-    /// Insert `instructions` after instruction `at`.
+    /// Insert `instructions` after instruction `at`. Every reference stays with its
+    /// instruction.
     #[track_caller]
     pub fn insert_after(&mut self, at: usize, instructions: &[Instruction]) -> bool {
         let edited = self
             .editor
             .insert_after(self.labels[at], instructions.iter().cloned());
-        let expected = self.model.insert(at, true, instructions);
+        let expected = self.model.insert(at, true, Moves::NONE, instructions);
         assert_eq!(edited.is_ok(), expected, "insert after {at}: {edited:?}");
+        self.number(edited, instructions.len());
+        expected
+    }
+
+    /// Insert `instructions` before instruction `at`, moving what `policy` says to the
+    /// first of them.
+    #[track_caller]
+    pub fn insert_before_with(
+        &mut self,
+        at: usize,
+        policy: InsertPolicy,
+        instructions: &[Instruction],
+    ) -> bool {
+        let edited =
+            self.editor
+                .insert_before_with(self.labels[at], policy, instructions.iter().cloned());
+        let expected = self
+            .model
+            .insert(at, false, Moves::of(policy), instructions);
+        assert_eq!(
+            edited.is_ok(),
+            expected,
+            "insert before {at}, {policy:?}: {edited:?}"
+        );
+        self.number(edited, instructions.len());
+        expected
+    }
+
+    /// Insert `instructions` after instruction `at`, moving what `policy` says to the
+    /// first of them.
+    #[track_caller]
+    pub fn insert_after_with(
+        &mut self,
+        at: usize,
+        policy: InsertPolicy,
+        instructions: &[Instruction],
+    ) -> bool {
+        let edited =
+            self.editor
+                .insert_after_with(self.labels[at], policy, instructions.iter().cloned());
+        let expected = self.model.insert(at, true, Moves::of(policy), instructions);
+        assert_eq!(
+            edited.is_ok(),
+            expected,
+            "insert after {at}, {policy:?}: {edited:?}"
+        );
         self.number(edited, instructions.len());
         expected
     }
@@ -751,14 +873,42 @@ impl Differential {
         let edited = self
             .editor
             .insert_branch_before(self.labels[at], opcode, self.labels[target]);
+        self.insert_branch(edited, at, false, opcode, target)
+    }
+
+    /// Insert a branch to instruction `target` after instruction `at`, and return the
+    /// number of the branch.
+    #[track_caller]
+    pub fn insert_branch_after(
+        &mut self,
+        at: usize,
+        opcode: Opcode,
+        target: usize,
+    ) -> Option<usize> {
+        let edited = self
+            .editor
+            .insert_branch_after(self.labels[at], opcode, self.labels[target]);
+        self.insert_branch(edited, at, true, opcode, target)
+    }
+
+    /// Give the model the branch that the editor was given, and compare the two.
+    #[track_caller]
+    fn insert_branch(
+        &mut self,
+        edited: Result<Label, Error>,
+        at: usize,
+        after: bool,
+        opcode: Opcode,
+        target: usize,
+    ) -> Option<usize> {
         let encoded = [opcode.byte_1, opcode.byte_2];
-        let expected = self
-            .model
-            .insert_branch(at, &encoded[2 - opcode.len as usize..], target);
+        let expected =
+            self.model
+                .insert_branch(at, after, &encoded[2 - opcode.len as usize..], target);
         assert_eq!(
             edited.is_ok(),
             expected.is_some(),
-            "insert {} to {target} before {at}: {edited:?}",
+            "insert {} to {target} at {at}: {edited:?}",
             opcode.name
         );
         self.number(edited.map(|label| vec![label]), 1);
@@ -787,17 +937,48 @@ impl Differential {
     /// the steps exactly when the model takes them for a probe, and with the same depth.
     #[track_caller]
     pub fn insert_probe_before(&mut self, at: usize, steps: &[Step]) -> bool {
-        self.insert_probe(at, false, steps)
+        self.insert_probe(at, false, None, steps)
     }
 
     /// Insert a probe made of `steps` after instruction `at`.
     #[track_caller]
     pub fn insert_probe_after(&mut self, at: usize, steps: &[Step]) -> bool {
-        self.insert_probe(at, true, steps)
+        self.insert_probe(at, true, None, steps)
     }
 
+    /// Insert a probe made of `steps` before instruction `at`, moving what `policy` says
+    /// to its first instruction.
     #[track_caller]
-    fn insert_probe(&mut self, at: usize, after: bool, steps: &[Step]) -> bool {
+    pub fn insert_probe_before_with(
+        &mut self,
+        at: usize,
+        policy: InsertPolicy,
+        steps: &[Step],
+    ) -> bool {
+        self.insert_probe(at, false, Some(policy), steps)
+    }
+
+    /// Insert a probe made of `steps` after instruction `at`, moving what `policy` says
+    /// to its first instruction.
+    #[track_caller]
+    pub fn insert_probe_after_with(
+        &mut self,
+        at: usize,
+        policy: InsertPolicy,
+        steps: &[Step],
+    ) -> bool {
+        self.insert_probe(at, true, Some(policy), steps)
+    }
+
+    /// Without a policy the editor is asked through the methods that take none.
+    #[track_caller]
+    fn insert_probe(
+        &mut self,
+        at: usize,
+        after: bool,
+        policy: Option<InsertPolicy>,
+        steps: &[Step],
+    ) -> bool {
         let built = steps
             .iter()
             .try_fold(Probe::builder(), |builder, (instruction, signature)| {
@@ -816,12 +997,15 @@ impl Differential {
             return false;
         };
         assert_eq!(usize::from(probe.max_stack()), expected.depth);
-        let edited = if after {
-            self.editor.insert_probe_after(self.labels[at], &probe)
-        } else {
-            self.editor.insert_probe_before(self.labels[at], &probe)
+        let label = self.labels[at];
+        let edited = match (policy, after) {
+            (None, false) => self.editor.insert_probe_before(label, &probe),
+            (None, true) => self.editor.insert_probe_after(label, &probe),
+            (Some(policy), false) => self.editor.insert_probe_before_with(label, policy, &probe),
+            (Some(policy), true) => self.editor.insert_probe_after_with(label, policy, &probe),
         };
-        let accepted = self.model.insert_probe(at, after, &expected);
+        let moves = policy.map_or(Moves::NONE, Moves::of);
+        let accepted = self.model.insert_probe(at, after, moves, &expected);
         assert_eq!(edited.is_ok(), accepted, "insert probe at {at}: {edited:?}");
         self.number(edited, steps.len());
         accepted
