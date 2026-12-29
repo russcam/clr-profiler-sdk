@@ -105,6 +105,46 @@ public static class Shapes
         }
     }
 
+    // A loop whose body starts with a protected block: the branch back to the body goes
+    // to the first instruction of the block from outside it.
+    public static int LoopOverTry(int count)
+    {
+        var total = 0;
+        for (var i = 0; i < count; i++)
+        {
+            try
+            {
+                total += checked(i * 500_000_000);
+            }
+            catch (OverflowException)
+            {
+                total -= i;
+            }
+        }
+        return total;
+    }
+
+    // A loop that is the whole of a protected block: the branch back goes to the first
+    // instruction of the block from inside it.
+    public static int LoopInTry(int count)
+    {
+        var total = 0;
+        try
+        {
+            do
+            {
+                total += checked(count * 300_000_000);
+                count--;
+            }
+            while (count > 0);
+        }
+        catch (OverflowException)
+        {
+            total = -total - 1;
+        }
+        return total;
+    }
+
     public static int TryFinally(int value)
     {
         var result = value;
@@ -314,6 +354,8 @@ public static class Program
         Console.WriteLine($"Switch={Each(i => Shapes.Switch(i + 1))}");
         Console.WriteLine($"StringSwitch={Each(i => Shapes.StringSwitch(new[] { "alpha", "eta", "nu", "delta", "zeta", "" }[i]))}");
         Console.WriteLine($"TryCatch={Each(i => Shapes.TryCatch(i * 700))}");
+        Console.WriteLine($"LoopOverTry={Each(i => Shapes.LoopOverTry(i + 3))}");
+        Console.WriteLine($"LoopInTry={Each(i => Shapes.LoopInTry(i * 2))}");
         Console.WriteLine($"TryFinally={Each(Shapes.TryFinally)}");
         Console.WriteLine($"Filter={Each(i => Shapes.Filter(i * 5))}");
         Console.WriteLine($"Nested={Each(i => Shapes.Nested(i))}");

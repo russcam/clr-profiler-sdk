@@ -10,8 +10,8 @@
 //! a broken body is noticed.
 use crate::{Result, cli::VerifyIlArgs, process as p, support};
 use clr_profiler_il::{
-    ControlFlow, CorExceptionFlag, Instruction, Label, Method, MethodEditor, Opcode, OpcodeKind,
-    Operand, Probe, Section, Signature, SingleByte, Token, decode_instructions,
+    ControlFlow, CorExceptionFlag, InsertPolicy, Instruction, Label, Method, MethodEditor, Opcode,
+    OpcodeKind, Operand, Probe, Section, Signature, SingleByte, Token, decode_instructions,
 };
 use serde_json::{Value, json};
 use std::{
@@ -63,7 +63,7 @@ struct Transformation {
 
 /// Rewrites that keep what a method does, then the negative controls, which do not.
 /// Later editor features add their rewrites here.
-const CATALOGUE: [Transformation; 13] = [
+const CATALOGUE: [Transformation; 19] = [
     Transformation {
         name: "identity",
         about: "parse and emit",
@@ -200,6 +200,85 @@ const CATALOGUE: [Transformation; 13] = [
         calls_probe: true,
         expected: Expected::Holds,
     },
+    // Attached code takes the place of the instruction after it, so it can go where
+    // detached code cannot: at the start of a handler or a filter, and after a region.
+    Transformation {
+        name: "attached-nop",
+        about: "a nop attached before every instruction that is not part of a group",
+        edit: |_, shape, editor| {
+            for label in shape.attachable(editor) {
+                editor.insert_before_with(label, InsertPolicy::ATTACHED, [Instruction::nop()])?;
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "attached-padding",
+        about: "300 nops attached before every seventh such instruction",
+        edit: |_, shape, editor| {
+            for label in shape.attachable(editor).into_iter().step_by(7) {
+                let nops = vec![Instruction::nop(); 300];
+                editor.insert_before_with(label, InsertPolicy::ATTACHED, nops)?;
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "attached-probe",
+        about: "a call of the probe attached before every such instruction",
+        edit: |probes, shape, editor| {
+            for label in shape.attachable(editor) {
+                editor.insert_probe_before_with(label, InsertPolicy::ATTACHED, &probes.call)?;
+            }
+            Ok(())
+        },
+        calls_probe: true,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "attached-deep-probe",
+        about: "a probe three values deep attached before every third such instruction",
+        edit: |probes, shape, editor| {
+            for label in shape.attachable(editor).into_iter().step_by(3) {
+                editor.insert_probe_before_with(label, InsertPolicy::ATTACHED, &probes.deep)?;
+            }
+            Ok(())
+        },
+        calls_probe: true,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "attached-return-probe",
+        about: "a call of the probe attached before every ret, where branches to it run it",
+        edit: |probes, _, editor| {
+            for label in returns(editor) {
+                editor.insert_probe_before_with(label, InsertPolicy::ATTACHED, &probes.call)?;
+            }
+            Ok(())
+        },
+        calls_probe: true,
+        expected: Expected::Holds,
+    },
+    // A branch from outside to the first instruction of a protected block, which a C#
+    // compiler does not emit, has to go to what is attached there: the attached code
+    // is the first instruction of the block now.
+    Transformation {
+        name: "attached-after-branch",
+        about: "a branch before every third instruction that is fallen into, to a nop attached there",
+        edit: |_, shape, editor| {
+            for label in shape.fallen_into(editor).into_iter().step_by(3) {
+                editor.insert_branch_before(label, Opcode::BR_S, label)?;
+                editor.insert_before_with(label, InsertPolicy::ATTACHED, [Instruction::nop()])?;
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
     // No method verifies with a pop where the stack is empty.
     Transformation {
         name: "underflow",
@@ -283,12 +362,19 @@ fn inseparable(before: &Instruction, after: &Instruction) -> bool {
 
 /// Where in a method body something can be inserted and leave it as valid as it was.
 ///
-/// What is inserted between two instructions joins the exception regions of the first
-/// one. Where the first one does not fall through, nothing reaches what is inserted, and
-/// the JIT still refuses a body in which it falls out of a `try` block, a filter or a
-/// handler into what follows. ILVerify does not look at code that nothing reaches.
+/// What a plain insertion puts between two instructions joins the exception regions of
+/// the first one. Where the first one does not fall through, nothing reaches what is
+/// inserted, and the JIT still refuses a body in which it falls out of a `try` block, a
+/// filter or a handler into what follows. ILVerify does not look at code that nothing
+/// reaches. What is inserted with [`InsertPolicy::ATTACHED`] joins the regions of the
+/// second instruction and is reached by whatever reaches that, so it can go before any
+/// instruction that is not part of a group.
 struct Shape {
-    /// For each instruction, whether something can go between it and the one before.
+    /// For each instruction, whether it and the one before are not a group that has to
+    /// stay whole.
+    parted: Vec<bool>,
+    /// For each instruction, whether something that joins the regions of the one before
+    /// can go between the two.
     gaps: Vec<bool>,
     /// For each instruction, whether what is inserted before it runs when it does.
     reached: Vec<bool>,
@@ -352,16 +438,22 @@ impl Shape {
                 .filter(|&block| blocks[block].contains(&offset))
                 .collect()
         };
+        let mut parted = vec![true];
         let mut gaps = vec![true];
         let mut reached = vec![true];
         for pair in decoded.windows(2) {
             let (before, after) = (&pair[0], &pair[1]);
             let falls = falls_through(&before.instruction);
-            let parted = !inseparable(&before.instruction, &after.instruction);
-            gaps.push(parted && (falls || within(before.offset) == within(after.offset)));
-            reached.push(parted && falls);
+            let apart = !inseparable(&before.instruction, &after.instruction);
+            parted.push(apart);
+            gaps.push(apart && (falls || within(before.offset) == within(after.offset)));
+            reached.push(apart && falls);
         }
-        Ok(Self { gaps, reached })
+        Ok(Self {
+            parted,
+            gaps,
+            reached,
+        })
     }
 
     /// The labels of the instructions of a method as it was parsed, with their positions.
@@ -369,6 +461,14 @@ impl Shape {
         let labels: Vec<_> = editor.labels().enumerate().collect();
         assert_eq!(labels.len(), self.gaps.len(), "the method was edited");
         labels
+    }
+
+    /// The instructions that something can take the place of: all that are not the
+    /// later part of a group.
+    fn attachable(&self, editor: &MethodEditor) -> Vec<Label> {
+        let labels = self.labels(editor);
+        let kept = labels.iter().filter(|(index, _)| self.parted[*index]);
+        kept.map(|(_, label)| *label).collect()
     }
 
     /// The instructions that something can be inserted before.
@@ -990,8 +1090,9 @@ mod tests {
     }
 
     /// The positions of the instructions that something can be inserted before, of those
-    /// that something can be inserted after, and of those where what is inserted runs.
-    fn places(body: &[u8]) -> [Vec<usize>; 3] {
+    /// that something can be inserted after, of those where what is inserted runs, and
+    /// of those that something can take the place of.
+    fn places(body: &[u8]) -> [Vec<usize>; 4] {
         let shape = Shape::new(body).unwrap();
         let editor = MethodEditor::parse(body).unwrap();
         let all: Vec<_> = editor.labels().collect();
@@ -999,6 +1100,7 @@ mod tests {
             shape.insertable(&editor),
             shape.appendable(&editor),
             shape.fallen_into(&editor),
+            shape.attachable(&editor),
         ]
         .map(|labels| {
             labels
@@ -1013,7 +1115,7 @@ mod tests {
         let method = Token::from_raw(0x0600_0001);
         // 0 ldnull, 1 ldftn, 2 newobj, 3 dup, 4 ldvirtftn, 5 newobj, 6 pop, 7 pop, 8 ret:
         // the two ways of making a delegate stay whole.
-        let [before, after, reached] = places(&tiny(&[
+        let [before, after, reached, attached] = places(&tiny(&[
             Instruction::ldnull(),
             Instruction::ldftn(method),
             Instruction::newobj(method),
@@ -1026,11 +1128,12 @@ mod tests {
         assert_eq!(before, [0, 1, 3, 6, 7, 8]);
         assert_eq!(after, [0, 2, 5, 6, 7]);
         assert_eq!(reached, before);
+        assert_eq!(attached, before);
 
         // 0 ldftn, 1 pop, 2 ldnull, 3 dup, 4 pop, 5 pop, 6 ret: a function pointer that
         // makes no delegate and a dup that is not of a delegate's target can be parted
         // from what follows them.
-        let [before, after, _] = places(&tiny(&[
+        let [before, after, _, attached] = places(&tiny(&[
             Instruction::ldftn(method),
             Instruction::pop(),
             Instruction::ldnull(),
@@ -1040,13 +1143,15 @@ mod tests {
         ]));
         assert_eq!(before, [0, 1, 2, 3, 4, 5, 6]);
         assert_eq!(after, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(attached, before);
 
         // The body with a prefix: 4 is `volatile.` and 5 the `ldsfld` that it qualifies.
         // 3 is a conditional branch, which falls through, and nothing follows the ret.
-        let [before, after, reached] = places(&body());
+        let [before, after, reached, attached] = places(&body());
         assert_eq!(before, [0, 1, 2, 3, 4, 6, 7]);
         assert_eq!(after, [0, 1, 2, 3, 5, 6]);
         assert_eq!(reached, before);
+        assert_eq!(attached, before);
     }
 
     #[test]
@@ -1060,10 +1165,11 @@ mod tests {
         jumps
             .insert_branch_before(labels[0], Opcode::BR_S, labels[2])
             .unwrap();
-        let [before, after, reached] = places(&jumps.emit().unwrap());
+        let [before, after, reached, attached] = places(&jumps.emit().unwrap());
         assert_eq!(before, [0, 1, 2, 3]);
         assert_eq!(after, [0, 1, 2]);
         assert_eq!(reached, [0, 2]);
+        assert_eq!(attached, before);
 
         // try { 0 nop, 1 leave.s } catch { 2 pop, 3 leave.s } 4 ret
         // Before the handler is the end of the protected block, and before the ret is the
@@ -1072,10 +1178,13 @@ mod tests {
             &[0x00, 0xde, 3, 0x26, 0xde, 0, 0x2a],
             [0, 0, 0, 0, 3, 3, 0, 3, 1, 0, 0, 1],
         );
-        let [before, after, reached] = places(&caught);
+        let [before, after, reached, attached] = places(&caught);
         assert_eq!(before, [0, 1, 3]);
         assert_eq!(after, [0, 2]);
         assert_eq!(reached, before);
+        // Something can take the place of the first instruction of the handler and of
+        // the ret, because it starts the handler and follows it as they do.
+        assert_eq!(attached, [0, 1, 2, 3, 4]);
 
         // try { 0 nop, 1 leave.s } filter { 2 pop, 3 ldc.i4.0, 4 endfilter }
         // { 5 pop, 6 leave.s } 7 ret
@@ -1084,10 +1193,11 @@ mod tests {
             &[0x00, 0xde, 7, 0x26, 0x16, 0xfe, 0x11, 0x26, 0xde, 0, 0x2a],
             [1, 0, 0, 0, 3, 7, 0, 3, 3, 0, 0, 0],
         );
-        let [before, after, reached] = places(&filtered);
+        let [before, after, reached, attached] = places(&filtered);
         assert_eq!(before, [0, 1, 3, 4, 6]);
         assert_eq!(after, [0, 2, 3, 5]);
         assert_eq!(reached, before);
+        assert_eq!(attached, [0, 1, 2, 3, 4, 5, 6, 7]);
 
         // The same clause in a fat section.
         let mut fat = filtered[..24].to_vec();
