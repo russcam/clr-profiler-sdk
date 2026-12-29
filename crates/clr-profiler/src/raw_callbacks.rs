@@ -1709,6 +1709,13 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     /// - `handleId`: Native declaration: `[in] GCHandleID handleId`.
     /// - `initialObjectId`: Native declaration: `[in] ObjectID initialObjectId`.
     ///
+    /// # Reports from inside the SDK
+    ///
+    /// The runtime also makes this callback from inside the call that causes it, on
+    /// the calling thread. The SDK does not call this method on a thread that is
+    /// inside one of its own native operations, so the profiler is not told of
+    /// a handle that [`ObjectContext::create_handle`](crate::ObjectContext::create_handle) makes.
+    ///
     /// # Safety
     /// Arguments are valid only for this callback. Obey the official thread/GC rules.
     #[allow(unused_variables)]
@@ -1726,6 +1733,13 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     /// # Parameters
     ///
     /// - `handleId`: Native declaration: `[in] GCHandleID handleId`.
+    ///
+    /// # Reports from inside the SDK
+    ///
+    /// The runtime also makes this callback from inside the call that causes it, on
+    /// the calling thread. The SDK does not call this method on a thread that is
+    /// inside one of its own native operations, so the profiler is not told of
+    /// the destruction of an [`ObjectHandle`](crate::ObjectHandle).
     ///
     /// # Safety
     /// Arguments are valid only for this callback. Obey the official thread/GC rules.
@@ -2098,6 +2112,13 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     /// - `numStackFrames`: Native declaration: `[in] ULONG numStackFrames`.
     /// - `stackFrames`: Native declaration: `[in, length_is(numStackFrames)] UINT_PTR stackFrames[]`.
     ///
+    /// # Reports from inside the SDK
+    ///
+    /// The runtime also makes this callback from inside the call that causes it, on
+    /// the calling thread. The SDK does not call this method on a thread that is
+    /// inside one of its own native operations, so the profiler is not told of
+    /// an event that [`EventPipeEvent::write`](crate::EventPipeEvent::write) writes.
+    ///
     /// # Safety
     /// Arguments are valid only for this callback. Obey the official thread/GC rules.
     #[allow(unused_variables)]
@@ -2125,6 +2146,13 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     /// # Parameters
     ///
     /// - `provider`: Native declaration: `[in] EVENTPIPE_PROVIDER provider`.
+    ///
+    /// # Reports from inside the SDK
+    ///
+    /// The runtime also makes this callback from inside the call that causes it, on
+    /// the calling thread. The SDK does not call this method on a thread that is
+    /// inside one of its own native operations, so the profiler is not told of
+    /// a provider that [`ProfilerContext::create_event_pipe_provider`](crate::ProfilerContext::create_event_pipe_provider) creates.
     ///
     /// # Safety
     /// Arguments are valid only for this callback. Obey the official thread/GC rules.

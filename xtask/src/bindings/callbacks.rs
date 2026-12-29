@@ -50,14 +50,26 @@ const SPECIAL: &[(&str, &str)] = &[
 ];
 
 /// Raw callbacks that the runtime also makes from inside the profiler's own call into
-/// it, on the calling thread. The profiler is not told of such a report when the SDK
-/// made the call, because it would run under the operation gate; the raw trait method
-/// stays for every other one.
-const REENTRANT: &[&str] = &[
-    "HandleCreated",
-    "HandleDestroyed",
-    "EventPipeEventDelivered",
-    "EventPipeProviderCreated",
+/// it, on the calling thread, with what the profiler is then not told of. The SDK does
+/// not call the profiler with such a report when the SDK made the call, because it
+/// would run under the operation gate; the raw trait method stays for every other one.
+const REENTRANT: &[(&str, &str)] = &[
+    (
+        "HandleCreated",
+        "a handle that [`ObjectContext::create_handle`](crate::ObjectContext::create_handle) makes",
+    ),
+    (
+        "HandleDestroyed",
+        "the destruction of an [`ObjectHandle`](crate::ObjectHandle)",
+    ),
+    (
+        "EventPipeEventDelivered",
+        "an event that [`EventPipeEvent::write`](crate::EventPipeEvent::write) writes",
+    ),
+    (
+        "EventPipeProviderCreated",
+        "a provider that [`ProfilerContext::create_event_pipe_provider`](crate::ProfilerContext::create_event_pipe_provider) creates",
+    ),
 ];
 
 /// Callback outputs the CLR expects initialized when the profiler does not decide.
@@ -225,14 +237,19 @@ pub(super) fn generate(root: &Path, contracts: &Contracts) -> Result<()> {
                     native = format!("/// Native {name}::{method}.\n");
                 }
                 let separator = if parameters.is_empty() { "" } else { ", " };
+                let reentrant = lookup(REENTRANT, method).map_or_else(String::new, |what| {
+                    format!(
+                        "    ///\n    /// # Reports from inside the SDK\n    ///\n    /// The runtime also makes this callback from inside the call that causes it, on\n    /// the calling thread. The SDK does not call this method on a thread that is\n    /// inside one of its own native operations, so the profiler is not told of\n    /// {what}.\n"
+                    )
+                });
                 trait_source.push_str(&format!(
-                    "{native}{documentation}    ///\n    /// # Safety\n    /// Arguments are valid only for this callback. Obey the official thread/GC rules.\n    #[allow(unused_variables)]\n    unsafe fn raw_{function}(&self{separator}{abi_parameters}) -> Result {{ Ok(()) }}\n"
+                    "{native}{documentation}{reentrant}    ///\n    /// # Safety\n    /// Arguments are valid only for this callback. Obey the official thread/GC rules.\n    #[allow(unused_variables)]\n    unsafe fn raw_{function}(&self{separator}{abi_parameters}) -> Result {{ Ok(()) }}\n"
                 ));
             }
             let defaults = lookup(DEFAULTS, method).unwrap_or_default();
             let call = match special {
                 Some(call) => call.to_string(),
-                None if REENTRANT.contains(&method.as_str()) => {
+                None if lookup(REENTRANT, method).is_some() => {
                     format!("object.unless_reentrant(|user| user.raw_{function}({arguments}))")
                 }
                 None => format!("object.user()?.raw_{function}({arguments})"),
