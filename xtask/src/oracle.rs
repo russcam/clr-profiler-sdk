@@ -19,6 +19,7 @@ pub(crate) fn covers(profiler: &str) -> bool {
             | "entry-exit-profiler"
             | "assembly-loader-profiler"
             | "coverage-profiler"
+            | "handle-profiler"
     )
 }
 
@@ -47,6 +48,8 @@ pub(crate) fn verify(profiler: &str, mode: &str, output: &str) -> Check {
         }
         ("assembly-loader-profiler", _) => assembly_loader(output, LoaderMode::parse(mode)?),
         ("coverage-profiler", "success") => coverage(output),
+        ("handle-profiler", "success") => handles(output, true),
+        ("handle-profiler", "unprofiled") => handles(output, false),
         _ => Err(format!("no {mode:?} oracle for {profiler}")),
     }
 }
@@ -1050,6 +1053,87 @@ fn coverage(output: &str) -> Check {
 }
 
 /// Loading comes from injected IL: the fixture has no helper reference or hook.
+/// The handle example against what the fixture saw of its own objects.
+///
+/// The fixture refers to its objects only weakly, so the ones that outlive a collection
+/// are the ones that a handle of the profiler keeps: every strongly held and pinned one,
+/// until the profiler destroys its handles, and none without a profiler.
+fn handles(output: &str, profiled: bool) -> Check {
+    let line = |prefix: &str| -> Check<&str> {
+        let mut found = output.lines().filter(|line| line.starts_with(prefix));
+        match (found.next(), found.next()) {
+            (Some(line), None) => Ok(line),
+            _ => Err(format!("expected exactly one {prefix} line")),
+        }
+    };
+    // How many of the objects that a line counts under a name are alive, and of how many.
+    let alive = |line: &str, name: &str| -> Check<(u64, u64)> {
+        match counts(line, name, '/')?[..] {
+            [alive, all] if alive <= all && all > 0 => Ok((alive, all)),
+            _ => Err(format!("{name} of {line:?} is not a count of some objects")),
+        }
+    };
+    let number = |line: &str, name: &str| -> Check<u64> {
+        match counts(line, name, ',')?[..] {
+            [count] => Ok(count),
+            _ => Err(format!("{name} of {line:?} is not one count")),
+        }
+    };
+    let held = line("HANDLE_FIXTURE_HELD ")?;
+    let released = line("HANDLE_FIXTURE_RELEASED ")?;
+    let (weak, strong, pinned) = (
+        alive(held, "weak")?,
+        alive(held, "strong")?,
+        alive(held, "pinned")?,
+    );
+    let after = (alive(released, "strong")?, alive(released, "pinned")?);
+    ensure(after.0.0 == 0 && after.1.0 == 0, || {
+        format!("objects outlived the handles of the profiler: {released:?}")
+    })?;
+    if !profiled {
+        absent(output, "SDK_")?;
+        return ensure(weak.0 == 0 && strong.0 == 0 && pinned.0 == 0, || {
+            format!("objects outlived a collection without a profiler: {held:?}")
+        });
+    }
+    ensure(
+        weak.0 == 0 && strong.0 == strong.1 && pinned.0 == pinned.1,
+        || format!("the handles did not hold what their kinds say: {held:?}"),
+    )?;
+
+    // The profiler saw the same through its handles, and read every live object again.
+    let seen = line("SDK_HANDLES_HELD ")?;
+    for (name, expected) in [("weak", weak), ("strong", strong), ("pinned", pinned)] {
+        ensure(alive(seen, name)? == expected, || {
+            format!("{seen:?} differs from {held:?} in {name}")
+        })?;
+    }
+    ensure(
+        number(seen, "same")? == strong.0 + pinned.0 && number(seen, "pinned_moved")? == 0,
+        || format!("{seen:?} did not read each live object where its handle says"),
+    )?;
+    present(output, "SDK_INITIALIZED")?;
+    present(output, "object_handles=true")?;
+
+    // The thread of the profiler destroyed every handle, used one of its own until
+    // shutdown, and only until then. The runtime reported handles, and none of them from
+    // inside a call that made one.
+    let shutdown = line("SDK_SHUTDOWN ")?;
+    ensure(
+        number(shutdown, "destroyed")? == weak.1 + strong.1 + pinned.1
+            && number(shutdown, "errors")? == 0,
+        || format!("{shutdown:?} is not every handle of {held:?}"),
+    )?;
+    ensure(
+        number(shutdown, "polls")? > 0
+            && shutdown.contains(" watched_alive=true ")
+            && shutdown.contains(" after_shutdown=Shutdown ")
+            && number(shutdown, "notified")? > 0
+            && number(shutdown, "reentered")? == 0,
+        || format!("{shutdown:?} is not a handle that was used until shutdown and refused after"),
+    )
+}
+
 fn assembly_loader(output: &str, mode: LoaderMode) -> Check {
     use LoaderMode::{MissingType, Race, Success, Throw, Unprofiled};
     present(output, "APPLICATION_BEGIN no_startup_hook=True")?;
@@ -1991,6 +2075,128 @@ mod tests {
                 .contains("not valid UTF-8")
         );
         assert!(covers("entry-exit-profiler") && !covers("minimal-profiler"));
+    }
+
+    #[test]
+    fn handles_hold_what_their_kinds_say_until_they_are_destroyed() {
+        let success = "\
+SDK_INITIALIZED runtime=10.0.16 object_handles=true
+HANDLE_FIXTURE_HELD weak=0/4 strong=4/4 pinned=4/4
+SDK_HANDLES_HELD weak=0/4 strong=4/4 pinned=4/4 same=8 pinned_moved=0 strong_moved=4
+HANDLE_FIXTURE_RELEASED strong=0/4 pinned=0/4
+SDK_SHUTDOWN destroyed=12 errors=0 polls=20 watched_alive=true after_shutdown=Shutdown notified=89 reentered=0
+";
+        verify("handle-profiler", "success", success).unwrap();
+        // A strongly held object may stay where it was.
+        let unmoved = success.replace("strong_moved=4", "strong_moved=0");
+        verify("handle-profiler", "success", &unmoved).unwrap();
+        for (from, to, needle) in [
+            // What the fixture saw of its own objects.
+            (
+                "HELD weak=0/4",
+                "HELD weak=1/4",
+                "did not hold what their kinds say",
+            ),
+            (
+                "HELD weak=0/4 strong=4/4",
+                "HELD weak=0/4 strong=3/4",
+                "did not hold",
+            ),
+            (
+                "pinned=4/4\nSDK_HANDLES_HELD",
+                "pinned=0/4\nSDK_HANDLES_HELD",
+                "did not hold",
+            ),
+            (
+                "RELEASED strong=0/4",
+                "RELEASED strong=1/4",
+                "outlived the handles",
+            ),
+            (
+                "pinned=0/4\nSDK_SHUTDOWN",
+                "pinned=4/4\nSDK_SHUTDOWN",
+                "outlived the handles",
+            ),
+            (
+                "HELD weak=0/4",
+                "HELD weak=0/0",
+                "is not a count of some objects",
+            ),
+            (
+                "HELD weak=0/4",
+                "HELD weak=5/4",
+                "is not a count of some objects",
+            ),
+            // What the profiler saw through its handles.
+            (
+                "HELD weak=0/4 strong=4/4 pinned=4/4 same",
+                "HELD weak=0/4 strong=4/4 pinned=3/4 same",
+                "in pinned",
+            ),
+            (
+                "HELD weak=0/4 strong=4/4 pinned=4/4 same",
+                "HELD weak=1/4 strong=4/4 pinned=4/4 same",
+                "in weak",
+            ),
+            ("same=8", "same=7", "did not read each live object"),
+            (
+                "pinned_moved=0",
+                "pinned_moved=1",
+                "did not read each live object",
+            ),
+            ("destroyed=12", "destroyed=11", "is not every handle"),
+            ("errors=0", "errors=1", "is not every handle"),
+            (
+                "object_handles=true",
+                "object_handles=false",
+                "object_handles=true",
+            ),
+            // The handle on the thread of the profiler, and the reports of the runtime.
+            ("polls=20", "polls=0", "used until shutdown"),
+            (
+                "watched_alive=true",
+                "watched_alive=false",
+                "used until shutdown",
+            ),
+            (
+                "after_shutdown=Shutdown",
+                "after_shutdown=none",
+                "used until shutdown",
+            ),
+            ("notified=89", "notified=0", "used until shutdown"),
+            ("reentered=0", "reentered=13", "used until shutdown"),
+            (
+                "SDK_SHUTDOWN destroyed",
+                "SDK_STOPPED destroyed",
+                "exactly one SDK_SHUTDOWN",
+            ),
+        ] {
+            assert!(success.contains(from), "{from:?}");
+            rejects(
+                "handle-profiler",
+                "success",
+                &success.replacen(from, to, 1),
+                needle,
+            );
+        }
+
+        // Without a profiler nothing holds the objects, and nothing is printed for one.
+        let unprofiled = "\
+HANDLE_FIXTURE_HELD weak=0/4 strong=0/4 pinned=0/4
+HANDLE_FIXTURE_RELEASED strong=0/4 pinned=0/4
+";
+        verify("handle-profiler", "unprofiled", unprofiled).unwrap();
+        rejects(
+            "handle-profiler",
+            "unprofiled",
+            &unprofiled.replace(
+                "strong=0/4 pinned=0/4\nHANDLE_FIXTURE_RELEASED",
+                "strong=4/4 pinned=0/4\nHANDLE_FIXTURE_RELEASED",
+            ),
+            "outlived a collection without a profiler",
+        );
+        rejects("handle-profiler", "unprofiled", success, "SDK_");
+        rejects("handle-profiler", "success", unprofiled, "did not hold");
     }
 
     #[test]

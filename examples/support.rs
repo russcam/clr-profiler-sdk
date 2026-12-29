@@ -16,6 +16,7 @@ pub(crate) fn fixture(name: &str) -> Result<Fixture> {
         "instrumentation-profiler" => ("BasicFixture", &["--profiled"], None),
         "benchmark-profiler" => ("BenchmarkFixture", &[], None),
         "shutdown-race-profiler" => ("ShutdownFixture", &[], None),
+        "handle-profiler" => ("HandleFixture", &[], None),
         "module-profiler" => ("RuntimeFixture", &["--module-metadata"], None),
         "coverage-profiler" => ("RuntimeFixture", &["--coverage"], None),
         "rejit-profiler" => ("RuntimeFixture", &["--rejit"], None),

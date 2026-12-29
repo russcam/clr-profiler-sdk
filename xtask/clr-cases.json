@@ -67,6 +67,18 @@
     ]
   ],
   [
+    "handle_profiler",
+    "HandleFixture",
+    [],
+    [
+      "SDK_INITIALIZED runtime=\\S+ object_handles=true",
+      "HANDLE_FIXTURE_HELD weak=0/4 strong=4/4 pinned=4/4",
+      "SDK_HANDLES_HELD weak=0/4 strong=4/4 pinned=4/4 same=8 pinned_moved=0",
+      "HANDLE_FIXTURE_RELEASED strong=0/4 pinned=0/4",
+      "SDK_SHUTDOWN destroyed=12 errors=0 polls=[1-9]\\d* watched_alive=true after_shutdown=Shutdown notified=[1-9]\\d* reentered=0"
+    ]
+  ],
+  [
     "gc_profiler",
     "RuntimeFixture",
     [],

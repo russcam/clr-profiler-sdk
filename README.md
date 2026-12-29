@@ -139,6 +139,7 @@ Running the examples requires a .NET SDK that can build `net10.0` projects.
 | [JIT](examples/jit-profiler/src/lib.rs) | Method and type resolution during JIT compilation |
 | [modules](examples/module-profiler/README.md) | Module, metadata scope, assembly and reference snapshots |
 | [allocation](examples/allocation-profiler/src/lib.rs) | Lock-free allocation counts and sizes |
+| [handles](examples/handle-profiler/src/lib.rs) | Weak, strong and pinned object handles, read again in a later callback and destroyed from a profiler thread |
 | [GC](examples/gc-profiler/src/lib.rs) | Collection generations, counts and durations |
 | [exception](examples/exception-profiler/src/lib.rs) | Exception type resolution |
 | [stack](examples/stack-profiler/src/lib.rs) | Bounded synchronous stack snapshots |
