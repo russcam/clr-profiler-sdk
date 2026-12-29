@@ -192,9 +192,22 @@ The API does not add a module lease or a COM Send/Sync implementation.
 Diagnostic limits/failures preserve token numbers with annotations.
 Method addresses are ignored; branches and EH ranges use numeric code offsets only.
 
+`ModuleMetadata::standalone_signature` reads the blob of a StandAloneSig token, such as the local signature that a method body names.
+It checks the table and the row of the token before the call, enters the operation gate, and calls `IMetaDataImport::GetSigFromToken`, which [takes the metadata read lock](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/md/compiler/import.cpp#L1818-L1838), reads one row and returns a pointer into the blob heap.
+The blob is copied while the guard is held, and the copy is what the caller gets, so nothing that is returned points into the module.
+The call loads no type, runs no managed code and calls nothing of the profiler's, and no user closure runs under the guard.
+Like the other metadata reads, it must not be made while holding a lock that another callback needs.
+
 Parsers check lengths, switch counts, section sizes and signature recursion.
 The label editor relocates branches, switches and EH boundaries and rejects split prefix groups.
-Syntactic validity is distinct from executable/verifiable IL: arbitrary installation is unsafe, with max stack, signature, token and exception semantics owned by the caller.
+Syntactic validity is distinct from executable/verifiable IL: arbitrary installation is unsafe, with signature, token and exception semantics owned by the caller.
+The editor keeps the stack bound of the header.
+The bound is proved for a `Probe`, which is checked to leave the stack as it found it against the signatures of what it calls; those signatures are trusted.
+For other edits the bound is conservative and holds while the edit keeps the paths of the original body.
+After an edit that changes control flow the bound is the caller's to state with `set_max_stack`.
+A bound that is too small is not memory unsafe: the JIT compiler's importer [checks the depth at every push](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/importer.cpp#L27-L35) and rejects the method as bad code, which the runtime reports as `InvalidProgramException`.
+The importer [sizes its model of the evaluation stack](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/importer.cpp#L12515-L12527) from the bound, so a bound that is larger than needed costs memory during compilation only.
+A probe rejects `localloc` because the importer [requires an otherwise empty stack and a position outside handlers](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/importer.cpp#L9921-L9934) for it, which a probe cannot promise.
 Use MethodEditor for all transformations; `Method` is a structural view.
 Resource exhaustion and worst-case editor complexity remain possible for adversarially large input.
 

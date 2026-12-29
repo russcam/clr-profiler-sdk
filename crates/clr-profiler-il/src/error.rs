@@ -23,14 +23,48 @@ pub enum ErrorKind {
     /// unsupported.
     InvalidSectionHeader,
     /// An instruction or operand is truncated or malformed, a branch target is not an
-    /// instruction, or an edit is not allowed.
+    /// instruction, or an edit was given an instruction that it cannot take or would
+    /// leave no instruction.
     InvalidCil,
-    /// The byte sequence does not identify a supported instruction opcode.
+    /// The byte sequence does not identify an opcode, or the opcode is an internal or
+    /// reserved entry of the runtime's table that no method body may contain.
     InvalidCilOpcode,
     /// A signature blob is truncated, malformed or uses an unsupported encoding.
     InvalidSignature,
     /// An encoded size, instruction index or displacement cannot be represented.
     CodeSize,
+    /// A probe takes a value from the evaluation stack that it did not push or leaves one
+    /// behind, or an edit takes the stack bound past what a method header can state.
+    StackDepth,
+    /// A label does not name an instruction of the editor, as when its instruction was
+    /// removed. A label of another editor is only detected when it names nothing here.
+    UnknownLabel,
+    /// An edit would come between a prefix and the instruction that it qualifies, or
+    /// would replace or remove one of the two.
+    SplitPrefix,
+    /// An instruction cannot be removed while a branch, a switch or an exception region
+    /// refers to it and the reference cannot move to the instruction after it.
+    ReferencedLabel,
+    /// An edit of a branch was given the label of an instruction that is not a branch,
+    /// or an edit of a switch the label of one that is not a switch or the number of a
+    /// case that the switch does not have.
+    NotBranch,
+    /// A name does not name an exception region of the editor, as when the region was
+    /// removed.
+    UnknownRegion,
+    /// The blocks of an exception region do not make a region: one ends before it
+    /// starts, the handler shares an instruction with the protected block, or a filter
+    /// does not lie before its handler and apart from the protected block.
+    InvalidRegion,
+    /// The blocks of an exception region do not lie with those of another region as the
+    /// runtime requires: two blocks have some instructions in common and not all, a
+    /// block holds part of another region, or two regions share a block that they
+    /// cannot share.
+    OverlappingRegion,
+    /// A body cannot be put in a protected block as it is: it has a `jmp` or a `tail.`
+    /// call, which leave the method without returning to it, or a `ret` inside an
+    /// exception region.
+    Unwrappable,
 }
 
 impl ErrorKind {
@@ -51,9 +85,22 @@ impl fmt::Display for ErrorKind {
                 "malformed or unsupported method data section or exception clause"
             }
             Self::InvalidCil => "invalid instruction, operand or edit",
+            Self::UnknownLabel => "label of another editor or of a removed instruction",
+            Self::SplitPrefix => "edit of a prefix and the instruction it qualifies",
+            Self::ReferencedLabel => "removal of an instruction that is referred to",
+            Self::NotBranch => "not a branch, not a switch or not a case of the switch",
+            Self::UnknownRegion => "name of a removed exception region or of another editor's",
+            Self::InvalidRegion => "exception region whose blocks are empty or share instructions",
+            Self::OverlappingRegion => {
+                "exception region that overlaps another or is nested in it in part"
+            }
+            Self::Unwrappable => {
+                "body with a jmp, a tail call or a return inside an exception region"
+            }
             Self::InvalidCilOpcode => "unknown or unsupported opcode",
             Self::InvalidSignature => "truncated, malformed or unsupported signature",
             Self::CodeSize => "size, instruction index or displacement out of range",
+            Self::StackDepth => "unbalanced probe or stack bound out of range",
         })
     }
 }
@@ -93,15 +140,33 @@ impl Error {
     /// Where the failure was found, when it belongs to a position in the input.
     ///
     /// The offset counts bytes from the start of the slice passed to the function that
-    /// returned the error. For a method body it is the first byte of the instruction or
-    /// extra section that could not be decoded, or of the instruction that failed
-    /// validation; for a signature it is where decoding stopped, at or just after the
-    /// element that could not be decoded.
+    /// returned the error. For a method body it is the first byte of:
+    ///
+    /// - the instruction or extra section that could not be decoded;
+    /// - the instruction that failed validation, such as a branch whose target is not an
+    ///   instruction;
+    /// - the exception clause that is malformed, or whose try block, handler or filter does
+    ///   not start and end on an instruction;
+    /// - the prefix that is separated from the instruction it qualifies, because a branch,
+    ///   a switch or an exception region lands between them or the body ends after it.
+    ///
+    /// For a signature it is where decoding stopped, at or just after the element that
+    /// could not be decoded.
     ///
     /// Failures without a position return `None`: a malformed method header, an edit that
     /// names an unknown label, a size that cannot be encoded. So do the functions that
     /// decode one element from the start of a slice, such as
     /// [`Instruction::parse`](crate::Instruction::parse), where the element is the input.
+    ///
+    /// # Examples
+    /// ```
+    /// use clr_profiler_il::{ErrorKind, MethodEditor};
+    ///
+    /// // A tiny header for two bytes of code: volatile., with nothing for it to qualify.
+    /// let error = MethodEditor::parse(&[0x0a, 0xfe, 0x13]).unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::InvalidCil);
+    /// assert_eq!(error.offset(), Some(1));
+    /// ```
     pub const fn offset(&self) -> Option<usize> {
         self.offset
     }

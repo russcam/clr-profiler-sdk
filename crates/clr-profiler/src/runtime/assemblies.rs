@@ -484,7 +484,7 @@ fn resize(buffer: &mut Vec<u16>, length: usize) -> Result {
 /// # Safety
 /// A non-null pointer with nonzero length must address that many readable bytes.
 /// Null/nonzero and lengths larger than isize::MAX are rejected before dereference.
-unsafe fn copy_blob(pointer: *mut c_void, length: u32) -> Result<Vec<u8>> {
+pub(super) unsafe fn copy_blob(pointer: *mut c_void, length: u32) -> Result<Vec<u8>> {
     if length == 0 {
         return Ok(Vec::new());
     }

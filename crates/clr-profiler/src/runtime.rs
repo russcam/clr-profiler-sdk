@@ -1081,6 +1081,55 @@ impl<'a> ModuleMetadata<'a> {
         })?;
         Ok(Token::from_raw(token))
     }
+    /// Copy the signature blob that a StandAloneSig token names.
+    ///
+    /// A method body names the signature of its locals with such a token, which
+    /// `MethodEditor::local_signature` returns for a parsed body. To give a body one
+    /// more local, read its signature here, add the local with `LocalSignature`, and
+    /// define a token for the result with [`Self::define_local_signature`].
+    ///
+    /// The blob is copied while the operation gate is held and belongs to the caller.
+    /// The read takes the metadata read lock of the module, so do not hold a lock that
+    /// another callback needs.
+    ///
+    /// # Errors
+    /// A nil token and a token of another table are rejected before the native call.
+    /// A token that names no row, other native failures and shutdown are returned.
+    ///
+    /// # Examples
+    /// ```no_run
+    /// # fn inspect(
+    /// #     metadata: &clr_profiler::ModuleMetadata<'_>,
+    /// #     locals: clr_profiler::Token,
+    /// # ) -> clr_profiler::Result {
+    /// let blob = metadata.standalone_signature(locals)?;
+    /// // A local-variable signature starts with its tag and the number of locals.
+    /// assert_eq!(blob[0], 0x07);
+    /// # Ok(()) }
+    /// ```
+    pub fn standalone_signature(&self, token: Token) -> Result<Vec<u8>> {
+        let _operation = self.runtime.operations.enter()?;
+        if token.table() != 0x11 || token.is_nil() {
+            return Err(Error::InvalidInput("expected a StandAloneSig token"));
+        }
+        // SAFETY: the callback that lent this view keeps the import live, and the
+        // call reads no caller storage.
+        if unsafe { self.import.IsValidToken(token.as_raw()) } == 0 {
+            return Err(Error::InvalidInput("invalid metadata token"));
+        }
+        let mut blob = ptr::null();
+        let mut length = 0;
+        // SAFETY: a valid StandAloneSig token of this scope and two initialized output
+        // slots. RegMeta::GetSigFromToken takes the metadata read lock and returns a
+        // pointer into the blob heap, which stays mapped while the module is live.
+        check(unsafe {
+            self.import
+                .GetSigFromToken(token.as_raw(), &mut blob, &mut length)
+        })?;
+        // SAFETY: the successful query returned `length` readable bytes of this live
+        // scope, which are copied before the gate is released.
+        unsafe { assemblies::copy_blob(blob.cast_mut().cast(), length) }
+    }
     /// Emit a StandAloneSig token suitable for a method body's local signature.
     /// # Safety
     /// The blob must be a valid local variable signature with live type tokens in

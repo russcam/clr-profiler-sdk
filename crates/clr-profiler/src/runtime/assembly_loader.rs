@@ -7,6 +7,9 @@ use super::{AssemblyMetadata, JitContext, ModuleContext, native_name, set_initia
 use crate::{Error, ModuleId, Result, Token, error::check, il::*, sys};
 use std::{path::Path, ptr};
 
+/// The signature blob of both loader methods: `static void ()`.
+const LOADER_SIGNATURE: [u8; 3] = [0, 0, 1];
+
 /// Configuration for an application-executed managed assembly loader.
 /// No file is opened and no managed code runs while defining the loader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -152,7 +155,7 @@ impl ModuleContext<'_> {
                 &mut flag,
             )
         })?;
-        let signature = [0, 0, 1]; // static void()
+        let signature = LOADER_SIGNATURE;
         let mut methods = [0; 2];
         for ((name, visibility), token) in [
             ("TryLoad", sys::CorMethodAttr::mdPublic),
@@ -199,7 +202,7 @@ impl ModuleContext<'_> {
         let bootstrap = metadata.define_user_string(options.bootstrap_type)?;
         let [entry, load] = methods.map(Token::from_raw);
         let inner = load_body(path, bootstrap, load_from, create)?;
-        let outer = wrapper_body(Token::from_raw(flag), compare, load, exception);
+        let outer = wrapper_body(Token::from_raw(flag), compare, load, exception)?;
         // SAFETY: both methods are fresh static void definitions with valid
         // metadata, stack budgets and EH; neither has been JIT-compiled. The
         // allocator-owned bodies and COM releases stay within the operation gate.
@@ -240,8 +243,9 @@ impl JitContext<'_> {
         let Some(body) = prepend_loader(&self.il_body()?, loader.entry)? else {
             return Ok(false);
         };
-        // SAFETY: verified module match; the loader is static void and the editor
-        // preserves original IL semantics. Caller owns call-site/order validity.
+        // SAFETY: verified module match; the call is a probe built from the loader's own
+        // signature, so the editor keeps the stack balanced and bounded, along with the
+        // original branches and regions. Caller owns call-site/order validity.
         unsafe { self.set_il(&body) }?;
         Ok(true)
     }
@@ -265,53 +269,53 @@ fn validate_options<'a>(options: &'a AssemblyLoaderOptions<'_>) -> Result<&'a st
     Ok(path)
 }
 
+/// `Assembly.LoadFrom(path).CreateInstance(bootstrap)`, with the instance dropped.
 fn load_body(path: Token, bootstrap: Token, load: Token, create: Token) -> Result<Vec<u8>> {
-    Ok(Method::tiny(vec![
+    // Each of the four pushes counts towards the stack bound, which stays within what a
+    // tiny header implies.
+    let editor = MethodEditor::new([
         Instruction::ldstr(path),
         Instruction::call(load),
         Instruction::ldstr(bootstrap),
         Instruction::callvirt(create),
         Instruction::pop(),
         Instruction::ret(),
-    ])?
-    .to_bytes())
+    ])?;
+    Ok(editor.emit()?)
 }
 
-fn wrapper_body(flag: Token, compare: Token, load: Token, exception: Token) -> Vec<u8> {
-    // 0..15: once guard; 15..22: try; 22..25: catch; 25: ret.
+/// The once guard and the guarded load:
+///
+/// ```text
+/// if (Interlocked.CompareExchange(ref flag, 1, 0) != 0) return;
+/// try { load(); } catch (Exception) { }
+/// ```
+fn wrapper_body(flag: Token, compare: Token, load: Token, exception: Token) -> Result<Vec<u8>> {
+    let mut editor = MethodEditor::new([
+        Instruction::ldsflda(flag),
+        Instruction::ldc_i4_1(),
+        Instruction::ldc_i4_0(),
+        Instruction::call(compare),
+        Instruction::ret(),
+        Instruction::call(load),
+        Instruction::pop(),
+        Instruction::ret(),
+    ])?;
+    let at: Vec<Label> = editor.labels().collect();
+    let (exchanged, loaded, caught, done) = (at[3], at[5], at[6], at[7]);
+    // The first caller goes on to the load, and every other one returns.
+    editor.insert_branch_after(exchanged, Opcode::BRFALSE_S, loaded)?;
     // The catch consumes its exception; leave empties the evaluation stack.
-    Method {
-        header: MethodHeader::fat(true, false, 3, 26, Token::NIL),
-        instructions: vec![
-            Instruction::ldsflda(flag),
-            Instruction::ldc_i4_1(),
-            Instruction::ldc_i4_0(),
-            Instruction::call(compare),
-            Instruction::brfalse_s(1),
-            Instruction::ret(),
-            Instruction::call(load),
-            Instruction::leave_s(3),
-            Instruction::pop(),
-            Instruction::leave_s(0),
-            Instruction::ret(),
-        ],
-        sections: vec![Section::FatSection(
-            FatSectionHeader {
-                is_eh_table: true,
-                more_sects: false,
-                data_size: 28,
-            },
-            vec![FatSectionClause {
-                flag: CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE,
-                try_offset: 15,
-                try_length: 7,
-                handler_offset: 22,
-                handler_length: 3,
-                class_token_or_filter_offset: exception.as_raw(),
-            }],
-        )],
-    }
-    .to_bytes()
+    let left = editor.insert_branch_after(loaded, Opcode::LEAVE_S, done)?;
+    let handled = editor.insert_branch_after(caught, Opcode::LEAVE_S, done)?;
+    editor.add_region(
+        RegionKind::Catch(exception),
+        loaded..=left,
+        caught..=handled,
+    )?;
+    // The guard has its three arguments on the stack, and nothing else has more.
+    editor.set_max_stack(3);
+    Ok(editor.emit()?)
 }
 
 fn prepend_loader(body: &[u8], token: Token) -> Result<Option<Vec<u8>>> {
@@ -323,7 +327,13 @@ fn prepend_loader(body: &[u8], token: Token) -> Result<Option<Vec<u8>>> {
     if editor.instruction(first) == Some(&Instruction::call(token)) {
         return Ok(None);
     }
-    editor.insert_before(first, [Instruction::call(token)])?;
+    let Signature::Method(signature) = Signature::parse(&LOADER_SIGNATURE)? else {
+        return Err(Error::InvalidInput("loader signature is not a method's"));
+    };
+    let call = Probe::builder()
+        .call(Instruction::call(token), &signature)?
+        .build()?;
+    editor.insert_probe_before(first, &call)?;
     Ok(Some(editor.emit()?))
 }
 
@@ -338,6 +348,66 @@ mod tests {
             Token::from_raw(0x06000002),
             Token::from_raw(0x01000001),
         )
+        .unwrap()
+    }
+
+    /// The wrapper as it was written before the editor could build a body: every
+    /// displacement and every field of the clause counted by hand.
+    fn hand_assembled_wrapper() -> Vec<u8> {
+        // 0..15: once guard; 15..22: try; 22..25: catch; 25: ret.
+        Method {
+            header: MethodHeader::fat(true, false, 3, 26, Token::NIL),
+            instructions: vec![
+                Instruction::ldsflda(Token::from_raw(0x04000001)),
+                Instruction::ldc_i4_1(),
+                Instruction::ldc_i4_0(),
+                Instruction::call(Token::from_raw(0x0a000001)),
+                Instruction::brfalse_s(1),
+                Instruction::ret(),
+                Instruction::call(Token::from_raw(0x06000002)),
+                Instruction::leave_s(3),
+                Instruction::pop(),
+                Instruction::leave_s(0),
+                Instruction::ret(),
+            ],
+            sections: vec![Section::FatSection(
+                FatSectionHeader {
+                    is_eh_table: true,
+                    more_sects: false,
+                    data_size: 28,
+                },
+                vec![FatSectionClause {
+                    flag: CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE,
+                    try_offset: 15,
+                    try_length: 7,
+                    handler_offset: 22,
+                    handler_length: 3,
+                    class_token_or_filter_offset: 0x01000001,
+                }],
+            )],
+        }
+        .to_bytes()
+    }
+
+    #[test]
+    fn the_built_bodies_are_the_hand_assembled_ones() {
+        assert_eq!(wrapper(), hand_assembled_wrapper());
+        let tokens = [0x70000001, 0x70000002, 0x0a000001, 0x0a000002].map(Token::from_raw);
+        let [path, bootstrap, load, create] = tokens;
+        let hand_assembled = Method::tiny(vec![
+            Instruction::ldstr(path),
+            Instruction::call(load),
+            Instruction::ldstr(bootstrap),
+            Instruction::callvirt(create),
+            Instruction::pop(),
+            Instruction::ret(),
+        ])
+        .unwrap()
+        .to_bytes();
+        assert_eq!(
+            load_body(path, bootstrap, load, create).unwrap(),
+            hand_assembled
+        );
     }
 
     #[test]

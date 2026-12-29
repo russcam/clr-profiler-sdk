@@ -205,3 +205,89 @@ fn a_cloned_editor_is_edited_independently() {
     assert_eq!(copy.emit().unwrap(), [0x0a, 0x00, 0x2a]);
     assert!(format!("{original:?}").starts_with("MethodEditor"));
 }
+
+#[test]
+fn coded_type_tokens_round_trip() {
+    // The two low bits of a coded token name its table; the rest is the row.
+    for (token, coded) in [
+        (0x0200_0012, vec![0x48]),
+        (0x0100_0012, vec![0x49]),
+        (0x1b00_0012, vec![0x4a]),
+        // The largest row takes the four-byte form.
+        (0x02ff_ffff, vec![0xc3, 0xff, 0xff, 0xfc]),
+        (0x1b00_1000, vec![0xc0, 0x00, 0x40, 0x02]),
+    ] {
+        let token = Token::from_raw(token);
+        assert_eq!(compress_token(token), Some(coded.clone()), "{token:?}");
+        assert_eq!(uncompress_token(&coded), (token, coded.len()), "{token:?}");
+    }
+    // Nothing to decode, and a two-byte form without its second byte.
+    assert_eq!(uncompress_token(&[]), (Token::NIL, 0));
+    assert_eq!(uncompress_token(&[0x80]), (Token::NIL, 0));
+}
+
+#[test]
+fn only_a_fat_header_holds_a_local_signature() {
+    let locals = Token::from_raw(0x1100_0001);
+    let mut fat = MethodHeader::fat(false, true, 2, 1, Token::NIL);
+    fat.set_local_var_sig_tok(locals);
+    assert_eq!(fat.local_var_sig_tok(), locals);
+    assert_eq!(MethodHeader::parse(&fat.to_bytes()).unwrap(), fat);
+    // A tiny header has nowhere to put one.
+    let mut tiny = MethodHeader::tiny(1);
+    tiny.set_local_var_sig_tok(locals);
+    assert_eq!(tiny.local_var_sig_tok(), Token::NIL);
+    assert_eq!(tiny.to_bytes(), [0x06]);
+}
+
+#[test]
+fn the_editor_keeps_and_replaces_the_local_signature() {
+    let locals = Token::from_raw(0x1100_0001);
+    // A tiny body: ret.
+    let mut editor = MethodEditor::parse(&[0x06, 0x2a]).unwrap();
+    assert_eq!(editor.local_signature(), Token::NIL);
+    editor.set_local_signature(locals, true);
+    assert_eq!(editor.local_signature(), locals);
+    let emitted = editor.emit().unwrap();
+    // A fat header with the flag that initializes locals, and the token.
+    assert_eq!(
+        emitted,
+        MethodHeader::fat(false, true, 8, 1, locals)
+            .to_bytes()
+            .into_iter()
+            .chain([0x2a])
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(emitted[0] & 0x10, 0x10);
+    let mut editor = MethodEditor::parse(&emitted).unwrap();
+    assert_eq!(editor.local_signature(), locals);
+    // Without a token the request to initialize locals still needs a fat header.
+    editor.set_local_signature(Token::NIL, true);
+    assert_eq!(editor.emit().unwrap().len(), 13);
+    // Without either, the body is tiny again.
+    editor.set_local_signature(Token::NIL, false);
+    assert_eq!(editor.emit().unwrap(), [0x06, 0x2a]);
+}
+
+#[test]
+fn a_method_displays_its_parts_as_bytes() {
+    let tiny = Method::parse(&[0x0a, 0x16, 0x2a]).unwrap();
+    assert_eq!(
+        tiny.to_string(),
+        "Method { header: [10], instructions: [22, 42] }"
+    );
+    // Seven bytes of code are padded by one before the section.
+    let displayed = Method::parse(&body_with_a_region()).unwrap().to_string();
+    assert!(
+        displayed.starts_with("Method { header: [11, 48, 8, 0, 7, 0, 0, 0, 0, 0, 0, 0], "),
+        "{displayed}"
+    );
+    assert!(
+        displayed.contains("instructions: [32, 0, 0, 0, 0, 38, 42], alignment: [0], "),
+        "{displayed}"
+    );
+    assert!(
+        displayed.ends_with("sections: [[1, 16, 0, 0, 0, 0, 0, 0, 5, 5, 0, 1, 1, 0, 0, 1]] }"),
+        "{displayed}"
+    );
+}

@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Russ Cam and contributors.
 
-//! Cross-assembly entry/normal-exit probes implemented in a Reflection.Emit module.
+//! Cross-assembly entry and exit probes implemented in a Reflection.Emit module. Exit
+//! runs however the method ends: when it returns and when an exception leaves it.
 //! Build and enable the accompanying managed startup hook before running the fixture.
 use clr_profiler::{
     AssemblyMetadata, Error, Result, Token,
-    il::{DecodedInstruction, Instruction, Method, MethodEditor, Opcode, decode_instructions},
+    il::{
+        DecodedInstruction, Instruction, LocalSignature, Method, MethodEditor, Opcode, Probe,
+        Signature, decode_instructions,
+    },
     prelude::*,
 };
 use std::sync::{
@@ -101,9 +105,35 @@ impl Profiler for EntryExitProfiler {
             )
         };
         let original = ctx.il_body()?;
-        let Some((body, returns)) = rewrite(&original, enter, exit)? else {
+        let mut editor = MethodEditor::parse(&original)?;
+        if instrumented(&editor, enter) {
             return Ok(()); // A repeated JIT callback must not stack probes.
+        }
+        // The method cannot return from inside a protected block, so the value that it
+        // returns waits in a local of its own while Exit runs: one more local, after
+        // the locals that the body has.
+        let Signature::Method(signature) = Signature::parse(&method.signature)? else {
+            return Err(Error::InvalidInput("target signature is not a method's"));
         };
+        let token = editor.local_signature();
+        let mut locals = if token.is_nil() {
+            LocalSignature::new()
+        } else {
+            LocalSignature::parse(&metadata.standalone_signature(token)?)?
+        };
+        let result = locals.push_result(&signature)?;
+        if result.is_some() {
+            // SAFETY: the blob is the local signature that this module gave the
+            // method, followed by the return type from the method's own signature,
+            // so its tokens are tokens of this module and its types are loadable.
+            let extended = unsafe { metadata.define_local_signature(&locals.to_bytes()) }?;
+            // The new local is written before it is read, so a body with locals keeps
+            // what its header says of clearing them. A body without locals has them
+            // cleared: a method with a local that is not cleared does not verify.
+            editor.set_local_signature(extended, editor.initializes_locals() || token.is_nil());
+        }
+        let returns = rewrite(&mut editor, result, enter, exit)?;
+        let body = editor.emit()?;
         if self.dump_il {
             // Runtime snapshots are owned; logging occurs after native operations
             // release their gate. The emitted body is decoded entirely in Rust.
@@ -117,10 +147,13 @@ impl Profiler for EntryExitProfiler {
             print_il("after", &decode_instructions(&body)?);
         }
         // SAFETY: selection validates the fixture's nongeneric static signature.
-        // Both probes are static void(), consuming/producing no stack values, so
-        // even an int32 already on the stack at ret is preserved. The editor keeps
-        // locals, branch/switch destinations and EH boundaries; tailcall/jmp are
-        // rejected. The helper stays live/resolvable through managed shutdown.
+        // Enter and Exit are probes built from the static void() signature that their
+        // references were defined with. The editor wraps the body: every ret stores
+        // to a local of the method's return type and leaves the protected block, whose
+        // finally handler holds Exit and which contains the regions that the body had.
+        // It keeps the other locals and the branch and switch destinations, and it
+        // rejects tail calls and jmp. The helper stays live and resolvable through
+        // managed shutdown.
         unsafe { ctx.set_il(&body) }?;
         self.rewrites.fetch_add(1, Ordering::Relaxed);
         println!("SDK_ENTRY_EXIT_INSTRUMENTED returns={returns} enter={enter} exit={exit}");
@@ -149,37 +182,42 @@ fn print_il(phase: &str, instructions: &[DecodedInstruction]) {
     }
 }
 
-fn rewrite(original: &[u8], enter: Token, exit: Token) -> Result<Option<(Vec<u8>, usize)>> {
-    let mut editor = MethodEditor::parse(original)?;
+/// Whether a body already starts with the call of Enter.
+fn instrumented(editor: &MethodEditor, enter: Token) -> bool {
+    let first = editor.labels().next();
+    first.and_then(|first| editor.instruction(first)) == Some(&Instruction::call(enter))
+}
+
+/// Call Enter before the body and Exit in a finally handler around it, and return how
+/// many `ret` instructions the body had. `result` is the local that holds the returned
+/// value on the way out, and `None` for a method that returns nothing.
+fn rewrite(
+    editor: &mut MethodEditor,
+    result: Option<u16>,
+    enter: Token,
+    exit: Token,
+) -> Result<usize> {
+    let Signature::Method(void) = Signature::parse(VOID_METHOD)? else {
+        return Err(Error::InvalidInput("probe signature is not a method's"));
+    };
+    let probe = |method: Token| {
+        Probe::builder()
+            .call(Instruction::call(method), &void)?
+            .build()
+    };
     let labels: Vec<_> = editor.labels().collect();
     let first = *labels.first().ok_or(Error::InvalidInput("empty method"))?;
-    if editor.instruction(first) == Some(&Instruction::call(enter)) {
-        return Ok(None);
-    }
-    let mut returns = 0;
-    for label in labels {
-        let instruction = editor
-            .instruction(label)
-            .ok_or(Error::InvalidInput("label has no instruction"))?;
-        if instruction.opcode == Opcode::TAILCALL || instruction.opcode == Opcode::JMP {
-            return Err(Error::Unsupported("tail calls and jmp in this example"));
-        }
-        if instruction.opcode == Opcode::RET {
-            // Keep the old ret's label on the call, so incoming branches/leaves
-            // run Exit too. Merely inserting BEFORE ret would let them skip it.
-            editor.replace(label, Instruction::call(exit))?;
-            editor.insert_after(label, [Instruction::ret()])?;
-            returns += 1;
-        }
-    }
-    if returns == 0 {
-        return Err(Error::Unsupported("method without normal returns"));
-    }
-    // Existing branches to the first original instruction skip Enter on loop
-    // iterations. Entry is outside original protected regions.
-    editor.insert_before(first, [Instruction::call(enter)])?;
-    let body = editor.emit()?;
-    Ok(Some((body, returns)))
+    let returns = |label: &&_| editor.instruction(**label).map(|i| i.opcode) == Some(Opcode::RET);
+    let returns = labels.iter().filter(returns).count();
+    // Every ret becomes a leave to one ret after the handler, under the label that it
+    // had, so the branches and leaves that went to a ret cannot bypass Exit. A body
+    // with a tail call or a jmp is rejected, because neither may be in a protected
+    // block.
+    editor.wrap_in_try_finally(result, &probe(exit)?)?;
+    // Enter goes in front of the protected block. Existing branches to the first
+    // original instruction stay inside the block and skip Enter on loop iterations.
+    editor.insert_probe_before(first, &probe(enter)?)?;
+    Ok(returns)
 }
 
 export_profiler!(
@@ -190,44 +228,100 @@ export_profiler!(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clr_profiler::il::{CorExceptionFlag, ErrorKind, Section};
 
     const ENTER: Token = Token::from_raw(0x0a00_0001);
     const EXIT: Token = Token::from_raw(0x0a00_0002);
 
-    #[test]
-    fn branch_to_ret_executes_exit_and_rewriting_is_idempotent() {
-        // ldc.i4.1; br.s ret; ret. Leave the return value on the evaluation stack.
-        let original = [18, 0x17, 0x2b, 0, 0x2a];
-        let (body, count) = rewrite(&original, ENTER, EXIT).unwrap().unwrap();
-        assert_eq!(count, 1);
-        let parsed = Method::parse(&body).unwrap();
-        assert_eq!(parsed.instructions.len(), 5);
-        assert_eq!(parsed.instructions[0], Instruction::call(ENTER));
-        assert_eq!(parsed.instructions[2], Instruction::br_s(0));
-        assert_eq!(parsed.instructions[3], Instruction::call(EXIT));
-        assert_eq!(parsed.instructions[4], Instruction::ret());
-        assert!(rewrite(&body, ENTER, EXIT).unwrap().is_none());
+    /// The rewritten body, and how many `ret` instructions the original had.
+    fn rewritten(original: &[u8], result: Option<u16>) -> Result<(Vec<u8>, usize)> {
+        let mut editor = MethodEditor::parse(original)?;
+        assert!(!instrumented(&editor, ENTER));
+        let returns = rewrite(&mut editor, result, ENTER, EXIT)?;
+        assert!(instrumented(&editor, ENTER));
+        Ok((editor.emit()?, returns))
     }
 
     #[test]
-    fn every_return_is_instrumented_and_tail_calls_are_rejected() {
+    fn a_branch_to_a_return_leaves_through_exit_with_its_value() {
+        // ldc.i4.1; br.s ret; ret. The branch arrives with the value to return.
+        let original = [18, 0x17, 0x2b, 0, 0x2a];
+        let (body, count) = rewritten(&original, Some(0)).unwrap();
+        assert_eq!(count, 1);
+        let parsed = Method::parse(&body).unwrap();
+        assert_eq!(
+            parsed.instructions,
+            [
+                Instruction::call(ENTER),
+                Instruction::ldc_i4_1(),
+                // To the store that took the place of the ret.
+                Instruction::br_s(0),
+                Instruction::stloc_0(),
+                Instruction::leave_s(6),
+                Instruction::call(EXIT),
+                Instruction::endfinally(),
+                Instruction::ldloc_0(),
+                Instruction::ret(),
+            ]
+        );
+        // The protected block is the original body, after Enter, and the handler is
+        // Exit and the endfinally.
+        let [Section::FatSection(_, clauses)] = &parsed.sections[..] else {
+            panic!("one exception section expected")
+        };
+        assert_eq!(clauses.len(), 1);
+        assert_eq!(
+            clauses[0].flag,
+            CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FINALLY
+        );
+        assert_eq!((clauses[0].try_offset, clauses[0].try_length), (5, 6));
+        assert_eq!(
+            (clauses[0].handler_offset, clauses[0].handler_length),
+            (11, 6)
+        );
+        // Neither probe leaves a value on the stack, so the bound is the one it was.
+        assert_eq!(parsed.header.max_stack(), 8);
+        // A second rewrite would start from a body that says it is instrumented.
+        assert!(instrumented(&MethodEditor::parse(&body).unwrap(), ENTER));
+    }
+
+    #[test]
+    fn every_return_leaves_the_block_and_tail_calls_are_rejected() {
         // ldc.i4.0; brfalse.s second; ldc.i4.1; ret; second: ldc.i4.2; ret
         let original = [30, 0x16, 0x2c, 2, 0x17, 0x2a, 0x18, 0x2a];
-        let (body, count) = rewrite(&original, ENTER, EXIT).unwrap().unwrap();
+        let (body, count) = rewritten(&original, Some(3)).unwrap();
         assert_eq!(count, 2);
         let parsed = Method::parse(&body).unwrap();
-        let calls: Vec<_> = parsed
-            .instructions
-            .iter()
-            .filter(|i| i.opcode == Opcode::CALL)
-            .collect();
-        assert_eq!(calls.len(), 3);
-        assert_eq!(parsed.instructions[2], Instruction::brfalse_s(7));
-        // tail.; call static int32(); ret -- adding a call would break tail semantics.
+        let count = |opcode: Opcode| {
+            let same = |i: &&Instruction| i.opcode == opcode;
+            parsed.instructions.iter().filter(same).count()
+        };
+        // Enter and Exit once each, and one way out of the method.
+        assert_eq!((count(Opcode::CALL), count(Opcode::RET)), (2, 1));
+        assert_eq!((count(Opcode::STLOC_3), count(Opcode::LEAVE_S)), (2, 2));
+        assert_eq!(parsed.instructions[2], Instruction::brfalse_s(4));
+        assert_eq!(parsed.instructions.last(), Some(&Instruction::ret()));
+
+        // A method that returns nothing needs no local: ret
+        let (body, count) = rewritten(&[6, 0x2a], None).unwrap();
+        assert_eq!(count, 1);
+        let parsed = Method::parse(&body).unwrap();
+        assert_eq!(
+            parsed.instructions,
+            [
+                Instruction::call(ENTER),
+                Instruction::leave_s(6),
+                Instruction::call(EXIT),
+                Instruction::endfinally(),
+                Instruction::ret(),
+            ]
+        );
+
+        // tail.; call static int32(); ret -- a tail call cannot be in a protected block.
         let tail = [34, 0xfe, 0x14, 0x28, 1, 0, 0, 0x0a, 0x2a];
-        assert!(matches!(
-            rewrite(&tail, ENTER, EXIT),
-            Err(Error::Unsupported(_))
-        ));
+        let Err(Error::InvalidIl(error)) = rewritten(&tail, Some(0)) else {
+            panic!("a tail call was wrapped")
+        };
+        assert_eq!(error.kind(), ErrorKind::Unwrappable);
     }
 }

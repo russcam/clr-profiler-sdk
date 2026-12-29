@@ -34,8 +34,8 @@
 use crate::{
     Token,
     cil::{
-        FatSectionClause, FatSectionHeader, Instruction, Section, check_flag, il_u32,
-        nearest_multiple,
+        FatSectionClause, FatSectionHeader, Instruction, Section, SmallSectionClause, check_flag,
+        il_u32, nearest_multiple,
     },
     error::{Error, ErrorKind},
 };
@@ -342,6 +342,27 @@ impl Method {
             instructions,
             sections,
         })
+    }
+
+    /// The byte offset of every exception clause from the start of the method body, in
+    /// section order and then clause order.
+    ///
+    /// These follow the layout that [`Self::parse`] decoded: sections start on the
+    /// four-byte boundary after the code, each has a four-byte header, and a section that
+    /// promises another is followed by one on the next four-byte boundary.
+    pub(crate) fn clause_offsets(&self) -> Vec<usize> {
+        let mut offsets = Vec::new();
+        let mut start = nearest_multiple(4, self.header.instructions().end);
+        for section in &self.sections {
+            let (count, length) = match section {
+                Section::FatSection(_, clauses) => (clauses.len(), FatSectionClause::LENGTH),
+                Section::SmallSection(_, clauses) => (clauses.len(), SmallSectionClause::LENGTH),
+            };
+            offsets
+                .extend((0..count).map(|index| start + FatSectionHeader::LENGTH + index * length));
+            start = nearest_multiple(4, start + section.data_size());
+        }
+        offsets
     }
 
     /// Promote small exception sections to fat sections so offsets cannot truncate.

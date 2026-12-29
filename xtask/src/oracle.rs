@@ -15,7 +15,10 @@ type Check<T = ()> = std::result::Result<T, String>;
 pub(crate) fn covers(profiler: &str) -> bool {
     matches!(
         profiler,
-        "module-profiler" | "entry-exit-profiler" | "assembly-loader-profiler"
+        "module-profiler"
+            | "entry-exit-profiler"
+            | "assembly-loader-profiler"
+            | "coverage-profiler"
     )
 }
 
@@ -43,6 +46,7 @@ pub(crate) fn verify(profiler: &str, mode: &str, output: &str) -> Check {
             Ok(())
         }
         ("assembly-loader-profiler", _) => assembly_loader(output, LoaderMode::parse(mode)?),
+        ("coverage-profiler", "success") => coverage(output),
         _ => Err(format!("no {mode:?} oracle for {profiler}")),
     }
 }
@@ -547,23 +551,24 @@ fn entry_exit(output: &str, profiled: bool, hook: bool) -> Check {
         (5, Some(29)),
         (6, Some(31)),
         (-2, None),
+        (-3, None),
     ] {
         expected.push(format!("CALL value={value}"));
         if profiled {
             expected.push("PROBE_ENTER".into());
         }
         expected.push(format!("BODY value={value}"));
-        if value != -1 {
+        // -1 returns and -3 throws in front of the fixture's protected region.
+        if value != -1 && value != -3 {
             expected.push(format!("FINALLY value={value}"));
+        }
+        // Exit runs however the method ends, after the handlers of the method itself.
+        if profiled {
+            expected.push("PROBE_EXIT".into());
         }
         match result {
             None => expected.push(format!("THROW value={value}")),
-            Some(result) => {
-                if profiled {
-                    expected.push("PROBE_EXIT".into());
-                }
-                expected.push(format!("RETURN value={value} result={result}"));
-            }
+            Some(result) => expected.push(format!("RETURN value={value} result={result}")),
         }
     }
     let observed: Vec<String> = lines(output)
@@ -626,13 +631,31 @@ fn entry_exit(output: &str, profiled: bool, hook: bool) -> Check {
         &expected_il,
     )?;
     let after = rows("after");
-    ensure(after.len() == before.len() + 3, || {
+    // Enter, a leave behind each store that took the place of a ret, Exit and its
+    // endfinally, and the load and the ret that every path leaves the method by.
+    let count = |rows: &[IlRow], name: &str| rows.iter().filter(|row| row.1 == name).count();
+    let returns = count(&before, "ret");
+    ensure(after.len() == before.len() + returns + 5, || {
         format!(
-            "expected one entry and two exit calls: {} rewritten instructions for {} original instructions",
+            "expected an entry call, a wrapped body and one way out: {} rewritten instructions for {} original instructions with {returns} returns",
             after.len(),
             before.len()
         )
     })?;
+    ensure(
+        count(&after, "ret") == 1 && after.last().is_some_and(|row| row.1 == "ret"),
+        || {
+            format!(
+                "rewritten IL must return from its last instruction only; observed {} returns and a last instruction of {}",
+                count(&after, "ret"),
+                item(after.last())
+            )
+        },
+    )?;
+    ensure(
+        count(&after, "endfinally") == count(&before, "endfinally") + 1,
+        || "rewritten IL must have one more finally handler than the original".into(),
+    )?;
     let mut expected_offset = 0;
     for (offset, opcode, data) in &after {
         let actual = hex(offset)?;
@@ -669,7 +692,60 @@ fn entry_exit(output: &str, profiled: bool, hook: bool) -> Check {
     for ((phase, listing), rows) in listings.iter().zip([&before, &after]) {
         il_listing(phase, listing, rows)?;
     }
-    Ok(())
+    // The rewritten body has the locals of the original and one more, an int32 for the
+    // value that Target returns, under a signature token of its own.
+    let locals =
+        pattern(r"(?m)^\.locals (0x11[0-9a-f]{6}) .*; sig: 07([0-9a-f]{2})([0-9a-f]*) \*/$")?;
+    let signature = |listing: &str| -> Check<(String, i64, String)> {
+        let c = locals
+            .captures(listing)
+            .ok_or("a listing lacks its .locals line")?;
+        Ok((
+            group(&c, 1).to_owned(),
+            hex(group(&c, 2))?,
+            group(&c, 3).to_owned(),
+        ))
+    };
+    let (original, wrapped) = (signature(listings[0].1)?, signature(listings[1].1)?);
+    ensure(
+        wrapped.0 != original.0
+            && wrapped.1 == original.1 + 1
+            && wrapped.2 == original.2.clone() + "08",
+        || {
+            format!(
+                "After listing must add one int32 local under a new token: {original:?} became {wrapped:?}"
+            )
+        },
+    )?;
+    wrapped_body(listings[1].1, original.1)
+}
+
+/// Assert the shape that wrapping gives the rewritten body: Enter in front of a
+/// protected block that starts right after it, a finally handler that is the Exit call
+/// and nothing else, and the load of local `result` and the ret after the handler.
+fn wrapped_body(listing: &str, result: i64) -> Check {
+    let load = if result < 4 {
+        format!(r"ldloc\.{result}")
+    } else {
+        format!("ldloc\\.s {result}")
+    };
+    let shape = pattern(&format!(
+        r"(?m)^  IL_0000: call 0x[0-9a-f]+ /\* Sdk\.DynamicProbes\.Hooks::Enter \(\) -> void \*/\n  \.try \{{ // IL_0005 to IL_([0-9a-f]+)\n(?s:.*?)\n  \}}\n  \.finally \{{ // IL_([0-9a-f]+) to IL_([0-9a-f]+)\n    IL_([0-9a-f]+): call 0x[0-9a-f]+ /\* Sdk\.DynamicProbes\.Hooks::Exit \(\) -> void \*/\n    IL_[0-9a-f]+: endfinally\n  \}}\n  IL_([0-9a-f]+): {load}\n  IL_[0-9a-f]+: ret\n  IL_[0-9a-f]+: // end of code$"
+    ))?;
+    let c = shape.captures(listing).ok_or(
+        "After listing is not Enter, a protected block, a finally handler of Exit alone, and one load and ret",
+    )?;
+    let offsets = (1..=5)
+        .map(|index| hex(group(&c, index)))
+        .collect::<Check<Vec<_>>>()?;
+    ensure(
+        offsets[0] == offsets[1] && offsets[1] == offsets[3] && offsets[2] == offsets[4],
+        || {
+            format!(
+                "After listing must end the protected block where the handler starts and return right after the handler; observed offsets {offsets:x?}"
+            )
+        },
+    )
 }
 
 /// Match a readable listing with independently checked structured rows.
@@ -693,9 +769,15 @@ fn il_listing(phase: &str, listing: &str, rows: &[IlRow]) -> Check {
         pattern(r"(?m)^\.maxstack [1-9]\d*$")?.is_match(listing),
         || format!("{phase} listing lacks a positive .maxstack line"),
     )?;
+    // The original body has the first local signature of the module.
+    let locals = if phase == "Before" {
+        ".locals 0x11000001"
+    } else {
+        ".locals 0x11"
+    };
     ensure(
-        listing.contains(".locals 0x11000001") && listing.contains("; sig: "),
-        || format!("{phase} listing lacks the .locals 0x11000001 signature"),
+        listing.contains(locals) && listing.contains("; sig: "),
+        || format!("{phase} listing lacks the {locals} signature"),
     )?;
     for name in [
         "\"BODY value=\"",
@@ -766,12 +848,17 @@ fn il_listing(phase: &str, listing: &str, rows: &[IlRow]) -> Check {
             }
         }
     }
-    ensure(region_count == 2 && regions.is_empty(), || {
-        format!(
-            "{phase} listing has {region_count} regions with {} left open, expected two balanced regions",
-            regions.len()
-        )
-    })?;
+    // The try and the finally of the fixture, and around them those of the rewrite.
+    let expected_regions = if phase == "Before" { 2 } else { 4 };
+    ensure(
+        region_count == expected_regions && regions.is_empty(),
+        || {
+            format!(
+                "{phase} listing has {region_count} regions with {} left open, expected {expected_regions} balanced regions",
+                regions.len()
+            )
+        },
+    )?;
     for target in pattern(r"IL_([0-9a-f]+)")?.captures_iter(listing) {
         let label = group(&target, 1);
         let offset = hex(label)?;
@@ -790,8 +877,8 @@ fn il_listing(phase: &str, listing: &str, rows: &[IlRow]) -> Check {
         let exit = listing
             .matches("Sdk.DynamicProbes.Hooks::Exit () -> void")
             .count();
-        ensure(enter == 1 && exit == 2, || {
-            format!("{phase} listing calls Enter {enter} and Exit {exit} times, expected 1 and 2")
+        ensure(enter == 1 && exit == 1, || {
+            format!("{phase} listing calls Enter {enter} and Exit {exit} times, expected 1 and 1")
         })
     }
 }
@@ -817,6 +904,149 @@ impl LoaderMode {
             _ => return Err(format!("no {mode:?} oracle for assembly-loader-profiler")),
         })
     }
+}
+
+/// The numbers after `name=` in `line`, which `separator` parts.
+fn counts(line: &str, name: &str, separator: char) -> Check<Vec<u64>> {
+    let field = line
+        .split(' ')
+        .find_map(|field| field.strip_prefix(name)?.strip_prefix('='))
+        .ok_or_else(|| format!("{line:?} has no {name}"))?;
+    field
+        .split(separator)
+        .map(|count| {
+            count
+                .parse()
+                .map_err(|_| format!("{name} of {line:?} is not a list of counts"))
+        })
+        .collect()
+}
+
+/// Branch coverage: the profiler says which instructions it gave edge probes and how it
+/// numbered the edges, the fixture says how often each numbered edge was taken, and the
+/// fixture also says how often its source goes each way, which it works out from its
+/// inputs and not from the probes.
+///
+/// The compiler decides which way of a condition is the branch and which is the way
+/// on, so the two counts of a conditional branch are compared without their order. A
+/// switch has its cases in the order of the source.
+fn coverage(output: &str) -> Check {
+    let line = |prefix: &str| -> Check<&str> {
+        let mut found = output.lines().filter(|line| line.starts_with(prefix));
+        match (found.next(), found.next()) {
+            (Some(line), None) => Ok(line),
+            _ => Err(format!("expected exactly one {prefix} line")),
+        }
+    };
+    let expected = line("COVERAGE_EXPECTED ")?;
+    let pair = |name: &str| -> Check<Vec<u64>> {
+        let mut pair = counts(expected, name, '/')?;
+        ensure(pair.len() == 2, || {
+            format!("{name} of {expected:?} is not two counts")
+        })?;
+        pair.sort_unstable();
+        Ok(pair)
+    };
+    let mut conditions = vec![pair("loop")?, pair("condition")?];
+    conditions.sort();
+    let cases = counts(expected, "cases", ',')?;
+    let [default] = counts(expected, "default", ',')?[..] else {
+        return Err(format!("default of {expected:?} is not one count"));
+    };
+
+    // The sites, with edges numbered from zero without a gap, in the order of the body.
+    let site =
+        pattern(r"^SDK_COVERAGE_SITE offset=0x([0-9a-f]{4}) opcode=(\S+) edges=(\d+)\.\.(\d+)$")?;
+    let mut sites = Vec::new();
+    for line in output
+        .lines()
+        .filter(|line| line.starts_with("SDK_COVERAGE_SITE"))
+    {
+        let c = site
+            .captures(line)
+            .ok_or_else(|| format!("malformed site line {line:?}"))?;
+        let number = |index| {
+            group(&c, index)
+                .parse::<usize>()
+                .map_err(|_| format!("malformed site line {line:?}"))
+        };
+        sites.push((hex(group(&c, 1))?, group(&c, 2), number(3)?..number(4)?));
+    }
+    let mut next = 0;
+    let mut offset = -1;
+    for (at, opcode, edges) in &sites {
+        ensure(
+            edges.start == next && edges.len() >= 2 && *at > offset,
+            || {
+                format!(
+                    "site {opcode} at 0x{at:04x} has edges {edges:?} after edge {next} and offset 0x{offset:04x}"
+                )
+            },
+        )?;
+        (next, offset) = (edges.end, *at);
+    }
+    let summary = line("SDK_COVERAGE_INSTRUMENTED ")?;
+    ensure(
+        counts(summary, "sites", ',')? == [sites.len() as u64]
+            && counts(summary, "edges", ',')? == [next as u64],
+        || {
+            format!(
+                "{summary:?} does not count {} sites and {next} edges",
+                sites.len()
+            )
+        },
+    )?;
+
+    // How often each edge was taken; an edge that was never taken is not listed.
+    let listed = line("COVERAGE_EDGE_HITS=")?;
+    let mut hits = vec![0_u64; next];
+    for entry in listed["COVERAGE_EDGE_HITS=".len()..]
+        .split(',')
+        .filter(|entry| !entry.is_empty())
+    {
+        let taken = entry.split_once(':').and_then(|(edge, count)| {
+            Some((edge.parse::<usize>().ok()?, count.parse::<u64>().ok()?))
+        });
+        let Some((edge, count)) = taken else {
+            return Err(format!("malformed edge count {entry:?}"));
+        };
+        *hits
+            .get_mut(edge)
+            .ok_or_else(|| format!("edge {edge} was counted and no site has it"))? = count;
+    }
+
+    let (switches, branches): (Vec<_>, Vec<_>) =
+        sites.iter().partition(|(_, opcode, _)| *opcode == "switch");
+    let [(_, _, edges)] = switches[..] else {
+        return Err(format!(
+            "expected one switch site, observed {}",
+            switches.len()
+        ));
+    };
+    // The way on is first: the switch takes no case.
+    let taken = &hits[edges.clone()];
+    ensure(taken[0] == default && taken[1..] == cases[..], || {
+        format!(
+            "the switch took no case {} times and its cases {:?}, expected {default} and {cases:?}",
+            taken[0],
+            &taken[1..]
+        )
+    })?;
+    let mut observed = Vec::new();
+    for (at, opcode, edges) in branches {
+        ensure(edges.len() == 2, || {
+            format!("branch {opcode} at 0x{at:04x} has {} edges", edges.len())
+        })?;
+        let mut pair = hits[edges.clone()].to_vec();
+        pair.sort_unstable();
+        observed.push(pair);
+    }
+    observed.sort();
+    ensure(observed == conditions, || {
+        format!(
+            "the conditional branches went their two ways {observed:?} times, expected {conditions:?}"
+        )
+    })
 }
 
 /// Loading comes from injected IL: the fixture has no helper reference or hook.
@@ -944,8 +1174,9 @@ mod tests {
         Close,
     }
 
-    /// Lay out instructions, returning structured rows and a readable listing.
-    fn method(items: &[Item]) -> (Vec<IlRow>, String) {
+    /// Lay out instructions, returning structured rows and a readable listing with the
+    /// given line for the locals.
+    fn method(items: &[Item], locals: &str) -> (Vec<IlRow>, String) {
         let mut offset = 0;
         let mut labels = Vec::new();
         let mut regions = Vec::new();
@@ -969,8 +1200,7 @@ mod tests {
             }
             text
         };
-        let mut listing =
-            String::from(".maxstack 3\n.locals 0x11000001 /* ([0] int32); sig: 07010 8 */\n");
+        let mut listing = format!(".maxstack 3\n{locals}\n");
         let (mut rows, mut offset, mut depth) = (Vec::new(), 0, 1);
         for (index, item) in items.iter().enumerate() {
             let indent = "  ".repeat(depth);
@@ -1009,13 +1239,22 @@ mod tests {
         (rows, listing)
     }
 
+    /// The locals line of the fixture's method, and of the method with one more int32.
+    const LOCALS: [&str; 2] = [
+        ".locals 0x11000001 /* ([0] int32, [1] int32, [2] int32); sig: 0703080808 */",
+        ".locals 0x11000004 /* ([0] int32, [1] int32, [2] int32, [3] int32); sig: 070408080808 */",
+    ];
+
     fn target(rewritten: bool) -> Vec<Item> {
         use Item::{Close, Label, Op, Open};
-        let exit = Op(
-            "call",
-            "2833000006",
-            " 0x0a000033 /* Sdk.DynamicProbes.Hooks::Exit () -> void */",
-        );
+        // What takes the place of a ret: the store of the result and a leave.
+        let returned = |items: &mut Vec<Item>| {
+            if rewritten {
+                items.extend([Op("stloc.3", "0d", ""), Op("leave.s", "de00", " @done")]);
+            } else {
+                items.push(Op("ret", "2a", ""));
+            }
+        };
         let mut items = Vec::new();
         if rewritten {
             items.push(Op(
@@ -1023,6 +1262,7 @@ mod tests {
                 "2832000006",
                 " 0x0a000032 /* Sdk.DynamicProbes.Hooks::Enter () -> void */",
             ));
+            items.push(Open("try"));
         }
         items.extend([
             Op("ldstr", "7201000070", " 0x70000001 /* \"BODY value=\" */"),
@@ -1031,11 +1271,8 @@ mod tests {
             Op("ldarg.0", "02", ""),
             Op("brtrue.s", "2d01", " @body"),
         ]);
-        if rewritten {
-            items.push(exit);
-        }
+        returned(&mut items);
         items.extend([
-            Op("ret", "2a", ""),
             Label("body"),
             Op("ldarg.0", "02", ""),
             Op("switch", "450100000000000000", " (@try)"),
@@ -1059,10 +1296,23 @@ mod tests {
             Close,
             Label("leave"),
         ]);
+        returned(&mut items);
         if rewritten {
-            items.push(exit);
+            items.extend([
+                Close,
+                Open("finally"),
+                Op(
+                    "call",
+                    "2833000006",
+                    " 0x0a000033 /* Sdk.DynamicProbes.Hooks::Exit () -> void */",
+                ),
+                Op("endfinally", "dc", ""),
+                Close,
+                Label("done"),
+                Op("ldloc.3", "09", ""),
+                Op("ret", "2a", ""),
+            ]);
         }
-        items.push(Op("ret", "2a", ""));
         items
     }
 
@@ -1078,8 +1328,8 @@ mod tests {
         } else {
             out += "SDK_PROBES_UNAVAILABLE\n";
         }
-        let (before, before_listing) = method(&target(false));
-        let (after, after_listing) = method(&target(true));
+        let (before, before_listing) = method(&target(false), LOCALS[0]);
+        let (after, after_listing) = method(&target(true), LOCALS[1]);
         for (offset, opcode, bytes) in &before {
             writeln!(
                 out,
@@ -1097,6 +1347,7 @@ mod tests {
             (5, Some(29)),
             (6, Some(31)),
             (-2, None),
+            (-3, None),
         ] {
             writeln!(out, "CALL value={value}").unwrap();
             if profiled {
@@ -1121,16 +1372,14 @@ mod tests {
                 }
                 out += "SDK_ENTRY_EXIT_INSTRUMENTED returns=2\n";
             }
-            if value != -1 {
+            if value != -1 && value != -3 {
                 writeln!(out, "FINALLY value={value}").unwrap();
             }
+            if profiled {
+                out += "PROBE_EXIT\n";
+            }
             match result {
-                Some(result) => {
-                    if profiled {
-                        out += "PROBE_EXIT\n";
-                    }
-                    writeln!(out, "RETURN value={value} result={result}").unwrap();
-                }
+                Some(result) => writeln!(out, "RETURN value={value} result={result}").unwrap(),
                 None => writeln!(out, "THROW value={value}").unwrap(),
             }
         }
@@ -1198,7 +1447,58 @@ mod tests {
             "entry-exit-profiler",
             "success",
             &one_exit,
-            "After listing calls Enter 1 and Exit 1 times, expected 1 and 2",
+            "After listing calls Enter 1 and Exit 0 times, expected 1 and 1",
+        );
+        // Exit has to run when the method throws, in and out of its own handlers.
+        for thrown in ["-2", "-3"] {
+            let silent = success.replacen(
+                &format!("PROBE_EXIT\nTHROW value={thrown}\n"),
+                &format!("THROW value={thrown}\n"),
+                1,
+            );
+            assert_ne!(silent, success);
+            rejects(
+                "entry-exit-profiler",
+                "success",
+                &silent,
+                &format!("observed \"THROW value={thrown}\", expected \"PROBE_EXIT\""),
+            );
+        }
+        // The rewritten body: its own local signature, one way out, and a handler that
+        // is Exit and nothing else right in front of it.
+        let same_locals = success.replacen(LOCALS[1], LOCALS[0], 1);
+        rejects(
+            "entry-exit-profiler",
+            "success",
+            &same_locals,
+            "After listing must add one int32 local under a new token",
+        );
+        // In the listing and in the structured rows, which have to agree.
+        let other_local = success
+            .replacen("IL_003f: ldloc.3", "IL_003f: ldloc.2", 1)
+            .replacen(
+                "offset=0x003f opcode=ldloc.3",
+                "offset=0x003f opcode=ldloc.2",
+                1,
+            );
+        assert_ne!(other_local, success);
+        rejects(
+            "entry-exit-profiler",
+            "success",
+            &other_local,
+            "After listing is not Enter, a protected block, a finally handler of Exit alone",
+        );
+        let early = success.replacen(
+            "SDK_IL phase=after offset=0x0017 opcode=stloc.3",
+            "SDK_IL phase=after offset=0x0017 opcode=ret",
+            1,
+        );
+        assert_ne!(early, success);
+        rejects(
+            "entry-exit-profiler",
+            "success",
+            &early,
+            "rewritten IL must return from its last instruction only; observed 2 returns",
         );
 
         let gap = success.replacen(
@@ -1691,5 +1991,103 @@ mod tests {
                 .contains("not valid UTF-8")
         );
         assert!(covers("entry-exit-profiler") && !covers("minimal-profiler"));
+    }
+
+    #[test]
+    fn coverage_compares_edge_counts_with_what_the_fixture_expects() {
+        let success = "\
+SDK_COVERAGE_SITE offset=0x0018 opcode=blt.s edges=0..2
+SDK_COVERAGE_SITE offset=0x001d opcode=ble.s edges=2..4
+SDK_COVERAGE_SITE offset=0x002c opcode=switch edges=4..8
+SDK_COVERAGE_INSTRUMENTED methods=9 string=70000904 sites=3 edges=8
+COVERAGE_HITS=8 FINALLY_COUNT=8 SUM=180
+COVERAGE_EXPECTED loop=7/8 condition=3/5 cases=2,0,1 default=5
+COVERAGE_EDGE_HITS=0:8,1:7,2:3,3:5,4:5,5:2,7:1
+";
+        verify("coverage-profiler", "success", success).unwrap();
+        // The compiler may turn either condition round.
+        let turned = success.replace("0:8,1:7,2:3,3:5", "0:7,1:8,2:5,3:3");
+        verify("coverage-profiler", "success", &turned).unwrap();
+        for (from, to, needle) in [
+            // A way that was not counted, and one that was counted for another.
+            (
+                "0:8,1:7",
+                "0:8",
+                "went their two ways [[0, 8], [3, 5]] times",
+            ),
+            (
+                "2:3,3:5",
+                "2:5,3:5",
+                "went their two ways [[5, 5], [7, 8]] times",
+            ),
+            ("0:8,1:7,2:3,3:5", "0:8,1:3,2:7,3:5", "went their two ways"),
+            // The cases are in the order of the source, after the way on.
+            (
+                "5:2,7:1",
+                "5:1,7:2",
+                "its cases [1, 0, 2], expected 5 and [2, 0, 1]",
+            ),
+            ("4:5,5:2", "4:2,5:5", "took no case 2 times"),
+            ("5:2,7:1", "5:2,6:1,7:1", "its cases [2, 1, 1]"),
+            // Edges that no site has, and sites that the summary does not count.
+            ("7:1", "7:1,8:1", "edge 8 was counted and no site has it"),
+            ("7:1", "7:one", "malformed edge count \"7:one\""),
+            (
+                "edges=8\n",
+                "edges=9\n",
+                "does not count 3 sites and 8 edges",
+            ),
+            ("sites=3", "sites=2", "does not count 3 sites and 8 edges"),
+            // Sites out of order, with a gap, with one edge, and of the wrong kinds.
+            ("edges=2..4", "edges=3..4", "has edges 3..4 after edge 2"),
+            (
+                "offset=0x001d",
+                "offset=0x0010",
+                "after edge 2 and offset 0x0018",
+            ),
+            ("edges=4..8", "edges=4..5", "has edges 4..5 after edge 4"),
+            (
+                "opcode=switch",
+                "opcode=beq",
+                "expected one switch site, observed 0",
+            ),
+            (
+                "opcode=ble.s",
+                "opcode=switch",
+                "expected one switch site, observed 2",
+            ),
+            ("offset=0x0018", "offset=24", "malformed site line"),
+            // What the fixture expects has to be there, once and whole.
+            ("loop=7/8", "loop=7", "loop of"),
+            ("cases=2,0,1", "cases=2,,1", "is not a list of counts"),
+            (" default=5", "", "has no default"),
+            (
+                "COVERAGE_EXPECTED",
+                "COVERAGE_UNEXPECTED",
+                "expected exactly one COVERAGE_EXPECTED",
+            ),
+            (
+                "COVERAGE_EDGE_HITS=",
+                "COVERAGE_EDGES=",
+                "expected exactly one COVERAGE_EDGE_HITS=",
+            ),
+        ] {
+            let broken = success.replacen(from, to, 1);
+            assert_ne!(broken, success, "{from}");
+            rejects("coverage-profiler", "success", &broken, needle);
+        }
+        // Without probes nothing is counted, which is not what the fixture expects.
+        let unprofiled = "\
+COVERAGE_EXPECTED loop=7/8 condition=3/5 cases=2,0,1 default=5
+COVERAGE_EDGE_HITS=
+";
+        rejects(
+            "coverage-profiler",
+            "success",
+            unprofiled,
+            "SDK_COVERAGE_INSTRUMENTED",
+        );
+        assert!(covers("coverage-profiler"));
+        assert!(verify("coverage-profiler", "summary", success).is_err());
     }
 }

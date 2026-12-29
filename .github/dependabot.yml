@@ -13,6 +13,15 @@ updates:
       prefix: build
       include: scope
 
+  # The ILVerify test tool is the only project with a NuGet dependency.
+  - package-ecosystem: nuget
+    directory: /tests/managed/IlVerifyTool
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+      include: scope
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

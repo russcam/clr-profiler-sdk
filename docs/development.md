@@ -60,11 +60,13 @@ Help and version exit with code 0, usage errors with code 2, and workflow failur
 | `test-clr` | Build and run the CLR integration suites |
 | `test-examples` | Run every `cargo run --example` launcher and its error handling |
 | `inspect-il` | Run an IL rewriting example with assertions and print its listings |
+| `verify-il` | Rewrite a compiled fixture's method bodies, then verify them with ILVerify and run them |
 | `verify-packages` | Package the SDK crates and test them from an independent consumer |
 | `new-profiler <DIR>` | Create a standalone profiler project |
 | `bench` | Run randomized process-level benchmarks |
 | `fuzz` | Seed the corpus and run libFuzzer |
 | `safety` | Run cargo-audit, Miri and fuzzing with explicitly installed tools |
+| `coverage` | Report line and branch coverage of the IL crate tests and the SDK unit tests |
 | `prepare-release <VERSION>` | Bump versions and regenerate the changelog for a release |
 
 Reports and child-process output are written under `artifacts/`, including when a step fails.
@@ -98,6 +100,43 @@ Reports go to `artifacts/cargo-examples`.
 
 `cargo xtask inspect-il --example entry-exit` (or `assembly-loader`) builds and runs an IL rewriting example with its full assertions, then prints the before and after listings.
 `--full-output` prints the whole trace; logs are saved under `artifacts/il-codes`.
+
+## ILVerify differential testing
+
+```sh
+cargo xtask verify-il --runtime 10
+cargo xtask verify-il --runtime 11 --skip-build
+```
+
+The task checks that rewriting a method body with `MethodEditor` leaves the method as verifiable as it was and leaves the program doing what it did.
+It builds two managed projects.
+`tests/managed/IlVerifyFixture` is a program whose methods cover the control flow and exception handling that the C# compiler produces, and which prints a deterministic result for each.
+`tests/managed/IlVerifyTool` exports the method bodies of an assembly with their local signatures, writes replacement bodies and new local signatures into a copy of it, and verifies an assembly with [ILVerify](https://www.nuget.org/packages/Microsoft.ILVerification) against the selected runtime's libraries.
+
+Each transformation in the catalogue in `xtask/src/verify_il.rs` rewrites every method body of the fixture.
+The rewritten copy must give no method a verification error that it did not have before, and must print what the original printed.
+Only the count of probe calls may differ: it is zero in the original and must be above zero after a transformation that inserts probes.
+The two checks find different defects, because ILVerify does not report every body that the runtime rejects; see [where inserted code is valid](il.md#where-inserted-code-is-valid).
+Detached insertions go only where that section says they are valid, and attached ones go before every instruction that is not the later part of a prefix group or of a delegate construction.
+Edits of branches and switches are built to keep where control ends up: an inverted condition has its two ways out exchanged, a retargeted branch goes to a `nop` in front of its old target, every `ret` becomes a branch to one `ret` at the end, and a new switch case goes where the switch falls through to.
+The inverted conditions are `brtrue`, `brfalse`, `beq` and `bne.un` only, because `.un` means unsigned for integers and unordered for floating-point numbers, so the other comparisons have no inverse that is right for both.
+New exception regions protect a `nop`, so their handlers never run: a finally and a declining filter in front of the first instruction, and a fault at the start of every `try` block and of every finally and fault handler, where control arrives with nothing on the stack.
+Every way out of every conditional branch and switch gets a call of the probe, in code that is inserted after the branch and that the branch or the case is sent to.
+Every body is wrapped in a `try` block twice, with a finally handler and with a fault handler, each of which calls the probe.
+A method that returns a value needs a local for it, so the rewrite states a local signature with one more local, and the tool adds that signature to the copy: it moves the metadata to the section that it appends, with the new rows at the end of the StandAloneSig table and their blobs at the end of the blob heap, and reads the copy back to check that nothing else changed.
+
+The last two transformations are negative controls, one for each check.
+A `pop` at entry must give every method a verification error, and a changed constant must verify and change the output.
+`--negative-control` holds the controls to the standard of the others, so the task then exits with code 1 and names what they broke.
+
+- `--runtime`, `--dotnet` and `--skip-build` mean what they mean for `test-clr`.
+- The tool is the only project in the repository with a NuGet dependency.
+  It is pinned to an exact version with a lock file, and the first build restores it from nuget.org.
+  The SDK crates and their consumers never build the tool.
+- `artifacts/il-verify/<os>-<runtime>/report.json` lists, for each method, its verification errors and what each transformation did to them, and for each transformation the methods it broke and how the output changed.
+  The logs, the exported and rewritten bodies and the patched copies of the fixture are beside it.
+
+A new editor operation adds a transformation that uses it to the catalogue.
 
 ## Package validation
 
@@ -177,10 +216,34 @@ cargo install cargo-audit --locked
 - `cargo xtask safety` runs cargo-audit, Miri on the IL and COM ownership tests, Miri on the SDK unit tests, and a fuzz campaign.
   `--skip-fuzz` leaves out the campaign, which is how CI runs the task.
   The IL tests read the checked-in method-body fixtures, so that Miri run disables host isolation.
+  The IL crate has no unsafe code, and Miri takes seconds to interpret each emitted body, so the relocation sweeps and the largest stack bounds are sampled or ignored under Miri and run in full by `cargo test`.
   The SDK's panic-containment tests intentionally leak quarantined panic payloads, so that Miri run ignores leaks while keeping strict provenance checks.
   The Miri runs take a few minutes in total.
 
 Fuzz and Miri builds use `artifacts/safety-target`.
+
+## Coverage
+
+`cargo xtask coverage` measures which lines and branches of the SDK crates the IL crate tests and the SDK unit tests run.
+It needs [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) and the nightly toolchain with the `llvm-tools` component, because branch coverage is not available on stable Rust.
+Install them explicitly; the task never installs software, and says what is missing when it cannot run:
+
+```sh
+rustup toolchain install nightly --profile minimal --component llvm-tools
+cargo install cargo-llvm-cov --locked
+```
+
+The task prints one row per source file and a total, and writes its reports to `artifacts/coverage`:
+
+- `summary.json` is the `llvm-cov` summary, with line and branch counts and percentages for every file.
+- `summary.md` is the printed table as Markdown, which CI adds to the job summary.
+- `lcov.info` has the line and branch data for editors and other tools.
+
+Generated source files, which carry an `@generated` marker in their header, are left out of the reports.
+The CLR integration tests are not measured: they run the SDK inside a CLR process, which the task does not instrument.
+Coverage is reported and never gated on a percentage.
+A threshold on shared CI runners adds noise, and the number does not say which missed branches matter; read the report for the file you are changing.
+Coverage builds use `artifacts/coverage-target`.
 
 ## Managed test fixtures
 

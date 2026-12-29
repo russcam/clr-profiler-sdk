@@ -132,3 +132,104 @@ fn load_int32_selects_the_shortest_encoding() {
         assert_eq!(instruction.len(), len, "{value}");
     }
 }
+
+/// ldc.i4 0; pop; ret behind a fat header that announces sections, padded to four bytes.
+fn guarded_code() -> Vec<u8> {
+    let code = [0x20, 0, 0, 0, 0, 0x26, 0x2a];
+    let mut body = MethodHeader::fat(true, false, 8, code.len() as u32, Token::NIL).to_bytes();
+    body.extend(code);
+    body.resize(body.len().next_multiple_of(4), 0);
+    body
+}
+
+#[test]
+fn a_section_that_announces_another_round_trips_in_both_encodings() {
+    let small = SmallSectionClause {
+        flag: CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE,
+        try_offset: 0,
+        try_length: 5,
+        handler_offset: 5,
+        handler_length: 1,
+        class_token_or_filter_offset: 0x0100_0002,
+    };
+    let fat = FatSectionClause {
+        flag: CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FINALLY,
+        try_offset: 0,
+        try_length: 5,
+        handler_offset: 5,
+        handler_length: 2,
+        class_token_or_filter_offset: 0,
+    };
+    let small_header = |more_sects| SmallSectionHeader {
+        is_eh_table: true,
+        more_sects,
+        data_size: 16,
+    };
+    let fat_header = |more_sects| FatSectionHeader {
+        is_eh_table: true,
+        more_sects,
+        data_size: 28,
+    };
+    // A small section first, then a fat one; and the other way round.
+    let mut small_first = guarded_code();
+    small_first.extend(small_header(true).to_bytes());
+    small_first.extend(small.to_bytes());
+    small_first.extend(fat_header(false).to_bytes());
+    small_first.extend(fat.to_bytes());
+    let mut fat_first = guarded_code();
+    fat_first.extend(fat_header(true).to_bytes());
+    fat_first.extend(fat.to_bytes());
+    fat_first.extend(small_header(false).to_bytes());
+    fat_first.extend(small.to_bytes());
+    for (body, first_is_small) in [(small_first, true), (fat_first, false)] {
+        let method = Method::parse(&body).unwrap();
+        assert_eq!(method.sections.len(), 2);
+        assert_eq!(
+            matches!(method.sections[0], Section::SmallSection(..)),
+            first_is_small
+        );
+        assert_eq!(method.to_bytes(), body);
+        // The editor gathers both into one fat section, in the same order.
+        let emitted = MethodEditor::parse(&body).unwrap().emit().unwrap();
+        let emitted = Method::parse(&emitted).unwrap();
+        let [Section::FatSection(header, clauses)] = &emitted.sections[..] else {
+            panic!("expected one fat section, not {:?}", emitted.sections);
+        };
+        assert_eq!((header.more_sects, header.data_size), (false, 52));
+        let handlers: Vec<_> = clauses.iter().map(|clause| clause.handler_length).collect();
+        assert_eq!(handlers, if first_is_small { [1, 2] } else { [2, 1] });
+    }
+    // The second section is missing although the first announces it.
+    let mut missing = guarded_code();
+    missing.extend(small_header(true).to_bytes());
+    missing.extend(small.to_bytes());
+    assert!(Method::parse(&missing).is_err());
+}
+
+#[test]
+fn only_exception_sections_with_whole_clauses_parse() {
+    // The headers can be built for other kinds of section, which the parser does not read.
+    let other = FatSectionHeader {
+        is_eh_table: false,
+        more_sects: false,
+        data_size: 4,
+    };
+    assert_eq!(other.to_bytes(), [0x40, 4, 0, 0]);
+    assert!(Section::parse(&other.to_bytes()).is_err());
+    let other = SmallSectionHeader {
+        is_eh_table: false,
+        more_sects: true,
+        data_size: 4,
+    };
+    assert_eq!(other.to_bytes(), [0x80, 4, 0, 0]);
+    assert!(Section::parse(&other.to_bytes()).is_err());
+    // A fat section one byte short of a clause, and a small one likewise.
+    let mut fat = vec![0x41, 4 + 23, 0, 0];
+    fat.extend([0; 23]);
+    assert!(Section::parse(&fat).is_err());
+    let mut small = vec![0x01, 4 + 11, 0, 0];
+    small.extend([0; 11]);
+    assert!(Section::parse(&small).is_err());
+    // An exception section without clauses is whole.
+    assert!(Section::parse(&[0x41, 4, 0, 0]).is_ok());
+}

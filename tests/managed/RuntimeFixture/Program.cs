@@ -12,13 +12,27 @@ public static class Program
 {
     public static int Hits;
     public static int FinallyCount;
+    // What CoverageWork counts besides its result, so that its loop and its condition stay in the IL.
+    public static int Steps;
+    public static int Large;
+    // How often control went each way that the coverage example numbered.
+    public static readonly int[] EdgeHits = new int[64];
     [MethodImpl(MethodImplOptions.NoInlining)]
     public static void Hit() => Interlocked.Increment(ref Hits);
     [MethodImpl(MethodImplOptions.NoInlining)]
+    public static void HitEdge(int edge)
+    {
+        if ((uint)edge < (uint)EdgeHits.Length) Interlocked.Increment(ref EdgeHits[edge]);
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
     public static int CoverageWork(int x)
     {
+        // A loop in front of the protected region and a condition inside it: two conditional
+        // branches, each of which goes its two ways a different number of times.
+        for (int i = 0; i < x % 3; i++) Steps++;
         try
         {
+            if (x > 4) Large++;
             switch (x)
             {
                 case 0: return 11;
@@ -98,9 +112,24 @@ public static class Program
         GC.Collect(2, GCCollectionMode.Forced, true, true);
         GC.WaitForPendingFinalizers();
         if (args.Contains("--stress")) StressCollectible();
-        int coverageSum = Enumerable.Range(0, 8).Sum(CoverageWork);
+        int[] inputs = Enumerable.Range(0, 8).ToArray();
+        int coverageSum = inputs.Sum(CoverageWork);
         Console.WriteLine($"COVERAGE_HITS={Hits} FINALLY_COUNT={FinallyCount} SUM={coverageSum}");
-        if (coverageSum != 180 || FinallyCount != 8 || Hits != (args.Contains("--coverage") ? 8 : 0)) return 3;
+        // How often CoverageWork goes each way, worked out from the inputs and not from the probes:
+        // the loop goes round again and ends, the condition holds and does not, and the switch
+        // takes each case and none.
+        int again = inputs.Sum(x => x % 3), large = inputs.Count(x => x > 4);
+        string cases = string.Join(",", Enumerable.Range(0, 7).Select(c => inputs.Count(x => x == c)));
+        Console.WriteLine(
+            $"COVERAGE_EXPECTED loop={again}/{inputs.Length} condition={large}/{inputs.Length - large} " +
+            $"cases={cases} default={inputs.Count(x => x is < 0 or > 6)}");
+        var edges = EdgeHits.Select((hits, edge) => (hits, edge)).Where(e => e.hits != 0);
+        Console.WriteLine($"COVERAGE_EDGE_HITS={string.Join(",", edges.Select(e => $"{e.edge}:{e.hits}"))}");
+        bool coverage = args.Contains("--coverage");
+        // Each call passes the condition and the switch once, and the loop once more than it goes round.
+        int taken = coverage ? again + 3 * inputs.Length : 0;
+        if (coverageSum != 180 || FinallyCount != 8 || Hits != (coverage ? 8 : 0)) return 3;
+        if (Steps != again || Large != large || EdgeHits.Sum() != taken) return 3;
         if (args.Contains("--rejit"))
         {
             // The example's unsafe requester requires completion before shutdown.

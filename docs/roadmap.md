@@ -26,11 +26,23 @@ Discuss larger items in an issue before starting.
 
 ## IL rewriting
 
-- Cascading branch-widening, switch-edge and exception-boundary fixtures, with independent comparison of every relocated exception clause field.
-- Checked block insertion, branch retargeting, switch and exception-region editing with explicit policies for incoming targets and region membership.
-- A checked stack budget for inserted probes, before general signature-aware stack analysis.
-- Byte offsets for the IL failures that still report none: split prefix groups, and exception clauses that are malformed or off an instruction boundary.
-- Branch coverage and ILVerify-based differential testing.
+- Wrapping a method body with a catch handler, which has to say what follows the handler: a rethrow, or a return of some value.
+  `wrap_in_try_finally` and `wrap_in_try_fault` cover the handlers that end by themselves, and a catch around a body is built with `add_region`; see [wrapping a body](il.md#wrapping-a-body).
+- Wrapping a body that has a `tail.` call or a `jmp`, which needs the prefix removed or the `jmp` turned into a call with the signature of the method.
+  Such a body is rejected with `ErrorKind::Unwrappable`.
+- A typed builder for the types of new locals.
+  `LocalSignature::push` takes a `TypeSignature`, which is built by hand or parsed from a blob.
+- A place in the exception table for a new handler other than last among the handlers of one protected block.
+  `add_region` puts the new region after the regions that protect the same block, so the runtime asks it last; see [exception regions](il.md#exception-regions).
+- An operation that puts a probe on one edge of a branch or a switch.
+  It is built today from an inserted probe, an inserted branch and a new target; see [a probe on an edge](il.md#a-probe-on-an-edge).
+- Policies for inserted branches and switches, which are always inserted detached.
+- A control-flow check for edits.
+  The editor does not check that control may flow between exception regions the way an edit leaves it; see [where inserted code is valid](il.md#where-inserted-code-is-valid).
+- Small exception sections when every clause fits.
+  The editor writes every clause in a fat section, which is valid and twelve bytes longer for each clause.
+- Signature-aware stack analysis, so that the stack bound is exact and covers edits that change control flow.
+  The editor's bound is checked for probes and conservative for other edits, and the caller states it after an edit that changes where control goes, such as an inserted or retargeted branch or a removed `ret`.
 
 ## Managed assembly loading
 

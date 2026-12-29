@@ -28,9 +28,9 @@ See [compatibility](../docs/compatibility.md) for tested platforms.
 | `exception-profiler` | Exception callbacks and type resolution |
 | `stack-profiler` | Synchronous stack snapshots |
 | `instrumentation-profiler` | Change a managed return value using IL |
-| `coverage-profiler` | IL probes, branch/exception-region relocation and hit counts |
+| `coverage-profiler` | IL probes at method entry and on every edge of every conditional branch and switch, with hit counts |
 | `rejit-profiler` | Recompile a method and wait for the native worker before shutdown |
-| `entry-exit-profiler` | Dynamic probe assembly created by a managed startup hook |
+| `entry-exit-profiler` | Dynamic probe assembly created by a managed startup hook, called on entry and on every way out of a method |
 | `assembly-loader-profiler` | Load a helper DLL through injected IL without a startup hook |
 | `benchmark-profiler` | Run one benchmark workload; startup is the default |
 | `failure-profiler` | Intentional callback panic containment; a panic message is expected |

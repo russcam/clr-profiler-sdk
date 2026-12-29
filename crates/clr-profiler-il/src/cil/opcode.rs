@@ -86,6 +86,29 @@ pub enum StackBehaviorPop {
     /// Stack input pattern: a native integer, a native integer, a native integer.
     PopIPopIPopI,
 }
+impl StackBehaviorPop {
+    /// How many values the instruction takes from the evaluation stack, or `None` when
+    /// that depends on a signature: the arguments of a call, or the value that `ret`
+    /// returns.
+    ///
+    /// ```
+    /// use clr_profiler_il::Opcode;
+    ///
+    /// assert_eq!(Opcode::STELEM_I4.stack_behavior_pop.size(), Some(3));
+    /// assert_eq!(Opcode::CALL.stack_behavior_pop.size(), None);
+    /// ```
+    pub const fn size(&self) -> Option<usize> {
+        Some(match self {
+            Pop0 => 0,
+            Pop1 | PopI | PopRef => 1,
+            Pop1Pop1 | PopIPopI | PopIPopI8 | PopIPopR4 | PopIPopR8 | PopRefPop1 | PopIPop1
+            | PopRefPopI => 2,
+            PopRefPopIPopI | PopRefPopIPopI8 | PopRefPopIPopR4 | PopRefPopIPopR8
+            | PopRefPopIPopRef | PopRefPopIPop1 | PopIPopIPopI => 3,
+            VarPop => return None,
+        })
+    }
+}
 #[derive(Debug, Eq, PartialEq, Hash, Copy, Clone)]
 /// Declarative stack-push categories from the CLR opcode table. These do not validate stack types.
 pub enum StackBehaviorPush {
@@ -109,20 +132,22 @@ pub enum StackBehaviorPush {
     VarPush,
 }
 impl StackBehaviorPush {
-    /// Return the table's push count, treating `VarPush` as one.
-    /// This is not a stack-depth calculation: calls require signature-dependent analysis.
-    pub fn size(&self) -> usize {
-        match self {
+    /// How many values the instruction puts on the evaluation stack, or `None` when that
+    /// depends on a signature: a call pushes its result unless it returns `void`.
+    ///
+    /// ```
+    /// use clr_profiler_il::Opcode;
+    ///
+    /// assert_eq!(Opcode::DUP.stack_behavior_push.size(), Some(2));
+    /// assert_eq!(Opcode::CALL.stack_behavior_push.size(), None);
+    /// ```
+    pub const fn size(&self) -> Option<usize> {
+        Some(match self {
             Push0 => 0,
-            Push1 => 1,
-            PushI => 1,
-            PushRef => 1,
-            PushI8 => 1,
-            PushR4 => 1,
-            PushR8 => 1,
+            Push1 | PushI | PushRef | PushI8 | PushR4 | PushR8 => 1,
             Push1Push1 => 2,
-            VarPush => 1,
-        }
+            VarPush => return None,
+        })
     }
 }
 
@@ -566,6 +591,21 @@ impl Opcode {
         }
     }
 
+    /// Whether the runtime's table reserves this encoding, which it names `unused`.
+    ///
+    /// The lookups return reserved entries because they describe the table. The runtime
+    /// compiles no method that executes one, and [`crate::MethodEditor`] rejects them.
+    /// One of them is `0xFE 0x19`, which ECMA-335 gives to the `no.` prefix.
+    ///
+    /// ```
+    /// use clr_profiler_il::Opcode;
+    ///
+    /// assert!(Opcode::from_byte(0x24).is_reserved());
+    /// assert!(!Opcode::NOP.is_reserved());
+    /// ```
+    pub fn is_reserved(&self) -> bool {
+        self.name == "unused"
+    }
     /// Widen ordinary short branch opcodes, returning other opcodes unchanged.
     /// `leave.s` is not widened here; [`crate::MethodEditor`] relocates it separately.
     pub fn short_to_long_form(opcode: Opcode) -> Opcode {

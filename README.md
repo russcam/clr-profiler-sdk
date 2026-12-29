@@ -143,8 +143,8 @@ Running the examples requires a .NET SDK that can build `net10.0` projects.
 | [exception](examples/exception-profiler/src/lib.rs) | Exception type resolution |
 | [stack](examples/stack-profiler/src/lib.rs) | Bounded synchronous stack snapshots |
 | [instrumentation](examples/instrumentation-profiler/src/lib.rs) | Replacing a method body at JIT time |
-| [coverage](examples/coverage-profiler/src/lib.rs) | Metadata emission and method-entry probes with switch and exception-region relocation |
-| [entry/exit](examples/entry-exit-profiler/README.md) | Calling managed probes on method entry and every normal return |
+| [coverage](examples/coverage-profiler/src/lib.rs) | Metadata emission, method-entry probes and a probe on every edge of every conditional branch and switch |
+| [entry/exit](examples/entry-exit-profiler/README.md) | Calling managed probes on method entry and on every way out, by wrapping the body in try/finally |
 | [assembly loader](examples/assembly-loader-profiler/README.md) | Loading a managed helper from injected IL without a startup hook |
 | [ReJIT](examples/rejit-profiler/src/lib.rs) | Requesting recompilation from a native worker thread and supplying new IL |
 
