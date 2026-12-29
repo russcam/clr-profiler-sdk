@@ -245,6 +245,42 @@ The fixture reads the provider of the example through a session on the diagnosti
 An oracle compares what the fixture wrote, what the profiler was told and wrote, and what the fixture read, and requires that the profiler was told of no event of its own provider and of none that the fixture wrote after the session stopped, and that a write after shutdown was refused.
 A control run without a profiler reads nothing.
 
+## Allocation sampling evidence
+
+At pinned runtime revision `db819c2bdb5aa4c2efc4de8d935de245dd100e36`:
+
+1. The manifest of the runtime's provider, `Microsoft-Windows-DotNETRuntime`, defines [AllocationSampled](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/ClrEtwAll.man#L4330-L4333) as event 303 at the informational level under the [allocation sampling keyword](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/ClrEtwAll.man#L94-L95), `0x80000000000`, and [GCAllocationTick](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/ClrEtwAll.man#L3358-L3361) as event 10, of which version 4 is the newest, at the verbose level under the [collector keyword](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/ClrEtwAll.man#L16), `0x1`.
+2. An [AllocationSampled](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/ClrEtwAll.man#L3210-L3217) event carries the kind of allocation in 32 bits, the runtime instance in 16, the type as a pointer, the name of the type as a string, the address as a pointer, the size of the object in 64 bits and the offset of the sampled byte in 64.
+   A [GCAllocationTick](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/ClrEtwAll.man#L1179-L1188) of version 4 carries the amount in 32 bits, the kind in 32, the runtime instance in 16, the amount in 64, the type, the name of the type, the heap in 32 bits, the address and the size of the object in 64.
+   The [kind](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/ClrEtwAll.man#L483-L487) is zero for the small object heap, one for the large and two for the pinned.
+3. With the sampling keyword enabled, the allocator [decides for each object](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/gchelpers.cpp#L363-L439) that leaves the fast path whether it holds a sampled byte, from a distance to the next sampled byte that it [draws at random](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/gcheaputilities.h#L117-L123) with a [mean of 102400 bytes](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/gcheaputilities.h#L19).
+   It [writes the event](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/gchelpers.cpp#L421-L428) on the allocating thread, in cooperative mode, after the collector has given the memory and before the type has been written into the object.
+   The size is the size of the object rounded up to the pointer size.
+4. The [type](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/gchelpers.cpp#L331-L361) of the event is the method table of the object that the thread is allocating, which is what the profiling interface gives as the `ClassID` of an object.
+5. The collector counts what it hands out on each heap, and when the count [passes 100 KB](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/gc/gc.cpp#L19082-L19098) it fires a tick for the object that is being allocated, [after it has released](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/gc/gc.cpp#L17080-L17102) the lock of the allocation.
+   The runtime [writes no tick](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/gctoclreventsink.cpp#L157-L173) while the sampling keyword is enabled for any session.
+6. The runtime's design note gives the [estimate](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/docs/design/features/RandomizedAllocationSampling.md#estimation-approach-1-weighted-samples) that a sample of size `n` stands for: `n / (1 - q^n)`, where `q` is the chance that a byte is not sampled.
+7. At exit the runtime [shuts EventPipe down](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/ceemain.cpp#L1185-L1189), which stops every session, before it [tells the profiler](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/ceemain.cpp#L1300-L1304) of the shutdown.
+
+`AllocationSample::parse` reads the fields of item 2 with the checked reader, and takes any later version of either event to start with the same fields.
+It gives the address as a number and not as an object: by item 3 the object is not yet one, and it can move as soon as the callback returns.
+`AllocationSample::estimated_bytes` is the estimate of item 6 for a randomized sample, and the amount of item 5 for a tick.
+
+`AllocationSampling::sample` reads only events of the runtime's provider.
+It asks for the name of the provider the first time, and keeps the identifier: the runtime creates the provider when it starts and deletes it when the process ends, so the identifier does not come to mean another provider.
+An identifier that is not the provider is not remembered, because that one can.
+
+The callback of a sample runs inside the allocation.
+By item 3 the thread holds no lock of the collector, but it is in cooperative mode and may not block, and the callback may not trigger a collection, which the runtime states for every delivered event.
+The safe API offers nothing there that does: the name of the provider and the writing of an event neither block nor allocate a managed object.
+
+A sample comes without a stack, by item 9 of the session evidence.
+
+The `allocation-sampling-profiler` example starts a session with one kind of sample or the other and adds up what the samples of two types of its fixture stand for.
+The fixture allocates two million objects of 80 bytes and 400 arrays of 160 KB, and reports the bytes that the runtime counted for its thread, which does not come from events.
+The oracle requires each estimate to be within a fifth of that count, which is eight standard deviations for the randomized samples, and the sizes, the heaps and the classes of the samples to be those of the two types.
+By item 7 the example is also told of the event that describes the process, when the runtime stops its session at exit.
+
 ## Failure policy
 
 ### Application-executed assembly loader

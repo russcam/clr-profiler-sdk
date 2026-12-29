@@ -92,6 +92,7 @@ Contexts borrow runtime state for the duration of one callback and cannot be sto
 An `ObjectHandle`, made by `ObjectContext::create_handle`, is the value to keep when an object is needed again later: it can be stored, sent to other threads, and is refused once shutdown has begun.
 An `EventPipeEvent`, defined during `initialize`, is kept in the same way and writes an event of the profiler's own EventPipe provider from any callback or thread.
 An EventPipe session, started during `initialize`, delivers the events of the providers that it names to `event_pipe_event_delivered`.
+`AllocationSampling` reads the allocation samples of the runtime from such a session, with an estimate of the bytes that each sample stands for.
 
 | Context | Callback | Operations |
 | --- | --- | --- |

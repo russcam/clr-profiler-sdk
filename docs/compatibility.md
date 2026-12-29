@@ -34,7 +34,7 @@ The structure layouts were recorded on x64, and the ARM64 probes must measure th
 | Object handles (`ICorProfilerInfo13`) | Available | Weak, strong and pinned handles made in allocation and exception callbacks, usable from any thread until shutdown |
 | EventPipe providers and events (`ICorProfilerInfo12`) | Available | Providers and typed events defined during initialization, written from any thread until shutdown |
 | EventPipe sessions and event delivery (`ICorProfilerInfo12`, `ICorProfilerCallback10`) | Available | Sessions started during initialization, events delivered with borrowed values and a checked reader, stop as an unsafe operation of a profiler thread |
-| Allocation sampling | Available | None yet |
+| Allocation sampling (events of the runtime's EventPipe provider) | `AllocationSampled` from .NET 10, `GCAllocationTick` on every runtime | Both read as typed samples with the estimate of the bytes that each stands for; no stack |
 | Attach and detach | Raw interfaces | `InitializeForAttach` is rejected |
 | Enter/leave/tail-call hooks | Function-pointer declarations | None; register-preserving stubs are not provided |
 

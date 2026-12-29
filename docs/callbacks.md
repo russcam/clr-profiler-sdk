@@ -111,6 +111,47 @@ The safe API leaves two functions of the runtime out.
 A session does not ask for rundown events, and a provider cannot be added to a running session: the runtime's function for that has no effect on a provider that already exists.
 `EventPipeSession::as_raw` gives the session number for the raw interface.
 
+## Allocation sampling
+
+The runtime reports a sample of the objects that a process allocates, at a cost that does not grow with the number of objects, which `ObjectAllocated` cannot do.
+Since .NET 10 it samples one byte in 102400 at random and reports the object that holds it.
+Every runtime also reports the object that takes the bytes allocated on a heap past each 100 KB, which favours big objects, unless a session listens for the randomized samples.
+
+`AllocationSampling` holds what a session asks for and reads the samples.
+A profiler starts a session with `AllocationSampling::RANDOMIZED` or `AllocationSampling::TICKS` in `initialize`, keeps an `AllocationSampling`, and gives every delivered event to `sample`, which returns an `AllocationSample` for a sample and `None` for anything else.
+
+```rust,ignore
+fn initialize(context: &ProfilerContext<'_>) -> Result<Self> {
+    context.start_event_pipe_session(&[AllocationSampling::RANDOMIZED])?;
+    Ok(Self { sampling: AllocationSampling::new(), bytes: AtomicU64::new(0) })
+}
+
+fn event_pipe_event_delivered(
+    &self,
+    context: &EventPipeContext<'_>,
+    event: EventPipeEventDelivered<'_>,
+) -> Result {
+    if let Some(sample) = self.sampling.sample(context, &event)? {
+        self.bytes.fetch_add(sample.estimated_bytes() as u64, Ordering::Relaxed);
+    }
+    Ok(())
+}
+```
+
+A sample has the heap of the object, the `ClassID` and the name of its type, its size and its address.
+`estimated_bytes` is the allocation that the sample stands for: the sum over the samples of a type estimates what objects of that type took.
+The estimate is good to a few percent from a thousand samples and poor from ten.
+
+The callback runs on the allocating thread, inside the allocation.
+It compares and counts: it does not wait, does not take a lock that an allocating thread can hold, and leaves strings and maps to another thread.
+`AllocationSample::is_type` compares the name of the type without making a string.
+The address is a number to tell objects apart by: the object is not finished when a randomized sample is reported, and cannot be given a handle there.
+
+A sample has no stack.
+The runtime walks the stack for the sessions of tools such as `dotnet-trace` and not for the session of a profiler.
+
+The runtime stops the session when the process exits, before it calls `shutdown`.
+
 ## Shutdown
 
 When shutdown begins, new runtime/metadata operations return `Error::Shutdown`.
@@ -139,5 +180,5 @@ This handshake is part of that example's safety contract; do not transplant it u
 A production implementation needs a module-lifetime and shutdown strategy, with separate handling of ReJITError callbacks.
 A successful request does not prove every method was recompiled.
 
-Dynamic attachment/detachment, asynchronous stack walking, enter/leave assembly stubs and allocation sampling are currently low-level research areas, not safe high-level capabilities.
+Dynamic attachment/detachment, asynchronous stack walking and enter/leave assembly stubs are currently low-level research areas, not safe high-level capabilities.
 InitializeForAttach returns an unsupported error.
