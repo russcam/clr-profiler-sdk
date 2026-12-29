@@ -123,11 +123,66 @@ pub struct EventPipeEventDelivered<'a> {
     /// The callback runs on the thread that writes the event, which is often but not
     /// always this one.
     pub thread: ThreadId,
-    /// The instruction pointers of a stack, innermost first, if the writer of the
-    /// event gave one with it. The runtime walks the stack of the writing thread for
-    /// the sessions that keep a buffer and not for the session of a profiler, so this
-    /// is empty for every event but the samples of the runtime's sample profiler.
-    pub stack: &'a [usize],
+    /// The stack that the writer of the event gave with it, if it gave one. The
+    /// runtime walks the stack of the writing thread for the sessions that keep a
+    /// buffer and not for the session of a profiler, so this is empty for every event
+    /// but the samples of the runtime's sample profiler, which
+    /// [`ThreadSampling`](crate::ThreadSampling) reads.
+    pub stack: EventStack<'a>,
+}
+
+/// The stack that came with an event: the instruction pointers of its frames,
+/// innermost first.
+///
+/// Only the runtime makes one, from the frames that it found when it walked a stack.
+/// That is what lets [`EventPipeContext::function_at`](crate::EventPipeContext::function_at)
+/// look up the function of a frame: the runtime is asked only about addresses that
+/// it reported itself, during the callback that reported them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EventStack<'a> {
+    frames: &'a [usize],
+}
+
+impl<'a> EventStack<'a> {
+    /// The stack of the frames that the runtime delivered with an event.
+    pub(crate) const fn new(frames: &'a [usize]) -> Self {
+        Self { frames }
+    }
+
+    /// The instruction pointers of the frames, innermost first. The first is where
+    /// the thread was, and each later one is where a call returns to. They are
+    /// numbers: nothing keeps the code that they point into, and they are not read.
+    #[must_use]
+    pub const fn frames(&self) -> &'a [usize] {
+        self.frames
+    }
+
+    /// The number of frames.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Whether the event came without a stack.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+}
+
+impl fmt::Debug for EventStack<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        /// An instruction pointer, written as an address.
+        struct Frame(usize);
+        impl fmt::Debug for Frame {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{:#x}", self.0)
+            }
+        }
+        f.debug_list()
+            .entries(self.frames.iter().copied().map(Frame))
+            .finish()
+    }
 }
 
 impl<'a> EventPipeEventDelivered<'a> {

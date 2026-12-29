@@ -34,7 +34,7 @@ pub use runtime::{
     EventValue, FunctionContext, FunctionMapping, HandleKind, JitContext, MetadataScopeInfo,
     MethodInfo, ModuleContext, ModuleInfo, ModuleMetadata, ObjectContext, ObjectHandle,
     ProfilerContext, RejitContext, RejitRequester, RuntimeInfo, StackFrame, StackSnapshotSummary,
-    TypeInfo,
+    ThreadSample, ThreadSampleKind, ThreadSampling, TypeInfo,
 };
 #[cfg(feature = "il")]
 pub use runtime::{AssemblyLoader, AssemblyLoaderOptions};

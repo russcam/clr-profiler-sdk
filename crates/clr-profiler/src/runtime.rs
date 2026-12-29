@@ -23,6 +23,7 @@ mod hooks;
 #[cfg(feature = "il")]
 mod il_listing;
 mod modules;
+mod thread_sample;
 pub use allocation_sample::{
     AllocationKind, AllocationSample, AllocationSampleSource, AllocationSampling,
 };
@@ -44,6 +45,7 @@ pub(crate) use hook_stubs::call_as_compiled_code;
 pub use hooks::{EnterLeaveHooks, FunctionContext, FunctionMapping};
 pub(crate) use hooks::{HOOKED, HookEntries, release as release_hooks};
 pub use modules::{MetadataScopeInfo, ModuleInfo, TypeInfo};
+pub use thread_sample::{ThreadSample, ThreadSampleKind, ThreadSampling};
 
 /// Metadata table identifier of TypeDef tokens.
 const TYPE_DEF: u8 = 0x02;

@@ -419,7 +419,7 @@ impl<P: Profiler> Object<P> {
                 activity_id: activity.as_ref().copied(),
                 related_activity_id: related.as_ref().copied(),
                 thread: crate::ThreadId::from_raw(thread),
-                stack: borrowed(stack, frames)?,
+                stack: crate::EventStack::new(borrowed(stack, frames)?),
             }
         };
         user.event_pipe_event_delivered(&context, event)

@@ -11,7 +11,9 @@
 //!
 //! An allocating profiler would use `ObjectAllocated` to see every object, at a cost
 //! for every object. A sample costs nothing for the objects that are not sampled.
-use clr_profiler::{AllocationKind, AllocationSample, AllocationSampleSource, AllocationSampling};
+use clr_profiler::{
+    AllocationKind, AllocationSample, AllocationSampleSource, AllocationSampling, EventStack,
+};
 use clr_profiler::{Result, prelude::*};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
@@ -50,7 +52,7 @@ impl Tally {
         }
     }
 
-    fn add(&self, sample: &AllocationSample<'_>, stack: &[usize]) {
+    fn add(&self, sample: &AllocationSample<'_>, stack: EventStack<'_>) {
         self.samples.fetch_add(1, Ordering::Relaxed);
         self.estimated
             .fetch_add(sample.estimated_bytes().round() as u64, Ordering::Relaxed);

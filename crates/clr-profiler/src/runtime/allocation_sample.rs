@@ -468,7 +468,7 @@ mod tests {
             activity_id: None,
             related_activity_id: None,
             thread: ThreadId::from_raw(0),
-            stack: &[],
+            stack: crate::EventStack::new(&[]),
         }
     }
 

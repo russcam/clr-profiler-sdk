@@ -10,7 +10,9 @@
 //! on the calling thread, so it is an operation of a thread that the profiler owns,
 //! and unsafe. See decision 0006.
 use super::{ProfilerContext, Runtime, event_pipe::native_name, gate::Gate, utf16};
-use crate::{Error, EventLevel, EventPipeProviderId, Result, error::check, sys};
+use crate::{
+    Error, EventLevel, EventPipeProviderId, EventStack, FunctionId, Result, error::check, sys,
+};
 use std::{fmt, marker::PhantomData, ptr, sync::Arc};
 
 /// A provider that a session listens to, and which of its events.
@@ -267,6 +269,9 @@ impl fmt::Debug for EventPipeContext<'_> {
 /// `HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)`, which the runtime gives for a name
 /// that does not fit.
 const INSUFFICIENT_BUFFER: i32 = 0x8007_007a_u32 as i32;
+/// `CORPROF_E_NOT_MANAGED_THREAD`, which the runtime gives on a thread that it has no
+/// thread of its own for.
+const NOT_MANAGED_THREAD: i32 = 0x8013_1355_u32 as i32;
 
 impl EventPipeContext<'_> {
     /// The provider that the callback is about.
@@ -321,6 +326,76 @@ impl EventPipeContext<'_> {
         Err(Error::InvalidNativeData(
             "an EventPipe provider name changed length between reads",
         ))
+    }
+
+    /// The function that frame `frame` of the stack of the delivered event is in, or
+    /// `None` if the runtime has no function for it that a profiler can name.
+    ///
+    /// The answer is `None` for a method that has no metadata, such as a dynamic
+    /// method or a stub that the runtime wrote. Every frame of a stack but the first
+    /// is the address that a call returns to, which is past the end of its function
+    /// when a function ends with a call that does not return: the answer is then
+    /// whatever follows that function in memory.
+    ///
+    /// The function is given as an identifier, which names it for as long as it is
+    /// loaded and keeps nothing loaded.
+    ///
+    /// The lookup is made here, in the callback, and only of a frame that the runtime
+    /// delivered, for two reasons that the
+    /// [safety model](https://github.com/russcam/clr-profiler-sdk/blob/main/docs/safety.md#code-lookup-evidence)
+    /// gives the evidence of. The runtime keeps the code that it looks at from being
+    /// unloaded only on its own threads, and it does not check an address before it
+    /// reads what it takes to be the code around it. A frame of a stack that it has
+    /// just walked is an address in code that exists.
+    ///
+    /// The lookup takes no lock on a thread that has suspended the runtime, which is
+    /// where the samples of [`ThreadSampling`](crate::ThreadSampling) are delivered,
+    /// and it lengthens that suspension by the time that it takes. A profiler keeps
+    /// the answers by address, so that a frame that it sees again costs no call.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] if the stack has no frame `frame`.
+    /// [`Error::InvalidState`] if the event is delivered on a thread that the runtime
+    /// has no thread of its own for, which a native writer of events can be.
+    /// [`Error::Shutdown`] once shutdown has begun, and [`Error::HResult`] if the
+    /// runtime refuses.
+    pub fn function_at(&self, stack: EventStack<'_>, frame: usize) -> Result<Option<FunctionId>> {
+        let address = *stack.frames().get(frame).ok_or(Error::InvalidInput(
+            "the stack of the event has no such frame",
+        ))?;
+        let info = &self.runtime.info;
+        let _operation = self.runtime.operations.enter()?;
+        let mut thread = 0;
+        // SAFETY: `thread` is writable, the function reads the thread of the caller
+        // and takes no lock, and the gate keeps shutdown from completing during it.
+        let status = unsafe { info.GetCurrentThreadID(&mut thread) };
+        if status == NOT_MANAGED_THREAD {
+            return Err(Error::InvalidState(
+                "a code address is looked up on a thread of the runtime",
+            ));
+        }
+        check(status)?;
+        let mut function = 0;
+        // SAFETY: the address is a frame that the runtime found on a stack and
+        // delivered to this callback, so it is in code that existed when the stack
+        // was walked; only the runtime makes an `EventStack`, and one cannot outlive
+        // its callback. The calling thread is one of the runtime's, as checked above,
+        // so the runtime keeps that code from being unloaded during the lookup: by
+        // the suspension that this thread holds or that waits for it, or by the
+        // reader lock of the code manager. `function` is writable. The function may
+        // be called at any time and does not collect, and the gate is held as above.
+        let status =
+            unsafe { info.GetFunctionFromIP(ptr::without_provenance(address), &mut function) };
+        if status == sys::E_FAIL {
+            return Ok(None);
+        }
+        check(status)?;
+        if function == 0 {
+            return Err(Error::InvalidNativeData(
+                "the runtime found a function and gave no identifier",
+            ));
+        }
+        Ok(Some(FunctionId::from_raw(function)))
     }
 }
 

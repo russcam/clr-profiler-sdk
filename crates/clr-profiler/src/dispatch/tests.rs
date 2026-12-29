@@ -346,7 +346,7 @@ impl Profiler for EventPipeReports {
             activity_id: event.activity_id,
             related_activity_id: event.related_activity_id,
             thread: event.thread,
-            stack: event.stack.to_vec(),
+            stack: event.stack.frames().to_vec(),
             read: (event.payload().u32(), name),
         });
         Ok(())
