@@ -34,6 +34,18 @@ const SHORT_BRANCHES: [Opcode; 14] = [
 /// How many branches a cascade has. Each one is widened by a separate pass over the body.
 const CHAIN: usize = 8;
 
+/// The short branches to test. This crate has no unsafe code, so Miri, which takes
+/// seconds to interpret each emission, gets `br.s` and `leave.s` and the other runs get
+/// all of them.
+fn short_branches() -> impl Iterator<Item = Opcode> {
+    let step = if cfg!(miri) {
+        SHORT_BRANCHES.len() - 1
+    } else {
+        1
+    };
+    SHORT_BRANCHES.into_iter().step_by(step)
+}
+
 fn short(opcode: Opcode, displacement: i8) -> Instruction {
     Instruction {
         opcode,
@@ -148,14 +160,22 @@ fn inserted(body: &[u8], at: usize, after: bool, instructions: &[Instruction]) -
 
 /// Insert one instruction, and enough to move every short branch out of range, before
 /// and after every instruction of `body` in turn.
+///
+/// Miri gets one position and the insertions before it.
 fn sweep(body: &[u8]) {
     let count = Differential::parse(body).unwrap().count();
-    // Miri interprets every emission, so it gets a sample of the positions.
-    let step = if cfg!(miri) { count / 6 + 1 } else { 1 };
-    for at in (0..count).step_by(step) {
-        for instructions in [vec![Instruction::nop()], vec![Instruction::nop(); 300]] {
+    let positions: Vec<usize> = if cfg!(miri) {
+        vec![count / 2]
+    } else {
+        (0..count).collect()
+    };
+    let many = if cfg!(miri) { 130 } else { 300 };
+    for at in positions {
+        for instructions in [vec![Instruction::nop()], vec![Instruction::nop(); many]] {
             inserted(body, at, false, &instructions);
-            inserted(body, at, true, &instructions);
+            if !cfg!(miri) {
+                inserted(body, at, true, &instructions);
+            }
         }
     }
 }
@@ -305,7 +325,7 @@ fn insertion_after_last_instruction_keeps_the_end_boundary_and_is_transactional(
 
 #[test]
 fn widening_a_forward_branch_pushes_the_branch_before_it_out_of_range() {
-    for opcode in SHORT_BRANCHES {
+    for opcode in short_branches() {
         // The last branch reaches exactly 127 bytes. Each branch before it has three more
         // bytes to spare than the one after, so it reaches its target until every branch
         // after it has grown by three bytes.
@@ -341,7 +361,7 @@ fn widening_a_forward_branch_pushes_the_branch_before_it_out_of_range() {
 
 #[test]
 fn widening_a_backward_branch_pushes_the_branch_after_it_out_of_range() {
-    for opcode in SHORT_BRANCHES {
+    for opcode in short_branches() {
         // The first branch reaches back exactly 128 bytes. A backward branch spans the
         // branches before it, so each has three more bytes to spare than the one before.
         let chain = |spare: i8| {
@@ -370,7 +390,7 @@ fn widening_a_backward_branch_pushes_the_branch_after_it_out_of_range() {
 
 #[test]
 fn a_branch_at_its_limit_is_widened_only_by_code_inside_its_span() {
-    for opcode in SHORT_BRANCHES {
+    for opcode in short_branches() {
         // Forward: the branch, 127 bytes, then its target.
         let mut code = vec![short(opcode, 127)];
         code.extend(vec![Instruction::nop(); 127]);
@@ -506,16 +526,24 @@ fn a_switch_without_targets_and_a_large_table_relocate() {
         Instruction::ret(),
     ];
     let mut both = Differential::parse(&body(&code, &[])).unwrap();
-    let nops = vec![Instruction::nop(); 1000];
+    // Code between the first instruction and the switch, and between the switch and
+    // the last instruction.
+    let filler: usize = if cfg!(miri) { 20 } else { 1000 };
+    let nops = vec![Instruction::nop(); filler];
     assert!(both.insert_before(1, &nops));
     assert!(both.insert_after(2, &nops));
     let emitted = Method::parse(&both.emit()).unwrap();
-    let Operand::InlineSwitch(_, targets) = &emitted.instructions[1001].operand else {
+    let Operand::InlineSwitch(_, targets) = &emitted.instructions[filler + 1].operand else {
         panic!("expected the switch");
     };
     assert_eq!(targets.len(), count);
+    let filler = filler as i32;
     for (case, target) in targets.iter().enumerate() {
-        let expected = if case % 2 == 0 { -table - 1001 } else { 1001 };
+        let expected = if case % 2 == 0 {
+            -table - 1 - filler
+        } else {
+            1 + filler
+        };
         assert_eq!(*target, expected, "case {case}");
     }
 }
@@ -721,6 +749,10 @@ fn nested_and_adjacent_regions_relocate_together() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "inserts 22,000 instructions into a crate without unsafe code"
+)]
 fn small_clause_fields_that_outgrow_their_width_are_not_truncated() {
     let original = guarded(CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FILTER);
     // Enough nine-byte instructions to pass the sixteen bits of a small offset, and
@@ -757,6 +789,10 @@ fn small_clause_fields_that_outgrow_their_width_are_not_truncated() {
 }
 
 #[test]
+#[cfg_attr(
+    miri,
+    ignore = "emits thousands of bodies from a crate without unsafe code"
+)]
 fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/managed");
     let manifest = include_str!("fixtures/managed/manifest.txt");
@@ -772,9 +808,7 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
         let count = parse().count();
         let size = code_size(&parse().emit());
         bodies += 1;
-        // Miri interprets every emission, so it gets a sample of the positions.
-        let step = if cfg!(miri) { count / 3 + 1 } else { 1 };
-        for at in (0..count).step_by(step) {
+        for at in 0..count {
             for instructions in [&one[..], &many[..]] {
                 for after in [false, true] {
                     let mut both = parse();
@@ -829,7 +863,7 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
             if at % 4 == 1 {
                 both.remove(at);
             }
-            if at % 16 == 0 || cfg!(not(miri)) && at % 4 == 0 {
+            if at % 4 == 0 {
                 both.emit();
             }
         }
