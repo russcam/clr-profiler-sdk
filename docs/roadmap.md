@@ -26,7 +26,6 @@ Discuss larger items in an issue before starting.
 
 ## IL rewriting
 
-- Cascading branch-widening, switch-edge and exception-boundary fixtures, with independent comparison of every relocated exception clause field.
 - Checked block insertion, branch retargeting, switch and exception-region editing with explicit policies for incoming targets and region membership.
 - A checked stack budget for inserted probes, before general signature-aware stack analysis.
 - Branch coverage and ILVerify-based differential testing.

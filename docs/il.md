@@ -81,6 +81,10 @@ Both are `unsafe`: syntax, stack bounds, call signatures, metadata tokens, contr
 ## Testing
 
 Unit fixtures compare 15 compiler-produced method bodies with `System.Reflection.Metadata` results (code bytes, max stack, exception-clause counts and normalized round trips).
-Fuzzing exercises malformed bodies and signatures and editor round trips.
+Relocation is tested against a reference model in `crates/clr-profiler-il/tests/support/reference.rs` that shares no code with the editor.
+The model reads headers, branch operands and exception clauses from the raw bytes, knows each instruction only by where it was in the original body, and predicts every byte of the emitted body, including all six fields of every exception clause.
+The relocation tests apply each edit to the editor and to the model, which must agree on whether the edit is accepted and on the emitted body.
+They cover chains of short branches in which widening one pushes the next out of range, forward and backward, for every short branch form at its exact limit; switches with no cases, with cases before, after and at the switch, and with a large table; insertion at every boundary of catch, filter, finally and fault regions, nested and adjacent regions, and small clause fields that outgrow their width; and every insertion point, removal, replacement and inserted branch in the 15 compiler-produced bodies.
+Fuzzing exercises malformed bodies and signatures, and edits every body the editor accepts with a script taken from the input, compared with the same model after each step.
 These tests validate structure; they do not prove that a transformation preserves program meaning.
 Branch coverage, automatic max-stack inference and ILVerify-based differential testing are not implemented.

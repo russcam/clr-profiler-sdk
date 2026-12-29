@@ -2,7 +2,163 @@
 // Copyright Russ Cam and contributors.
 
 //! Branch, switch, prefix and exception-region relocation regressions.
+//!
+//! The later tests edit each body through [`Differential`], which compares every emitted
+//! body byte for byte with an independent reference model, and then assert the fields
+//! that matter directly so that the model is not the only witness.
 use clr_profiler_il::*;
+use std::ops::Range;
+
+#[path = "support/reference.rs"]
+mod reference;
+use reference::Differential;
+
+/// Every branch with a one-byte displacement.
+const SHORT_BRANCHES: [Opcode; 14] = [
+    Opcode::BR_S,
+    Opcode::BRFALSE_S,
+    Opcode::BRTRUE_S,
+    Opcode::BEQ_S,
+    Opcode::BGE_S,
+    Opcode::BGT_S,
+    Opcode::BLE_S,
+    Opcode::BLT_S,
+    Opcode::BNE_UN_S,
+    Opcode::BGE_UN_S,
+    Opcode::BGT_UN_S,
+    Opcode::BLE_UN_S,
+    Opcode::BLT_UN_S,
+    Opcode::LEAVE_S,
+];
+
+/// How many branches a cascade has. Each one is widened by a separate pass over the body.
+const CHAIN: usize = 8;
+
+fn short(opcode: Opcode, displacement: i8) -> Instruction {
+    Instruction {
+        opcode,
+        operand: Operand::ShortInlineBrTarget(displacement),
+    }
+}
+
+/// The name of the four-byte form of a short branch.
+fn long_name(opcode: Opcode) -> &'static str {
+    opcode.name.trim_end_matches(".s")
+}
+
+/// The offset of each instruction of `code`, and then of its end.
+fn offsets(code: &[Instruction]) -> Vec<usize> {
+    let mut offsets = vec![0];
+    for instruction in code {
+        offsets.push(offsets[offsets.len() - 1] + instruction.len());
+    }
+    offsets
+}
+
+/// Replace each `leave.s` displacement with the one that reaches the instruction whose
+/// index it holds, so that bodies can be written with instruction indexes.
+fn resolve_leaves(mut code: Vec<Instruction>) -> Vec<Instruction> {
+    let offsets = offsets(&code);
+    for (index, instruction) in code.iter_mut().enumerate() {
+        if let (Opcode::LEAVE_S, Operand::ShortInlineBrTarget(target)) =
+            (instruction.opcode, &mut instruction.operand)
+        {
+            *target = (offsets[*target as usize] as i64 - offsets[index + 1] as i64) as i8;
+        }
+    }
+    code
+}
+
+/// A small clause over instruction indexes of `code`. `last` is the class token, or the
+/// index of the first filter instruction when `flag` is a filter.
+fn region(
+    code: &[Instruction],
+    flag: CorExceptionFlag,
+    block: Range<usize>,
+    handler: Range<usize>,
+    last: u32,
+) -> SmallSectionClause {
+    let offsets = offsets(code);
+    SmallSectionClause {
+        flag,
+        try_offset: offsets[block.start] as u16,
+        try_length: (offsets[block.end] - offsets[block.start]) as u8,
+        handler_offset: offsets[handler.start] as u16,
+        handler_length: (offsets[handler.end] - offsets[handler.start]) as u8,
+        class_token_or_filter_offset: if flag == CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FILTER {
+            offsets[last as usize] as u32
+        } else {
+            last
+        },
+    }
+}
+
+/// `code` behind a fat header, followed by one small exception section if there are clauses.
+fn body(code: &[Instruction], clauses: &[SmallSectionClause]) -> Vec<u8> {
+    let code: Vec<u8> = code.iter().flat_map(Instruction::to_bytes).collect();
+    let header = MethodHeader::fat(!clauses.is_empty(), false, 8, code.len() as u32, Token::NIL);
+    let mut body = header.to_bytes();
+    body.extend(code);
+    if !clauses.is_empty() {
+        body.resize(body.len().next_multiple_of(4), 0);
+        let header = SmallSectionHeader {
+            is_eh_table: true,
+            more_sects: false,
+            data_size: (4 + 12 * clauses.len()) as u8,
+        };
+        body.extend(header.to_bytes());
+        body.extend(clauses.iter().flat_map(SmallSectionClause::to_bytes));
+    }
+    body
+}
+
+/// The try offset and length, handler offset and length, and last field of each clause of
+/// an emitted body, which always has one fat section.
+fn clauses(emitted: &[u8]) -> Vec<[u32; 5]> {
+    let method = Method::parse(emitted).unwrap();
+    let [Section::FatSection(_, clauses)] = &method.sections[..] else {
+        panic!("expected one fat section, not {:?}", method.sections);
+    };
+    clauses
+        .iter()
+        .map(|clause| {
+            [
+                clause.try_offset,
+                clause.try_length,
+                clause.handler_offset,
+                clause.handler_length,
+                clause.class_token_or_filter_offset,
+            ]
+        })
+        .collect()
+}
+
+/// Insert `instructions` before or after instruction `at` of `body`, check the emission
+/// against the reference and return it.
+fn inserted(body: &[u8], at: usize, after: bool, instructions: &[Instruction]) -> Vec<u8> {
+    let mut both = Differential::parse(body).unwrap();
+    let accepted = if after {
+        both.insert_after(at, instructions)
+    } else {
+        both.insert_before(at, instructions)
+    };
+    assert!(accepted, "insertion at {at} was rejected");
+    both.emit()
+}
+
+/// Insert one instruction, and enough to move every short branch out of range, before
+/// and after every instruction of `body` in turn.
+fn sweep(body: &[u8]) {
+    let count = Differential::parse(body).unwrap().count();
+    // Miri interprets every emission, so it gets a sample of the positions.
+    let step = if cfg!(miri) { count / 6 + 1 } else { 1 };
+    for at in (0..count).step_by(step) {
+        for instructions in [vec![Instruction::nop()], vec![Instruction::nop(); 300]] {
+            inserted(body, at, false, &instructions);
+            inserted(body, at, true, &instructions);
+        }
+    }
+}
 
 #[test]
 fn short_forward_and_backward_branches_expand_to_long() {
@@ -145,4 +301,542 @@ fn insertion_after_last_instruction_keeps_the_end_boundary_and_is_transactional(
         ]
     );
     assert_eq!(MethodEditor::parse(&body).unwrap().emit().unwrap(), body);
+}
+
+#[test]
+fn widening_a_forward_branch_pushes_the_branch_before_it_out_of_range() {
+    for opcode in SHORT_BRANCHES {
+        // The last branch reaches exactly 127 bytes. Each branch before it has three more
+        // bytes to spare than the one after, so it reaches its target until every branch
+        // after it has grown by three bytes.
+        let chain = |spare: i8| {
+            let mut code: Vec<_> = (1..=CHAIN)
+                .map(|branch| short(opcode, 127 - spare - 3 * (CHAIN - branch) as i8))
+                .collect();
+            code.extend(vec![Instruction::nop(); 128]);
+            code.push(Instruction::ret());
+            body(&code, &[])
+        };
+        let original = chain(0);
+        // Untouched, every branch still reaches.
+        assert_eq!(Differential::parse(&original).unwrap().emit(), original);
+        // One more byte inside every span widens the last branch and then, one pass after
+        // another, all the others. Each ends up exactly one byte over the limit.
+        let emitted = inserted(&original, CHAIN, false, &[Instruction::nop()]);
+        for branch in &Method::parse(&emitted).unwrap().instructions[..CHAIN] {
+            assert_eq!(branch.opcode.name, long_name(opcode));
+            assert_eq!(branch.operand, Operand::InlineBrTarget(128));
+        }
+        // With one byte to spare in each branch, the same insertion widens nothing.
+        let emitted = inserted(&chain(1), CHAIN, false, &[Instruction::nop()]);
+        for (index, branch) in Method::parse(&emitted).unwrap().instructions[..CHAIN]
+            .iter()
+            .enumerate()
+        {
+            let displacement = 127 - 3 * (CHAIN - 1 - index) as i8;
+            assert_eq!(*branch, short(opcode, displacement));
+        }
+    }
+}
+
+#[test]
+fn widening_a_backward_branch_pushes_the_branch_after_it_out_of_range() {
+    for opcode in SHORT_BRANCHES {
+        // The first branch reaches back exactly 128 bytes. A backward branch spans the
+        // branches before it, so each has three more bytes to spare than the one before.
+        let chain = |spare: i8| {
+            let mut code = vec![Instruction::nop(); 126];
+            code.extend((0..CHAIN).map(|branch| short(opcode, -128 + spare + 3 * branch as i8)));
+            code.push(Instruction::ret());
+            body(&code, &[])
+        };
+        let original = chain(0);
+        assert_eq!(Differential::parse(&original).unwrap().emit(), original);
+        let emitted = inserted(&original, 126, false, &[Instruction::nop()]);
+        for branch in &Method::parse(&emitted).unwrap().instructions[127..127 + CHAIN] {
+            assert_eq!(branch.opcode.name, long_name(opcode));
+            // 128 bytes back, the inserted byte, and the three more of the branch itself.
+            assert_eq!(branch.operand, Operand::InlineBrTarget(-132));
+        }
+        let emitted = inserted(&chain(1), 126, false, &[Instruction::nop()]);
+        for (index, branch) in Method::parse(&emitted).unwrap().instructions[127..127 + CHAIN]
+            .iter()
+            .enumerate()
+        {
+            assert_eq!(*branch, short(opcode, -128 + 3 * index as i8));
+        }
+    }
+}
+
+#[test]
+fn a_branch_at_its_limit_is_widened_only_by_code_inside_its_span() {
+    for opcode in SHORT_BRANCHES {
+        // Forward: the branch, 127 bytes, then its target.
+        let mut code = vec![short(opcode, 127)];
+        code.extend(vec![Instruction::nop(); 127]);
+        code.push(Instruction::ret());
+        let forward = body(&code, &[]);
+        let branch = |emitted: &[u8], index: usize| {
+            Method::parse(emitted).unwrap().instructions[index].clone()
+        };
+        let nop = [Instruction::nop()];
+        // Before the branch and after the target, the span is unchanged.
+        assert_eq!(branch(&inserted(&forward, 0, false, &nop), 1), code[0]);
+        assert_eq!(branch(&inserted(&forward, 128, true, &nop), 0), code[0]);
+        // Before the target is inside the span, because the target stays the instruction
+        // that it was.
+        let widened = branch(&inserted(&forward, 128, false, &nop), 0);
+        assert_eq!(widened.opcode.name, long_name(opcode));
+        assert_eq!(widened.operand, Operand::InlineBrTarget(128));
+
+        // Backward: the target, 125 more bytes, then the branch, whose own two bytes count.
+        let mut code = vec![Instruction::nop(); 126];
+        code.push(short(opcode, -128));
+        code.push(Instruction::ret());
+        let backward = body(&code, &[]);
+        assert_eq!(branch(&inserted(&backward, 0, false, &nop), 127), code[126]);
+        assert_eq!(
+            branch(&inserted(&backward, 126, true, &nop), 126),
+            code[126]
+        );
+        let widened = branch(&inserted(&backward, 0, true, &nop), 127);
+        assert_eq!(widened.opcode.name, long_name(opcode));
+        assert_eq!(widened.operand, Operand::InlineBrTarget(-132));
+    }
+}
+
+#[test]
+fn branches_that_span_each_other_are_widened_together() {
+    // A forward branch over a backward branch that reaches back over it. Both are at
+    // their limits, and the byte is inserted where only the forward branch spans it.
+    let mut code = vec![Instruction::br_s(127)];
+    code.extend(vec![Instruction::nop(); 124]);
+    code.push(Instruction::br_s(-128));
+    code.push(Instruction::nop());
+    code.push(Instruction::ret());
+    let original = body(&code, &[]);
+    assert_eq!(Differential::parse(&original).unwrap().emit(), original);
+    let emitted = inserted(&original, 127, false, &[Instruction::nop()]);
+    let instructions = Method::parse(&emitted).unwrap().instructions;
+    // The forward branch grows by three bytes inside the span of the backward branch,
+    // which grows by three bytes inside the span of the forward branch.
+    assert_eq!(instructions[0], Instruction::br(131));
+    assert_eq!(instructions[125], Instruction::br(-134));
+    sweep(&original);
+}
+
+#[test]
+fn a_switch_relocates_targets_before_it_after_it_and_at_itself() {
+    // nop; ldc.i4.0; switch; nop; ret. The switch is 25 bytes and ends at offset 27.
+    let cases = [0, -27, -25, -26, 1];
+    let code = [
+        Instruction::nop(),
+        Instruction::ldc_i4_0(),
+        Instruction::switch(5, cases.to_vec()),
+        Instruction::nop(),
+        Instruction::ret(),
+    ];
+    let original = body(&code, &[]);
+    let targets = |emitted: &[u8], index: usize| match &Method::parse(emitted).unwrap().instructions
+        [index]
+        .operand
+    {
+        Operand::InlineSwitch(count, targets) => {
+            assert_eq!(*count as usize, targets.len());
+            targets.clone()
+        }
+        operand => panic!("expected a switch, not {operand:?}"),
+    };
+    assert_eq!(targets(&original, 2), cases);
+    let nops = vec![Instruction::nop(); 300];
+    // Before the first instruction: the body moves as one, so nothing changes.
+    assert_eq!(targets(&inserted(&original, 0, false, &nops), 302), cases);
+    // After the first instruction, which only the second case reaches back over.
+    assert_eq!(
+        targets(&inserted(&original, 0, true, &nops), 302),
+        [0, -327, -25, -26, 1]
+    );
+    // Between ldc.i4.0 and the switch, which the case that names ldc.i4.0 also spans.
+    assert_eq!(
+        targets(&inserted(&original, 2, false, &nops), 302),
+        [0, -327, -25, -326, 1]
+    );
+    // Straight after the table: the case with displacement zero follows its instruction.
+    assert_eq!(
+        targets(&inserted(&original, 3, false, &nops), 2),
+        [300, -27, -25, -26, 301]
+    );
+    // Before the last instruction, which the last case names.
+    assert_eq!(
+        targets(&inserted(&original, 4, false, &nops), 2),
+        [0, -27, -25, -26, 301]
+    );
+    sweep(&original);
+}
+
+#[test]
+fn a_switch_without_targets_and_a_large_table_relocate() {
+    // A switch may have no cases, which leaves a count and nothing to relocate.
+    let empty = body(
+        &[
+            Instruction::ldc_i4_0(),
+            Instruction::switch(0, vec![]),
+            Instruction::ret(),
+        ],
+        &[],
+    );
+    let emitted = inserted(&empty, 1, false, &[Instruction::nop()]);
+    assert_eq!(
+        Method::parse(&emitted).unwrap().instructions[2],
+        Instruction::switch(0, vec![])
+    );
+    sweep(&empty);
+
+    // A table larger than a short branch or a small section could describe, with cases
+    // that go back to the first instruction and on to the last in turn.
+    let count: usize = if cfg!(miri) { 300 } else { 20_000 };
+    let table = 5 + 4 * count as i32;
+    let cases: Vec<i32> = (0..count)
+        .map(|case| if case % 2 == 0 { -table - 1 } else { 1 })
+        .collect();
+    let code = [
+        Instruction::ldc_i4_0(),
+        Instruction::switch(count as u32, cases),
+        Instruction::nop(),
+        Instruction::ret(),
+    ];
+    let mut both = Differential::parse(&body(&code, &[])).unwrap();
+    let nops = vec![Instruction::nop(); 1000];
+    assert!(both.insert_before(1, &nops));
+    assert!(both.insert_after(2, &nops));
+    let emitted = Method::parse(&both.emit()).unwrap();
+    let Operand::InlineSwitch(_, targets) = &emitted.instructions[1001].operand else {
+        panic!("expected the switch");
+    };
+    assert_eq!(targets.len(), count);
+    for (case, target) in targets.iter().enumerate() {
+        let expected = if case % 2 == 0 { -table - 1001 } else { 1001 };
+        assert_eq!(*target, expected, "case {case}");
+    }
+}
+
+/// A body whose try block, filter, handler and the code around them are all separate
+/// instructions, so that every boundary can be told from its neighbours:
+///
+/// ```text
+/// 0 nop          offset 0
+/// 1 nop          offset 1, the try block starts
+/// 2 leave.s 8    offset 2
+/// 3 pop          offset 4, the try block ends and the filter starts
+/// 4 endfilter    offset 5
+/// 5 pop          offset 7, the handler starts
+/// 6 leave.s 8    offset 8
+/// 7 nop          offset 10, the handler ends
+/// 8 ret          offset 11
+/// ```
+///
+/// Clauses that are not filters keep the two instructions between the try block and the
+/// handler as code that belongs to neither.
+fn guarded(flag: CorExceptionFlag) -> Vec<u8> {
+    let code = resolve_leaves(vec![
+        Instruction::nop(),
+        Instruction::nop(),
+        Instruction::leave_s(8),
+        Instruction::pop(),
+        Instruction::endfilter(),
+        Instruction::pop(),
+        Instruction::leave_s(8),
+        Instruction::nop(),
+        Instruction::ret(),
+    ]);
+    let last = if flag == CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FILTER {
+        3
+    } else if flag == CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE {
+        0x0100_0002
+    } else {
+        0
+    };
+    body(&code, &[region(&code, flag, 1..3, 5..7, last)])
+}
+
+const CLAUSE_KINDS: [CorExceptionFlag; 4] = [
+    CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE,
+    CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FILTER,
+    CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FINALLY,
+    CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FAULT,
+];
+
+#[test]
+fn code_inserted_at_a_region_boundary_stays_before_the_instruction_it_was_put_before() {
+    // The try offset and length, handler offset and length, and filter offset after one
+    // byte is inserted before each instruction of `guarded` in turn. A boundary stays
+    // with its instruction, so code put before the first instruction of a block is
+    // outside the block, and code put before the instruction after a block is inside it.
+    let expected = [
+        [2, 3, 8, 3, 5],
+        [2, 3, 8, 3, 5],
+        [1, 4, 8, 3, 5],
+        [1, 4, 8, 3, 5],
+        [1, 3, 8, 3, 4],
+        [1, 3, 8, 3, 4],
+        [1, 3, 7, 4, 4],
+        [1, 3, 7, 4, 4],
+        [1, 3, 7, 3, 4],
+    ];
+    let nop = [Instruction::nop()];
+    for flag in CLAUSE_KINDS {
+        let original = guarded(flag);
+        // The class token of a catch clause, or the unused field, is copied; only the
+        // last field of a filter clause is an offset.
+        let last = |fields: [u32; 5]| {
+            let last = match flag {
+                CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FILTER => fields[4],
+                CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE => 0x0100_0002,
+                _ => 0,
+            };
+            [fields[0], fields[1], fields[2], fields[3], last]
+        };
+        assert_eq!(
+            clauses(&Differential::parse(&original).unwrap().emit()),
+            [last([1, 3, 7, 3, 4])]
+        );
+        for (at, fields) in expected.into_iter().enumerate() {
+            let emitted = inserted(&original, at, false, &nop);
+            assert_eq!(clauses(&emitted), [last(fields)], "{flag:?} before {at}");
+            // Inserting after an instruction is inserting before the next one.
+            let fields = expected.get(at + 1).copied().unwrap_or([1, 3, 7, 3, 4]);
+            let emitted = inserted(&original, at, true, &nop);
+            assert_eq!(clauses(&emitted), [last(fields)], "{flag:?} after {at}");
+        }
+        sweep(&original);
+    }
+}
+
+#[test]
+fn a_handler_that_ends_the_body_grows_with_code_inserted_after_its_last_instruction() {
+    // nop in a try block; ret; then a handler of pop and rethrow that runs to the end.
+    let code = [
+        Instruction::nop(),
+        Instruction::ret(),
+        Instruction::pop(),
+        Instruction::rethrow(),
+    ];
+    let flag = CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE;
+    let original = body(&code, &[region(&code, flag, 0..1, 2..4, 0x0100_0002)]);
+    assert_eq!(
+        clauses(&original_emission(&original)),
+        [[0, 1, 2, 3, 0x0100_0002]]
+    );
+    let emitted = inserted(&original, 3, true, &vec![Instruction::nop(); 2]);
+    assert_eq!(clauses(&emitted), [[0, 1, 2, 5, 0x0100_0002]]);
+    sweep(&original);
+}
+
+/// The body that the editor emits for `body` when nothing is edited.
+fn original_emission(body: &[u8]) -> Vec<u8> {
+    Differential::parse(body).unwrap().emit()
+}
+
+#[test]
+fn nested_and_adjacent_regions_relocate_together() {
+    // A catch nested in the try block of a finally, and a second catch whose try block
+    // starts where the finally handler ends:
+    //
+    //  0 nop          the outer and inner try blocks start
+    //  1 leave.s 4
+    //  2 pop          the inner try block ends and its handler starts
+    //  3 leave.s 4
+    //  4 nop          the inner handler ends
+    //  5 leave.s 8
+    //  6 nop          the outer try block ends and the finally handler starts
+    //  7 endfinally
+    //  8 nop          the finally handler ends and the second try block starts
+    //  9 leave.s 12
+    // 10 pop          the second try block ends and its handler starts
+    // 11 leave.s 12
+    // 12 ret          the second handler ends
+    let code = resolve_leaves(vec![
+        Instruction::nop(),
+        Instruction::leave_s(4),
+        Instruction::pop(),
+        Instruction::leave_s(4),
+        Instruction::nop(),
+        Instruction::leave_s(8),
+        Instruction::nop(),
+        Instruction::endfinally(),
+        Instruction::nop(),
+        Instruction::leave_s(12),
+        Instruction::pop(),
+        Instruction::leave_s(12),
+        Instruction::ret(),
+    ]);
+    let catch = CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_NONE;
+    let finally = CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FINALLY;
+    let original = body(
+        &code,
+        &[
+            region(&code, catch, 0..2, 2..4, 0x0100_0002),
+            region(&code, finally, 0..6, 6..8, 0),
+            region(&code, catch, 8..10, 10..12, 0x0100_0003),
+        ],
+    );
+    assert_eq!(
+        clauses(&original_emission(&original)),
+        [
+            [0, 3, 3, 3, 0x0100_0002],
+            [0, 9, 9, 2, 0],
+            [11, 3, 14, 3, 0x0100_0003]
+        ]
+    );
+    let nop = [Instruction::nop()];
+    // Before the first instruction, the byte is outside both try blocks that start there.
+    assert_eq!(
+        clauses(&inserted(&original, 0, false, &nop)),
+        [
+            [1, 3, 4, 3, 0x0100_0002],
+            [1, 9, 10, 2, 0],
+            [12, 3, 15, 3, 0x0100_0003]
+        ]
+    );
+    // Inside the inner handler, which is inside the outer try block.
+    assert_eq!(
+        clauses(&inserted(&original, 3, false, &nop)),
+        [
+            [0, 3, 3, 4, 0x0100_0002],
+            [0, 10, 10, 2, 0],
+            [12, 3, 15, 3, 0x0100_0003]
+        ]
+    );
+    // Where the finally handler ends and the second try block starts, the byte goes to
+    // the handler: it is before the instruction that starts the try block.
+    assert_eq!(
+        clauses(&inserted(&original, 8, false, &nop)),
+        [
+            [0, 3, 3, 3, 0x0100_0002],
+            [0, 9, 9, 3, 0],
+            [12, 3, 15, 3, 0x0100_0003]
+        ]
+    );
+    sweep(&original);
+}
+
+#[test]
+fn small_clause_fields_that_outgrow_their_width_are_not_truncated() {
+    let original = guarded(CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FILTER);
+    // Enough nine-byte instructions to pass the sixteen bits of a small offset, and
+    // enough one-byte instructions to pass the eight bits of a small length.
+    let far = vec![Instruction::ldc_i8(0); 7300];
+    let long = vec![Instruction::nop(); 300];
+    // The try offset, and with it the filter and handler offsets.
+    assert_eq!(
+        clauses(&inserted(&original, 0, false, &far)),
+        [[65_701, 3, 65_707, 3, 65_704]]
+    );
+    // The try length.
+    assert_eq!(
+        clauses(&inserted(&original, 2, false, &long)),
+        [[1, 303, 307, 3, 304]]
+    );
+    // The handler offset alone. The leave.s of the try block is widened to reach past
+    // the inserted code, which makes the try block three bytes longer.
+    assert_eq!(
+        clauses(&inserted(&original, 4, false, &far)),
+        [[1, 6, 65_710, 3, 7]]
+    );
+    // The filter offset alone: the code goes into the try block, before the filter.
+    assert_eq!(
+        clauses(&inserted(&original, 3, false, &far)),
+        [[1, 65_706, 65_710, 3, 65_707]]
+    );
+    // The handler length. The leave.s of the try block reaches over the handler, so it
+    // is widened here as well.
+    assert_eq!(
+        clauses(&inserted(&original, 6, false, &long)),
+        [[1, 6, 10, 303, 7]]
+    );
+}
+
+#[test]
+fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/managed");
+    let manifest = include_str!("fixtures/managed/manifest.txt");
+    let code_size = |body: &[u8]| MethodHeader::parse(body).unwrap().code_size() as usize;
+    let one = [Instruction::nop()];
+    let many = vec![Instruction::nop(); 200];
+    // What the sweep reached, so that it cannot pass by doing nothing.
+    let (mut bodies, mut widened, mut removed, mut kept) = (0, 0, 0, 0);
+    for line in manifest.lines().filter(|line| !line.starts_with('#')) {
+        let name = line.split_whitespace().next().unwrap();
+        let original = std::fs::read(directory.join(format!("{name}.bin"))).unwrap();
+        let parse = || Differential::parse(&original).unwrap();
+        let count = parse().count();
+        let size = code_size(&parse().emit());
+        bodies += 1;
+        // Miri interprets every emission, so it gets a sample of the positions.
+        let step = if cfg!(miri) { count / 3 + 1 } else { 1 };
+        for at in (0..count).step_by(step) {
+            for instructions in [&one[..], &many[..]] {
+                for after in [false, true] {
+                    let mut both = parse();
+                    let accepted = if after {
+                        both.insert_after(at, instructions)
+                    } else {
+                        both.insert_before(at, instructions)
+                    };
+                    let emitted = code_size(&both.emit());
+                    // Any growth beyond what was inserted is a branch that was widened.
+                    let inserted = if accepted { instructions.len() } else { 0 };
+                    assert!(emitted >= size + inserted, "{name} at {at}");
+                    widened += usize::from(emitted > size + inserted);
+                }
+            }
+            let mut both = parse();
+            if both.remove(at) {
+                removed += 1;
+            } else {
+                kept += 1;
+            }
+            both.emit();
+            let mut both = parse();
+            both.replace(at, Instruction::ldc_i8(1));
+            both.emit();
+            for (opcode, target) in [
+                (Opcode::BR_S, (at + count / 2) % count),
+                (Opcode::BRTRUE, 0),
+                (Opcode::LEAVE_S, count - 1),
+                (Opcode::NOP, at),
+            ] {
+                let mut both = parse();
+                let branch = both.insert_branch_before(at, opcode, target);
+                assert_eq!(branch.is_some(), both.count() > count);
+                both.emit();
+            }
+        }
+        // Many edits to one editor, checked as they accumulate.
+        let mut both = parse();
+        for at in 0..count {
+            both.insert_before(at, &one);
+            if at % 5 == 0 {
+                both.insert_after(at, &many);
+            }
+            // A branch from every third instruction, and an instruction before the branch.
+            let target = at * 7 % count;
+            if at % 3 == 0
+                && let Some(branch) = both.insert_branch_before(at, Opcode::BLT_S, target)
+            {
+                both.insert_before(branch, &one);
+            }
+            if at % 4 == 1 {
+                both.remove(at);
+            }
+            if at % 16 == 0 || cfg!(not(miri)) && at % 4 == 0 {
+                both.emit();
+            }
+        }
+        both.emit();
+    }
+    assert!(bodies >= 10, "the sweep covered {bodies} bodies");
+    for (what, reached) in [("widened", widened), ("removed", removed), ("kept", kept)] {
+        assert!(reached > 0, "no edit {what} an instruction");
+    }
 }
