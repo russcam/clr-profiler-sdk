@@ -620,7 +620,9 @@ mod tests {
         // object far above it for itself.
         assert!((102_411.0..102_412.0).contains(&estimate(24)));
         assert!((161_990.0..162_000.0).contains(&estimate(102_400)));
-        assert_eq!(estimate(1 << 40), (1_u64 << 40) as f64);
+        // The chance is within a unit in the last place of one, and never above it.
+        let far = (1_u64 << 40) as f64;
+        assert!((far..far * (1.0 + 1e-12)).contains(&estimate(1 << 40)));
         assert_eq!(estimate(0), 0.0);
     }
 
