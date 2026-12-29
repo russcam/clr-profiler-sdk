@@ -38,7 +38,7 @@ x86 ABI behavior has not been established.
 
 JIT operations require a callback that is safe to block.
 Module operations require successful ModuleLoadFinished.
-Object operations use only the object delivered to ObjectAllocated or ExceptionThrown.
+Object operations use only the object delivered to ObjectAllocated or ExceptionThrown, or the object of a handle that the profiler made in one of them.
 Metadata results and IL bodies are copied; native IDs are not roots or lifetime leases.
 An owned COM reference does not keep an unloaded module or a shutting-down CLR alive.
 
@@ -103,6 +103,7 @@ That retention does not authorize late profiler-info calls.
 The original active flag alone left a race; the operation gate linearizes entry against shutdown closure and waits for entered operations.
 RAII releases the count on errors and unwinding.
 Raw interface access and the unsafe ReJIT worker remain subject to their caller-owned shutdown obligations.
+An object handle shares the gate, so it is refused after shutdown like any context operation.
 See decision 0003 for the ordering argument and regression tests.
 
 Shutdown cannot cancel a native call that has already entered.
@@ -124,6 +125,37 @@ At pinned runtime revision `db819c2bdb5aa4c2efc4de8d935de245dd100e36`:
 This applies to CLR-owned scopes used here, not arbitrary dispensers with caller-selected thread-safety options.
 Signature emission remains unsafe because syntax cannot prove token/type validity.
 Enumeration closes its native handle with RAII even on errors.
+
+## Object handle evidence
+
+At pinned runtime revision `db819c2bdb5aa4c2efc4de8d935de245dd100e36`:
+
+1. [CreateHandle](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7374) is a [synchronous entry point](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L233-L252): a thread of the runtime must be inside a callback, and a thread that the runtime does not know passes.
+   It does not throw or trigger a collection, rejects a null object, and makes a long weak, strong or pinning handle in the [handle store of the application domain](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/appdomain.hpp#L763-L780).
+2. [ObjectAllocated](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L5223) and [ExceptionThrown](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L4364) are delivered in cooperative mode.
+   The object identifier that they carry names the object until the callback returns, and the thread is inside a callback.
+3. [HndCreateHandle](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/gc/handletable.cpp#L262) takes a slot from a [per-type cache](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/gc/handletablecache.cpp#L714) with interlocked operations, and takes the [lock of the handle table](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/gc/handletable.cpp#L139) only when the cache [has to be refilled](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/gc/handletablecache.cpp#L626).
+   That lock can be taken in any thread mode, [ranks below the locks that are held around allocations](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/inc/CrstTypes.def#L80-L83), and covers no managed code and no profiler code.
+4. [DestroyHandle](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7437) is an [asynchronous entry point](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L212-L228), callable at any time from any thread.
+   It [clears the slot and returns it to the cache](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/gc/handletablecache.cpp#L767), under the same lock only when the cache [is full](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/gc/handletablecache.cpp#L673).
+5. [GetObjectIDFromHandle](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7467) is asynchronous too, needs no thread of the runtime, and reads the slot without a lock.
+   What it returns is the address of the object at that moment.
+6. A runtime that monitors collections reports each handle from inside the function that [makes](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/gchandleutilities.h#L77-L87) or [destroys](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/gchandleutilities.h#L344-L348) it, through [DiagHandleCreated and DiagHandleDestroyed](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/gchandleutilities.cpp#L22-L43), which deliver [HandleCreated](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L5642) and [HandleDestroyed](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L5689) on the calling thread.
+
+`ObjectContext::create_handle` is the only way to make a handle, so `CreateHandle` runs on the thread of an allocation or exception callback with the object of that callback.
+`ObjectHandle::is_alive`, `object_id` and `destroy`, and the drop of a handle, run on any thread.
+Each of the four acquires the operation gate for the native call and nothing else, so a handle used after shutdown has begun gets `Error::Shutdown` and does not call the runtime.
+`ObjectContext::resolve` reads the object of a handle through a context that cannot leave the object callback it was made in.
+
+The two callbacks of item 6 would run profiler code inside the SDK's native call and under the gate.
+The SDK marks the thread for the length of `CreateHandle` and `DestroyHandle`, and its dispatch of the two callbacks returns without calling the profiler on a marked thread.
+A profiler that monitors collections is therefore told about every handle except the ones it made through the SDK.
+`ObjectHandle` is `Send` and `Sync` on the grounds of items 4 and 5; see [decision 0006](decisions/0006-owned-runtime-handles.md).
+
+The handle example runs this on a real runtime.
+Its fixture refers to its objects only weakly and forces collections: the weakly held ones go, the strongly held and pinned ones stay until a thread of the profiler destroys their handles, the pinned ones do not move, and none stay without a profiler.
+The example also counts the handle reports that reached it from inside its own `create_handle` calls, which must be none, and uses a handle on its own thread until that handle returns `Error::Shutdown`.
+These are bounded runs of one process each, not a proof for every hosting or termination path.
 
 ## Failure policy
 
