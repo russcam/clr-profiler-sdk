@@ -248,7 +248,9 @@ impl Config {
             let modes: &[&str] = match name {
                 "module-profiler" => &["summary"],
                 "entry-exit-profiler" => &["hook-only", "no-hook"],
-                "handle-profiler" | "eventpipe-profiler" => &["unprofiled"],
+                "handle-profiler" | "eventpipe-profiler" | "enter-leave-profiler" => {
+                    &["unprofiled"]
+                }
                 "allocation-sampling-profiler" => &["ticks"],
                 ATTACHED => &["unattached", "refused"],
                 "assembly-loader-profiler" => {

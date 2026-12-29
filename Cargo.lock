@@ -245,6 +245,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "enter-leave-profiler"
+version = "0.1.0"
+dependencies = [
+ "clr-profiler",
+]
+
+[[package]]
 name = "entry-exit-profiler"
 version = "0.1.0"
 dependencies = [

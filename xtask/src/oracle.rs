@@ -23,6 +23,7 @@ pub(crate) fn covers(profiler: &str) -> bool {
             | "eventpipe-profiler"
             | "allocation-sampling-profiler"
             | "attach-profiler"
+            | "enter-leave-profiler"
     )
 }
 
@@ -60,6 +61,8 @@ pub(crate) fn verify(profiler: &str, mode: &str, output: &str) -> Check {
         ("attach-profiler", "success") => attach(output, Attach::Loaded),
         ("attach-profiler", "unattached") => attach(output, Attach::NotAsked),
         ("attach-profiler", "refused") => attach(output, Attach::Refused),
+        ("enter-leave-profiler", "success") => enter_leave(output, true),
+        ("enter-leave-profiler", "unprofiled") => enter_leave(output, false),
         _ => Err(format!("no {mode:?} oracle for {profiler}")),
     }
 }
@@ -1159,6 +1162,104 @@ fn attach(output: &str, mode: Attach) -> Check {
         })?;
     }
     Ok(())
+}
+
+/// Enter and leave hooks: the fixture calls each function of one type a known number
+/// of times, and says how often. The profiler has the runtime compile the functions
+/// of that type, and of a type that the fixture emits, with calls of its hooks, and
+/// counts the calls for each function.
+///
+/// A function that returns calls the enter and the leave hook once for each call. One
+/// that an exception leaves calls no leave hook, and one that leaves by a tail call
+/// calls the tail-call hook in its place. A function of any other type calls no hook.
+/// The fixture also checks the results of its calls, which a hook that disturbed a
+/// register would change.
+fn enter_leave(output: &str, profiled: bool) -> Check {
+    let line = |prefix: &str| -> Check<&str> {
+        let mut found = output.lines().filter(|line| line.starts_with(prefix));
+        match (found.next(), found.next()) {
+            (Some(line), None) => Ok(line),
+            _ => Err(format!("expected exactly one {prefix} line")),
+        }
+    };
+    let number = |line: &str, name: &str| -> Check<u64> {
+        match counts(line, name, ',')?[..] {
+            [count] => Ok(count),
+            _ => Err(format!("{name} of {line:?} is not one count")),
+        }
+    };
+    let fixture = line("ENTER_LEAVE_FIXTURE ")?;
+    ensure(fixture.ends_with(" results_ok=True"), || {
+        format!("the calls of the fixture returned something else: {fixture:?}")
+    })?;
+    let called = |name: &str| -> Check<u64> {
+        let calls = number(fixture, name)?;
+        ensure(calls > 0, || format!("the fixture made no {name} calls")).map(|()| calls)
+    };
+    let (thrown, throwing, tail) = (called("thrown")?, called("throwing")?, called("tail")?);
+    ensure(thrown < throwing, || {
+        format!("the fixture threw from every call: {fixture:?}")
+    })?;
+    called("unhooked")?;
+    if !profiled {
+        return absent(output, "SDK_");
+    }
+    // What each function of the two types calls: the enter, leave and tail-call hooks.
+    let expected = [
+        ("EnterLeaveWork.Add", [called("add")?, called("add")?, 0]),
+        ("EnterLeaveWork.Mix", [called("mix")?, called("mix")?, 0]),
+        (
+            "EnterLeaveWork.Catching",
+            [called("catching")?, called("catching")?, 0],
+        ),
+        ("EnterLeaveWork.Throwing", [throwing, throwing - thrown, 0]),
+        (
+            "EnterLeaveWork.Descend",
+            [called("descend")?, called("descend")?, 0],
+        ),
+        ("EnterLeaveEmitted.TailCaller", [tail, 0, tail]),
+        ("EnterLeaveEmitted.TailTarget", [tail, tail, 0]),
+    ];
+    let hooks: Vec<&str> = output
+        .lines()
+        .filter(|line| line.starts_with("SDK_HOOKS "))
+        .collect();
+    for (function, calls) in expected {
+        let field = format!("function={function}");
+        let mut found = hooks
+            .iter()
+            .filter(|line| line.split(' ').any(|part| part == field));
+        let (Some(counted), None) = (found.next(), found.next()) else {
+            return Err(format!("expected exactly one SDK_HOOKS line of {function}"));
+        };
+        let seen = [
+            number(counted, "enter")?,
+            number(counted, "leave")?,
+            number(counted, "tail_call")?,
+        ];
+        ensure(seen == calls, || {
+            format!("{function} called its hooks {seen:?} times, expected {calls:?}")
+        })?;
+    }
+    ensure(hooks.len() == expected.len(), || {
+        format!(
+            "{} functions called the hooks, expected {}",
+            hooks.len(),
+            expected.len()
+        )
+    })?;
+    line("SDK_INITIALIZED ")?;
+    let summary = line("SDK_SHUTDOWN ")?;
+    ensure(number(summary, "hooked")? == expected.len() as u64, || {
+        format!("the profiler hooked other functions: {summary:?}")
+    })?;
+    // The functions of the fixture's program and of the framework that were compiled.
+    ensure(number(summary, "skipped")? > 0, || {
+        format!("the profiler was asked about no other function: {summary:?}")
+    })?;
+    ensure(number(summary, "stray")? == 0, || {
+        format!("a function that the profiler left alone called a hook: {summary:?}")
+    })
 }
 
 /// Allocation sampling: the fixture allocates a known number of objects of two types,
@@ -2853,6 +2954,119 @@ HANDLE_FIXTURE_RELEASED strong=0/4 pinned=0/4
         assert!(verify("attach-profiler", "refused", &ran).is_err());
         let kept = refused.replacen("libraries=0", "libraries=2", 1);
         assert!(verify("attach-profiler", "refused", &kept).is_err());
+    }
+
+    #[test]
+    fn enter_leave_hooks_count_each_way_into_and_out_of_a_function() {
+        const FIXTURE: &str = "ENTER_LEAVE_FIXTURE add=1000 mix=1000 catching=400 throwing=400 \
+                               thrown=100 descend=1025 tail=300 unhooked=1000 results_ok=True\n";
+        let success = format!(
+            "SDK_INITIALIZED runtime=10.0.16 hooks=enter,leave,tail_call\n\
+             {FIXTURE}\
+             SDK_HOOKS function=EnterLeaveEmitted.TailCaller enter=300 leave=0 tail_call=300\n\
+             SDK_HOOKS function=EnterLeaveEmitted.TailTarget enter=300 leave=300 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Add enter=1000 leave=1000 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Catching enter=400 leave=400 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Descend enter=1025 leave=1025 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Mix enter=1000 leave=1000 tail_call=0\n\
+             SDK_HOOKS function=EnterLeaveWork.Throwing enter=400 leave=300 tail_call=0\n\
+             SDK_SHUTDOWN hooked=7 skipped=809 compiled_again=2 stray=0\n"
+        );
+        verify("enter-leave-profiler", "success", &success).unwrap();
+        for (from, to, needle) in [
+            // What the fixture did.
+            (
+                "results_ok=True",
+                "results_ok=False",
+                "returned something else",
+            ),
+            ("thrown=100", "thrown=400", "threw from every call"),
+            ("thrown=100", "thrown=0", "no thrown calls"),
+            ("tail=300", "tail=0", "no tail calls"),
+            ("unhooked=1000", "unhooked=0", "no unhooked calls"),
+            // What the hooks counted.
+            (
+                "Add enter=1000",
+                "Add enter=999",
+                "EnterLeaveWork.Add called its hooks [999, 1000, 0]",
+            ),
+            (
+                "Mix enter=1000 leave=1000",
+                "Mix enter=1000 leave=0",
+                "EnterLeaveWork.Mix",
+            ),
+            (
+                "Throwing enter=400 leave=300",
+                "Throwing enter=400 leave=400",
+                "expected [400, 300, 0]",
+            ),
+            (
+                "Catching enter=400 leave=400",
+                "Catching enter=400 leave=300",
+                "EnterLeaveWork.Catching",
+            ),
+            (
+                "Descend enter=1025",
+                "Descend enter=25",
+                "EnterLeaveWork.Descend",
+            ),
+            (
+                "leave=0 tail_call=300",
+                "leave=300 tail_call=0",
+                "expected [300, 0, 300]",
+            ),
+            (
+                "TailTarget enter=300 leave=300 tail_call=0",
+                "TailTarget enter=300 leave=300 tail_call=300",
+                "EnterLeaveEmitted.TailTarget",
+            ),
+            // Which functions called them.
+            (
+                "SDK_HOOKS function=EnterLeaveWork.Mix",
+                "SDK_HOOKS function=EnterLeaveWork.Max",
+                "exactly one SDK_HOOKS line of EnterLeaveWork.Mix",
+            ),
+            (
+                "SDK_SHUTDOWN",
+                "SDK_HOOKS function=EnterLeaveOther.Unhooked enter=1000 leave=1000 tail_call=0\nSDK_SHUTDOWN",
+                "8 functions called the hooks",
+            ),
+            (
+                "SDK_SHUTDOWN",
+                "SDK_HOOKS function=EnterLeaveWork.Add enter=1000 leave=1000 tail_call=0\nSDK_SHUTDOWN",
+                "exactly one SDK_HOOKS line of EnterLeaveWork.Add",
+            ),
+            ("hooked=7", "hooked=8", "hooked other functions"),
+            ("skipped=809", "skipped=0", "asked about no other function"),
+            ("stray=0", "stray=3", "left alone called a hook"),
+            (
+                "SDK_INITIALIZED",
+                "SDK_STARTED",
+                "exactly one SDK_INITIALIZED",
+            ),
+            ("SDK_SHUTDOWN", "SDK_STOPPED", "exactly one SDK_SHUTDOWN"),
+        ] {
+            let changed = success.replacen(from, to, 1);
+            assert_ne!(changed, success, "{from}");
+            rejects("enter-leave-profiler", "success", &changed, needle);
+        }
+
+        // Without a profiler the fixture runs alone and gets the same results.
+        verify("enter-leave-profiler", "unprofiled", FIXTURE).unwrap();
+        rejects("enter-leave-profiler", "unprofiled", &success, "SDK_");
+        rejects(
+            "enter-leave-profiler",
+            "success",
+            FIXTURE,
+            "exactly one SDK_HOOKS line",
+        );
+        let wrong = FIXTURE.replace("results_ok=True", "results_ok=False");
+        rejects(
+            "enter-leave-profiler",
+            "unprofiled",
+            &wrong,
+            "returned something else",
+        );
     }
 
     #[test]
