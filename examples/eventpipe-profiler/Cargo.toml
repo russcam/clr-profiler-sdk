@@ -1,0 +1,18 @@
+[package]
+build = "../build.rs"
+name = "eventpipe-profiler"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+clr-profiler.workspace = true
+
+[lints]
+workspace = true
+
+[[example]]
+name = "eventpipe-profiler"
+path = "../run.rs"

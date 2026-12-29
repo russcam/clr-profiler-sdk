@@ -180,7 +180,7 @@ impl Config {
             let modes: &[&str] = match name {
                 "module-profiler" => &["summary"],
                 "entry-exit-profiler" => &["hook-only", "no-hook"],
-                "handle-profiler" => &["unprofiled"],
+                "handle-profiler" | "eventpipe-profiler" => &["unprofiled"],
                 "assembly-loader-profiler" => {
                     &["missing", "missing-type", "throw", "race", "unprofiled"]
                 }

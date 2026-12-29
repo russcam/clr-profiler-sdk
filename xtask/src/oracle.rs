@@ -20,6 +20,7 @@ pub(crate) fn covers(profiler: &str) -> bool {
             | "assembly-loader-profiler"
             | "coverage-profiler"
             | "handle-profiler"
+            | "eventpipe-profiler"
     )
 }
 
@@ -50,6 +51,8 @@ pub(crate) fn verify(profiler: &str, mode: &str, output: &str) -> Check {
         ("coverage-profiler", "success") => coverage(output),
         ("handle-profiler", "success") => handles(output, true),
         ("handle-profiler", "unprofiled") => handles(output, false),
+        ("eventpipe-profiler", "success") => event_pipe(output, true),
+        ("eventpipe-profiler", "unprofiled") => event_pipe(output, false),
         _ => Err(format!("no {mode:?} oracle for {profiler}")),
     }
 }
@@ -1134,6 +1137,128 @@ fn handles(output: &str, profiled: bool) -> Check {
     )
 }
 
+/// The EventPipe example against what the fixture wrote and read.
+///
+/// The fixture writes events from an event source of its own, which a session of the
+/// profiler listens to. For each one that reaches it the profiler writes two events of
+/// its own provider, which the fixture reads through a session on the diagnostics port
+/// of the runtime, with the reader that `dotnet-trace` uses, and compares value by value
+/// with what it wrote. The profiler also listens to its own provider, and is told
+/// nothing of it.
+fn event_pipe(output: &str, profiled: bool) -> Check {
+    let line = |prefix: &str| -> Check<&str> {
+        let mut found = output.lines().filter(|line| line.starts_with(prefix));
+        match (found.next(), found.next()) {
+            (Some(line), None) => Ok(line),
+            _ => Err(format!("expected exactly one {prefix} line")),
+        }
+    };
+    let number = |line: &str, name: &str| -> Check<u64> {
+        match counts(line, name, ',')?[..] {
+            [count] => Ok(count),
+            _ => Err(format!("{name} of {line:?} is not one count")),
+        }
+    };
+    let says = |line: &str, field: &str| line.split(' ').any(|part| part == field);
+    let wrote = line("EVENTPIPE_FIXTURE_WROTE ")?;
+    let stopped = line("EVENTPIPE_FIXTURE_STOPPED ")?;
+    let read = line("EVENTPIPE_FIXTURE_READ ")?;
+    let (work, sum) = (number(wrote, "work")?, number(wrote, "sum")?);
+    ensure(work > 0 && number(stopped, "late")? > 0, || {
+        format!("the fixture wrote no events: {wrote:?} {stopped:?}")
+    })?;
+    // The reader of the fixture ran to its end, and every event that it read is one
+    // that the example writes, with the values that it writes.
+    ensure(
+        says(read, "failure=none")
+            && number(read, "mismatched")? == 0
+            && number(read, "other")? == 0,
+        || format!("the reader of the fixture did not read what the example writes: {read:?}"),
+    )?;
+    // Nothing listens to the source of the fixture once the session is gone.
+    ensure(says(stopped, "stopped=True"), || {
+        format!("the source of the fixture is still listened to: {stopped:?}")
+    })?;
+    // The session of the example asks for one keyword at one level.
+    ensure(
+        says(wrote, "quiet=False") && says(wrote, "chatty=False"),
+        || format!("the source of the fixture is listened to for more than was asked: {wrote:?}"),
+    )?;
+    if !profiled {
+        absent(output, "SDK_")?;
+        return ensure(
+            says(wrote, "listened=False")
+                && number(read, "echo")? == 0
+                && number(read, "parts")? == 0
+                && number(read, "beats")? == 0,
+            || format!("events were listened to or read without a profiler: {wrote:?} {read:?}"),
+        );
+    }
+    present(output, "SDK_INITIALIZED")?;
+    present(output, "event_pipe=true")?;
+    ensure(says(wrote, "listened=True"), || {
+        format!("the session of the profiler did not listen to the fixture: {wrote:?}")
+    })?;
+
+    // Every event that the fixture wrote while the session ran reached the profiler,
+    // with its values and its name, and none of the ones after: the late ones would
+    // add to the count and to the sum.
+    let delivered = line("SDK_EVENTPIPE_DELIVERED ")?;
+    ensure(
+        number(delivered, "work")? == work
+            && number(delivered, "sum")? == sum
+            && number(delivered, "named")? == work
+            && number(delivered, "stops")? == 1
+            && number(delivered, "errors")? == 0,
+        || format!("{delivered:?} is not what {wrote:?} says was written"),
+    )?;
+    // The profiler was told of no event of its own provider, though it listens to it,
+    // and of nothing that it did not ask for but the runtime's own events.
+    ensure(
+        number(delivered, "own")? == 0 && number(delivered, "other")? == 0,
+        || format!("{delivered:?} has events that the profiler must not be told of"),
+    )?;
+    number(delivered, "runtime")?;
+    let providers = line("SDK_EVENTPIPE_PROVIDERS ")?;
+    ensure(
+        number(providers, "created")? > 0
+            && says(providers, "fixture=true")
+            && says(providers, "own=false"),
+        || format!("{providers:?} is not the source of the fixture and not the profiler's own"),
+    )?;
+
+    // The reader got both events of the example for every event of the fixture, and
+    // some of the events of the thread of the example, which was still writing when
+    // the reader stopped.
+    let written = line("SDK_SHUTDOWN ")?;
+    ensure(
+        number(written, "echo")? == work
+            && number(read, "echo")? == work
+            && number(read, "parts")? == work
+            && number(read, "sum")? == sum,
+        || format!("{read:?} is not what {written:?} says was written for {wrote:?}"),
+    )?;
+    let beats = (number(read, "beats")?, number(written, "beats")?);
+    ensure(beats.0 > 0 && beats.0 <= beats.1, || {
+        format!("{read:?} did not read some of the beats of {written:?}")
+    })?;
+    ensure(says(stopped, "read=True"), || {
+        format!("the reader did not see the events in time: {stopped:?}")
+    })?;
+    // The thread of the example stopped the session, wrote without an error until
+    // shutdown, and was refused after.
+    ensure(
+        number(written, "errors")? == 0
+            && says(written, "stopped=Ok(())")
+            && says(written, "after_shutdown=Shutdown"),
+        || {
+            format!(
+                "{written:?} is not a session that was stopped and an event that was refused after shutdown"
+            )
+        },
+    )
+}
+
 fn assembly_loader(output: &str, mode: LoaderMode) -> Check {
     use LoaderMode::{MissingType, Race, Success, Throw, Unprofiled};
     present(output, "APPLICATION_BEGIN no_startup_hook=True")?;
@@ -2197,6 +2322,164 @@ HANDLE_FIXTURE_RELEASED strong=0/4 pinned=0/4
         );
         rejects("handle-profiler", "unprofiled", success, "SDK_");
         rejects("handle-profiler", "success", unprofiled, "did not hold");
+    }
+
+    #[test]
+    fn event_pipe_compares_what_was_written_delivered_and_read() {
+        let success = "\
+SDK_INITIALIZED runtime=10.0.16 event_pipe=true
+EVENTPIPE_FIXTURE_WROTE work=64 sum=2080 listened=True quiet=False chatty=False
+EVENTPIPE_FIXTURE_STOPPED read=True stopped=True late=8
+EVENTPIPE_FIXTURE_READ echo=64 sum=2080 parts=64 beats=166 runtime=2 other=0 mismatched=0 names=1:Echo,2:Beat,3:Parts failure=none
+SDK_EVENTPIPE_PROVIDERS created=5 fixture=true own=false
+SDK_EVENTPIPE_DELIVERED work=64 sum=2080 named=64 stops=1 own=0 runtime=1 other=0 errors=0
+SDK_SHUTDOWN echo=64 beats=434 errors=0 stopped=Ok(()) after_shutdown=Shutdown
+";
+        verify("eventpipe-profiler", "success", success).unwrap();
+        // The runtime's own events come when sessions stop, which is a matter of timing.
+        let quiet = success.replace("runtime=1 other", "runtime=0 other");
+        verify("eventpipe-profiler", "success", &quiet).unwrap();
+        for (from, to, needle) in [
+            // What the fixture's reader made of the events of the example.
+            (
+                "failure=none",
+                "failure=IOException: closed",
+                "did not read what the example writes",
+            ),
+            (
+                "mismatched=0",
+                "mismatched=1",
+                "did not read what the example writes",
+            ),
+            (
+                "runtime=2 other=0",
+                "runtime=2 other=1",
+                "did not read what the example writes",
+            ),
+            ("READ echo=64", "READ echo=63", "is not what"),
+            ("parts=64", "parts=63", "is not what"),
+            (
+                "READ echo=64 sum=2080",
+                "READ echo=64 sum=2079",
+                "is not what",
+            ),
+            ("beats=166", "beats=0", "did not read some of the beats"),
+            ("beats=166", "beats=435", "did not read some of the beats"),
+            (
+                "STOPPED read=True",
+                "STOPPED read=False",
+                "did not see the events in time",
+            ),
+            // What the session of the example listened to.
+            ("listened=True", "listened=False", "did not listen"),
+            ("quiet=False", "quiet=True", "more than was asked"),
+            ("chatty=False", "chatty=True", "more than was asked"),
+            (
+                "stopped=True late",
+                "stopped=False late",
+                "still listened to",
+            ),
+            ("late=8", "late=0", "wrote no events"),
+            ("WROTE work=64", "WROTE work=0", "wrote no events"),
+            // What reached the profiler.
+            ("DELIVERED work=64", "DELIVERED work=72", "is not what"),
+            (
+                "DELIVERED work=64 sum=2080",
+                "DELIVERED work=64 sum=2081",
+                "is not what",
+            ),
+            ("named=64", "named=0", "is not what"),
+            ("stops=1", "stops=0", "is not what"),
+            ("other=0 errors=0", "other=0 errors=1", "is not what"),
+            ("own=0", "own=64", "must not be told of"),
+            (
+                "runtime=1 other=0",
+                "runtime=1 other=3",
+                "must not be told of",
+            ),
+            (
+                "runtime=1 other",
+                "runtime=some other",
+                "is not a list of counts",
+            ),
+            (
+                "fixture=true",
+                "fixture=false",
+                "is not the source of the fixture",
+            ),
+            ("own=false", "own=true", "is not the source of the fixture"),
+            ("created=5", "created=0", "is not the source of the fixture"),
+            // What the example wrote and what its thread did.
+            ("SHUTDOWN echo=64", "SHUTDOWN echo=63", "is not what"),
+            (
+                "beats=434 errors=0",
+                "beats=434 errors=2",
+                "was stopped and an event that was refused",
+            ),
+            (
+                "stopped=Ok(())",
+                "stopped=Err(Shutdown)",
+                "was stopped and an event that was refused",
+            ),
+            (
+                "stopped=Ok(())",
+                "stopped=none",
+                "was stopped and an event that was refused",
+            ),
+            (
+                "after_shutdown=Shutdown",
+                "after_shutdown=none",
+                "was stopped and an event that was refused",
+            ),
+            ("event_pipe=true", "event_pipe=false", "event_pipe=true"),
+            (
+                "SDK_SHUTDOWN echo",
+                "SDK_SHUTDOWNS echo",
+                "exactly one SDK_SHUTDOWN",
+            ),
+            (
+                "EVENTPIPE_FIXTURE_READ",
+                "EVENTPIPE_FIXTURE_RED",
+                "exactly one EVENTPIPE_FIXTURE_READ",
+            ),
+        ] {
+            assert!(success.contains(from), "{from:?} is not in the log");
+            rejects(
+                "eventpipe-profiler",
+                "success",
+                &success.replacen(from, to, 1),
+                needle,
+            );
+        }
+
+        // Without a profiler nothing listens to the fixture, and nothing writes to the
+        // provider that it reads.
+        let unprofiled = "\
+EVENTPIPE_FIXTURE_WROTE work=64 sum=2080 listened=False quiet=False chatty=False
+EVENTPIPE_FIXTURE_STOPPED read=True stopped=True late=8
+EVENTPIPE_FIXTURE_READ echo=0 sum=0 parts=0 beats=0 runtime=1 other=0 mismatched=0 names= failure=none
+";
+        verify("eventpipe-profiler", "unprofiled", unprofiled).unwrap();
+        for (from, to) in [
+            ("listened=False", "listened=True"),
+            ("echo=0", "echo=1"),
+            ("parts=0", "parts=1"),
+            ("beats=0", "beats=1"),
+        ] {
+            rejects(
+                "eventpipe-profiler",
+                "unprofiled",
+                &unprofiled.replacen(from, to, 1),
+                "without a profiler",
+            );
+        }
+        rejects("eventpipe-profiler", "unprofiled", success, "SDK_");
+        rejects(
+            "eventpipe-profiler",
+            "success",
+            unprofiled,
+            "SDK_INITIALIZED",
+        );
     }
 
     #[test]

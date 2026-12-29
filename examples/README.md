@@ -25,6 +25,7 @@ See [compatibility](../docs/compatibility.md) for tested platforms.
 | `jit-profiler` | Method discovery and compilation counts |
 | `allocation-profiler` | Allocation count and byte aggregation |
 | `handle-profiler` | Objects held by weak, strong and pinned handles across collections, then released from a profiler thread |
+| `eventpipe-profiler` | Events of an application event source read through an EventPipe session, and events of the profiler's own provider read back by the fixture as a tool would |
 | `gc-profiler` | GC generations, collection counts and timing |
 | `exception-profiler` | Exception callbacks and type resolution |
 | `stack-profiler` | Synchronous stack snapshots |

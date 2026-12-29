@@ -27,6 +27,14 @@
     "HANDLE_FIXTURE_RELEASED strong=0/4 pinned=0/4",
     "SDK_SHUTDOWN destroyed=12 errors=0 polls=[1-9]\\d* watched_alive=true after_shutdown=Shutdown notified=[1-9]\\d* reentered=0"
   ],
+  "eventpipe-profiler": [
+    "EVENTPIPE_FIXTURE_WROTE work=64 sum=2080 listened=True quiet=False chatty=False",
+    "EVENTPIPE_FIXTURE_STOPPED read=True stopped=True late=8",
+    "EVENTPIPE_FIXTURE_READ echo=64 sum=2080 parts=64 beats=[1-9]\\d* runtime=\\d+ other=0 mismatched=0 names=1:Echo,2:Beat,3:Parts failure=none",
+    "SDK_EVENTPIPE_PROVIDERS created=[1-9]\\d* fixture=true own=false",
+    "SDK_EVENTPIPE_DELIVERED work=64 sum=2080 named=64 stops=1 own=0 runtime=\\d+ other=0 errors=0",
+    "SDK_SHUTDOWN echo=64 beats=[1-9]\\d* errors=0 stopped=Ok\\(\\(\\)\\) after_shutdown=Shutdown"
+  ],
   "gc-profiler": [
     "SDK_GC generations=",
     "collections=[1-9]\\d*"

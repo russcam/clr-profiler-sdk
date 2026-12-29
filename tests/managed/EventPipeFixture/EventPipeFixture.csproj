@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- Test fixture only: the SDK crates and their consumers never restore this. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <!-- CI restores exactly what packages.lock.json records. -->
+    <RestoreLockedMode Condition="'$(CI)' == 'true'">true</RestoreLockedMode>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The fixture reads the events of the profiler as a tool outside the process would:
+         through the diagnostics port of the runtime and the reader of dotnet-trace. -->
+    <PackageReference Include="Microsoft.Diagnostics.NETCore.Client" Version="[0.2.756701]" />
+    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="[4.0.2]" />
+  </ItemGroup>
+</Project>

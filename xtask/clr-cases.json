@@ -79,6 +79,20 @@
     ]
   ],
   [
+    "eventpipe_profiler",
+    "EventPipeFixture",
+    [],
+    [
+      "SDK_INITIALIZED runtime=\\S+ event_pipe=true",
+      "EVENTPIPE_FIXTURE_WROTE work=64 sum=2080 listened=True quiet=False chatty=False",
+      "EVENTPIPE_FIXTURE_STOPPED read=True stopped=True late=8",
+      "EVENTPIPE_FIXTURE_READ echo=64 sum=2080 parts=64 beats=[1-9]\\d* runtime=\\d+ other=0 mismatched=0 names=1:Echo,2:Beat,3:Parts failure=none",
+      "SDK_EVENTPIPE_PROVIDERS created=[1-9]\\d* fixture=true own=false",
+      "SDK_EVENTPIPE_DELIVERED work=64 sum=2080 named=64 stops=1 own=0 runtime=\\d+ other=0 errors=0",
+      "SDK_SHUTDOWN echo=64 beats=[1-9]\\d* errors=0 stopped=Ok\\(\\(\\)\\) after_shutdown=Shutdown"
+    ]
+  ],
+  [
     "gc_profiler",
     "RuntimeFixture",
     [],
