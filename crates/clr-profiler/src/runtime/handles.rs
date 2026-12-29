@@ -249,19 +249,19 @@ mod tests {
     use super::*;
     use crate::{
         HResult,
-        runtime::{Capabilities, Runtime, RuntimeInfo, inside_operation},
+        runtime::{
+            Runtime,
+            fake::{self, This, fake},
+            inside_operation,
+        },
     };
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-
-    type Table = sys::ICorProfilerInfo13VTable;
-    type This = NonNull<NonNull<Table>>;
 
     /// A profiling interface that implements the three handle functions and counts its
     /// references. Its one handle slot holds the object that the handle refers to.
     #[repr(C)]
     struct Fake {
-        table: NonNull<Table>,
-        references: AtomicU32,
+        object: fake::Object,
         created: AtomicUsize,
         destroyed: AtomicUsize,
         /// The kind that the last handle was created with.
@@ -271,38 +271,16 @@ mod tests {
         slot: std::cell::UnsafeCell<*mut c_void>,
     }
 
-    /// The fake behind an interface pointer.
-    ///
-    /// # Safety
-    /// `this` is the pointer of a live [`Fake`].
-    unsafe fn fake<'a, T>(this: NonNull<NonNull<T>>) -> &'a Fake {
-        // SAFETY: the table pointer is the first field of the repr(C) fake.
-        unsafe { this.cast::<Fake>().as_ref() }
-    }
-
-    unsafe extern "system" fn add(this: NonNull<NonNull<sys::IUnknownVTable>>) -> u32 {
-        // SAFETY: the tests keep the fake alive while a reference to it exists.
-        unsafe { fake(this) }
-            .references
-            .fetch_add(1, Ordering::Relaxed)
-            + 1
-    }
-    unsafe extern "system" fn release(this: NonNull<NonNull<sys::IUnknownVTable>>) -> u32 {
-        // SAFETY: as for `add`.
-        unsafe { fake(this) }
-            .references
-            .fetch_sub(1, Ordering::Relaxed)
-            - 1
-    }
     unsafe extern "system" fn create(
         this: This,
         object: usize,
         kind: u32,
         handle: *mut sys::ObjectHandleID,
     ) -> i32 {
-        // SAFETY: as for `add`; the wrapper passes writable storage for the handle.
+        // SAFETY: the tests keep the fake alive while a reference to it exists, and the
+        // wrapper passes writable storage for the handle.
         unsafe {
-            let fake = fake(this);
+            let fake: &Fake = fake(this);
             fake.created.fetch_add(1, Ordering::Relaxed);
             // The runtime reports the handle from here, on a thread that says so.
             assert!(inside_operation());
@@ -320,8 +298,8 @@ mod tests {
         }
     }
     unsafe extern "system" fn destroy(this: This, handle: sys::ObjectHandleID) -> i32 {
-        // SAFETY: as for `add`.
-        let fake = unsafe { fake(this) };
+        // SAFETY: the tests keep the fake alive while a reference to it exists.
+        let fake: &Fake = unsafe { fake(this) };
         assert_eq!(handle, fake.slot.get());
         fake.destroyed.fetch_add(1, Ordering::Relaxed);
         assert!(inside_operation());
@@ -332,43 +310,25 @@ mod tests {
         handle: sys::ObjectHandleID,
         object: *mut usize,
     ) -> i32 {
-        // SAFETY: as for `add`; the wrapper passes writable storage for the object.
+        // SAFETY: as for `create`, with writable storage for the object.
         unsafe {
-            assert_eq!(handle, fake(this).slot.get());
+            assert_eq!(handle, fake::<Fake>(this).slot.get());
             assert!(inside_operation());
             *object = (*handle).addr();
         }
         0
     }
-    /// Stands in every slot that these tests never call.
-    unsafe extern "system" fn uncalled() {
-        unreachable!("a function of the fake that no test calls");
-    }
-
-    /// The table of the fake: every slot is a function pointer, and the slots that
-    /// the handle operations and reference counting call are the functions above.
-    fn table() -> &'static Table {
-        static TABLE: std::sync::OnceLock<Box<Table>> = std::sync::OnceLock::new();
+    /// The table of the fake, with the three handle functions.
+    fn table() -> &'static fake::Table {
+        static TABLE: std::sync::OnceLock<Box<fake::Table>> = std::sync::OnceLock::new();
         TABLE.get_or_init(|| {
-            let mut table = Box::<Table>::new_uninit();
-            let slots = size_of::<Table>() / size_of::<unsafe extern "system" fn()>();
-            // SAFETY: the table is repr(C) and made of function pointers only, so it is
-            // as many pointer-sized slots as its size says, and a function pointer of
-            // any signature is a valid value of each as long as it is not called. The
-            // slots that are called get functions of their own signatures.
+            // SAFETY: each function has the signature of the slot that it is written to.
             unsafe {
-                let first = table.as_mut_ptr().cast::<unsafe extern "system" fn()>();
-                for slot in 0..slots {
-                    first.add(slot).write(uncalled);
-                }
-                let table_pointer = table.as_mut_ptr();
-                (&raw mut (*table_pointer).CreateHandle).write(create);
-                (&raw mut (*table_pointer).DestroyHandle).write(destroy);
-                (&raw mut (*table_pointer).GetObjectIDFromHandle).write(object);
-                let unknown = table_pointer.cast::<sys::IUnknownVTable>();
-                (&raw mut (*unknown).AddRef).write(add);
-                (&raw mut (*unknown).Release).write(release);
-                table.assume_init()
+                fake::table(|table| {
+                    (&raw mut (*table).CreateHandle).write(create);
+                    (&raw mut (*table).DestroyHandle).write(destroy);
+                    (&raw mut (*table).GetObjectIDFromHandle).write(object);
+                })
             }
         })
     }
@@ -376,8 +336,7 @@ mod tests {
     impl Fake {
         fn new(create: (i32, bool)) -> Box<Self> {
             Box::new(Self {
-                table: NonNull::from(table()),
-                references: AtomicU32::new(0),
+                object: fake::Object::new(table()),
                 created: AtomicUsize::new(0),
                 destroyed: AtomicUsize::new(0),
                 kind: AtomicU32::new(0),
@@ -386,27 +345,14 @@ mod tests {
             })
         }
 
-        /// One more reference to the fake, as an interface of type `I`.
-        fn interface<I: sys::Interface>(&self) -> I {
-            self.references.fetch_add(1, Ordering::Relaxed);
-            let pointer = NonNull::from(self).cast::<c_void>();
-            // SAFETY: every interface wrapper is a transparent pointer to an object
-            // that starts with a table pointer, the fake's table has the layout of the
-            // newest interface that the tests use, and the reference is counted above.
-            unsafe { std::mem::transmute_copy(&pointer) }
+        fn runtime(&self, handles: bool) -> Runtime {
+            // SAFETY: the object is the first field of the fake, which every test keeps
+            // until its runtime and its handles are gone.
+            unsafe { self.object.runtime(handles) }
         }
 
-        fn runtime(&self, handles: bool) -> Runtime {
-            Runtime {
-                operations: Arc::default(),
-                info: self.interface(),
-                info2: self.interface(),
-                info4: None,
-                info5: None,
-                info13: handles.then(|| self.interface()),
-                description: RuntimeInfo::default(),
-                capabilities: Capabilities::default(),
-            }
+        fn references(&self) -> u32 {
+            self.object.references()
         }
 
         fn counts(&self) -> (usize, usize) {
@@ -434,7 +380,7 @@ mod tests {
         ] {
             let fake = Fake::new((0, true));
             let runtime = fake.runtime(true);
-            let before = fake.references.load(Ordering::Relaxed);
+            let before = fake.references();
             let handle = context(&runtime, 0x1000).create_handle(kind).unwrap();
             assert_eq!(handle.kind(), kind);
             assert_eq!(handle.as_raw(), fake.slot.get() as usize);
@@ -444,7 +390,7 @@ mod tests {
                 format!("ObjectHandle {{ kind: {kind:?}, .. }}")
             );
             // The handle has a reference of its own to the interface.
-            assert_eq!(fake.references.load(Ordering::Relaxed), before + 1);
+            assert_eq!(fake.references(), before + 1);
             assert_eq!(fake.counts(), (1, 0));
             if kind == HandleKind::Weak {
                 drop(handle);
@@ -455,9 +401,9 @@ mod tests {
             // The thread is inside an operation for the length of each call, and for
             // no longer.
             assert!(!inside_operation());
-            assert_eq!(fake.references.load(Ordering::Relaxed), before);
+            assert_eq!(fake.references(), before);
             drop(runtime);
-            assert_eq!(fake.references.load(Ordering::Relaxed), 0);
+            assert_eq!(fake.references(), 0);
         }
     }
 
@@ -526,9 +472,9 @@ mod tests {
         assert_eq!(destroyed.destroy(), Err(Error::Shutdown));
         // The handle outlives the runtime's state and still releases its interface.
         drop(runtime);
-        assert_eq!(fake.references.load(Ordering::Relaxed), 1);
+        assert_eq!(fake.references(), 1);
         drop(kept);
-        assert_eq!(fake.references.load(Ordering::Relaxed), 0);
+        assert_eq!(fake.references(), 0);
         assert_eq!(fake.counts(), (2, 0));
     }
 

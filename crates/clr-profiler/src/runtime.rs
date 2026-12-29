@@ -9,6 +9,8 @@ use std::{ffi::c_void, fmt, marker::PhantomData, mem::ManuallyDrop, ptr, sync::A
 mod assemblies;
 #[cfg(feature = "il")]
 mod assembly_loader;
+#[cfg(test)]
+mod fake;
 mod gate;
 mod handles;
 #[cfg(feature = "il")]
