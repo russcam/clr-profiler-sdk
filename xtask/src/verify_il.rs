@@ -93,7 +93,7 @@ struct Transformation {
 
 /// Rewrites that keep what a method does, then the negative controls, which do not.
 /// Later editor features add their rewrites here.
-const CATALOGUE: [Transformation; 31] = [
+const CATALOGUE: [Transformation; 32] = [
     Transformation {
         name: "identity",
         about: "parse and emit",
@@ -555,6 +555,41 @@ const CATALOGUE: [Transformation; 31] = [
         calls_probe: true,
         expected: Expected::Holds,
     },
+    Transformation {
+        name: "edge-probes",
+        about: "a call of the probe on each way out of every conditional branch and switch",
+        edit: |probes, _, _, editor| {
+            let labels: Vec<Label> = editor.labels().collect();
+            for (at, next) in labels.iter().zip(&labels[1..]) {
+                let cases = match (editor.switch_targets(*at), editor.branch_target(*at)) {
+                    (Some(cases), _) => cases.to_vec(),
+                    (None, Some(target)) if conditional(editor, *at) => vec![target],
+                    _ => continue,
+                };
+                let switch = editor.switch_targets(*at).is_some();
+                // The way on: the probe, then a branch over the code for the other ways.
+                let on = editor.insert_probe_after(*at, &probes.call)?;
+                let mut end = editor.insert_branch_after(on[on.len() - 1], Opcode::BR_S, *next)?;
+                // Each other way goes to a probe of its own, and from there to where it went.
+                for (case, target) in cases.into_iter().enumerate() {
+                    let landing = editor.insert_probe_after(end, &probes.call)?;
+                    end = editor.insert_branch_after(
+                        landing[landing.len() - 1],
+                        Opcode::BR_S,
+                        target,
+                    )?;
+                    if switch {
+                        editor.set_switch_target(*at, case, landing[0])?;
+                    } else {
+                        editor.set_branch_target(*at, landing[0])?;
+                    }
+                }
+            }
+            Ok(())
+        },
+        calls_probe: true,
+        expected: Expected::Holds,
+    },
     // No method verifies with a pop where the stack is empty.
     Transformation {
         name: "underflow",
@@ -802,6 +837,14 @@ impl Shape {
         let kept = labels.iter().filter(|(index, _)| self.reached[*index]);
         kept.map(|(_, label)| *label).collect()
     }
+}
+
+/// Whether the instruction is a branch that goes one of two ways.
+fn conditional(editor: &MethodEditor, at: Label) -> bool {
+    editor.instruction(at).is_some_and(|instruction| {
+        instruction.opcode.control_flow == ControlFlow::CondBranch
+            && instruction.opcode != Opcode::SWITCH
+    })
 }
 
 fn returns(editor: &MethodEditor) -> Vec<Label> {

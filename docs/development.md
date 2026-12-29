@@ -121,6 +121,7 @@ Detached insertions go only where that section says they are valid, and attached
 Edits of branches and switches are built to keep where control ends up: an inverted condition has its two ways out exchanged, a retargeted branch goes to a `nop` in front of its old target, every `ret` becomes a branch to one `ret` at the end, and a new switch case goes where the switch falls through to.
 The inverted conditions are `brtrue`, `brfalse`, `beq` and `bne.un` only, because `.un` means unsigned for integers and unordered for floating-point numbers, so the other comparisons have no inverse that is right for both.
 New exception regions protect a `nop`, so their handlers never run: a finally and a declining filter in front of the first instruction, and a fault at the start of every `try` block and of every finally and fault handler, where control arrives with nothing on the stack.
+Every way out of every conditional branch and switch gets a call of the probe, in code that is inserted after the branch and that the branch or the case is sent to.
 Every body is wrapped in a `try` block twice, with a finally handler and with a fault handler, each of which calls the probe.
 A method that returns a value needs a local for it, so the rewrite states a local signature with one more local, and the tool adds that signature to the copy: it moves the metadata to the section that it appends, with the new rows at the end of the StandAloneSig table and their blobs at the end of the blob heap, and reads the copy back to check that nothing else changed.
 

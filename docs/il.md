@@ -545,5 +545,6 @@ These tests validate structure; they do not prove that a transformation preserve
 Its catalogue attaches a probe before every instruction of every method of its fixture, apart from the sequences that have to stay whole, which is the evidence for what [where inserted code is valid](#where-inserted-code-is-valid) says about attached code, and it is how the limits on detached code were found.
 It also inverts conditional branches with their two ways out exchanged, retargets branches to inserted code, replaces every `ret` with a branch to a shared one, and extends and inserts switches.
 And it wraps every method, constructors and iterators included, with a finally and with a fault handler that call a probe, with a new local signature in the copy of the fixture for each method that returns a value.
+It puts a probe on every way out of every conditional branch and switch as [a probe on an edge](#a-probe-on-an-edge) describes, which is the evidence that the code for an edge is valid after a branch in any region.
 It removes and adds back every region, puts a new finally and a new filter region in front of every method, and nests a new fault region at the start of every `try` block, finally and fault.
 Exact max-stack inference from signatures is not implemented.
