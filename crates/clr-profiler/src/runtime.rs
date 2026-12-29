@@ -5,7 +5,7 @@ use crate::sys::{AbiTransferable, Interface};
 use crate::{
     Error, EventMask, FunctionId, ModuleId, ObjectId, Result, RuntimeKind, Token, error::check, sys,
 };
-use std::{ffi::c_void, fmt, marker::PhantomData, mem::ManuallyDrop, ptr};
+use std::{ffi::c_void, fmt, marker::PhantomData, mem::ManuallyDrop, ptr, sync::Arc};
 mod assemblies;
 #[cfg(feature = "il")]
 mod assembly_loader;
@@ -57,7 +57,9 @@ pub struct Capabilities {
 }
 
 pub(crate) struct Runtime {
-    operations: gate::Gate,
+    /// Shared with the values that outlive a callback, which enter it like any other
+    /// operation and are refused once shutdown has closed it; see decision 0006.
+    operations: Arc<gate::Gate>,
     pub info: sys::ICorProfilerInfo,
     pub info2: sys::ICorProfilerInfo2,
     pub info4: Option<sys::ICorProfilerInfo4>,
@@ -158,7 +160,7 @@ impl Runtime {
             high_event_mask: info5.is_some(),
         };
         Ok(Self {
-            operations: gate::Gate::default(),
+            operations: Arc::default(),
             info,
             info2,
             info4,
