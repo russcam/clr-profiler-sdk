@@ -42,6 +42,14 @@
     "SDK_ALLOCATION_SAMPLES type=other samples=\\d+ ",
     "SDK_SHUTDOWN randomized=[1-9]\\d* ticks=0 passed_over=\\d+ errors=0"
   ],
+  "attach-profiler": [
+    "ATTACH_READY pid=[1-9]\\d*",
+    "SDK_INITIALIZED runtime=\\S+ attached=true data=\"attach-profiler fixture\" startup_only_refused=true session=true",
+    "SDK_ATTACH_COMPLETE",
+    "ATTACH_RESPONSE hresult=0x00000000",
+    "ATTACH_FIXTURE before=3 after=5 allocated=20000000 profiler_libraries=1",
+    "SDK_SHUTDOWN exceptions=[1-9]\\d* markers=5 attach_completions=1 samples=[1-9]\\d*"
+  ],
   "gc-profiler": [
     "SDK_GC generations=",
     "collections=[1-9]\\d*"

@@ -2,12 +2,12 @@
 // Copyright Russ Cam and contributors.
 
 //! Process execution, reports and exclusively owned scratch directories.
-use crate::{Result, support};
+use crate::{Result, attach, support};
 use std::{
     ffi::OsStr,
     fs::{self, File},
     path::{Path, PathBuf},
-    process::{Command, ExitStatus, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
@@ -32,10 +32,17 @@ pub(crate) fn run(cmd: &mut Command, log: &Path, seconds: u64) -> Result<(ExitSt
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("cannot start {description}: {e}"))?;
+    let status = wait(&mut child, &description, log, seconds)?;
+    let output = String::from_utf8_lossy(&fs::read(log)?).replace("\r\n", "\n");
+    Ok((status, output))
+}
+
+/// Wait for `child` for at most `seconds`, and end it with its descendants after that.
+fn wait(child: &mut Child, description: &str, log: &Path, seconds: u64) -> Result<ExitStatus> {
     let start = Instant::now();
-    let status = loop {
+    loop {
         if let Some(status) = child.try_wait()? {
-            break status;
+            return Ok(status);
         }
         if start.elapsed() >= Duration::from_secs(seconds) {
             kill_tree(child.id());
@@ -48,9 +55,44 @@ pub(crate) fn run(cmd: &mut Command, log: &Path, seconds: u64) -> Result<(ExitSt
             .into());
         }
         thread::sleep(Duration::from_millis(25));
-    };
+    }
+}
+
+/// Run a fixture that waits for a profiler: when it says that it is ready, ask its
+/// runtime to attach `request`, if there is one, and let it go on.
+///
+/// The log holds what the fixture and the profiler print, and the answer of the
+/// runtime, which is also returned. A fixture that is never ready has no answer.
+pub(crate) fn run_attached(
+    cmd: &mut Command,
+    log: &Path,
+    seconds: u64,
+    request: Option<attach::Request>,
+) -> Result<(ExitStatus, String, Option<u32>)> {
+    fs::create_dir_all(log.parent().ok_or("log needs a parent")?)?;
+    let file = File::create(log)?;
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(file.try_clone()?);
+    own_process_group(cmd);
+    let description = format!(
+        "{:?} {:?}",
+        cmd.get_program(),
+        cmd.get_args().collect::<Vec<_>>()
+    );
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("cannot start {description}: {e}"))?;
+    let driver = attach::drive(&mut child, request, file)?;
+    // Ending the child closes its output, which ends the driver.
+    let status = wait(&mut child, &description, log, seconds);
+    let answer = driver
+        .join()
+        .map_err(|_| "the attach driver panicked")?
+        .map_err(|error| format!("cannot attach to {description}: {error}"));
+    let (status, answer) = (status?, answer?);
     let output = String::from_utf8_lossy(&fs::read(log)?).replace("\r\n", "\n");
-    Ok((status, output))
+    Ok((status, output, answer))
 }
 
 /// Start the child as a process-group leader so `kill_tree` reaches descendants.
@@ -196,8 +238,57 @@ pub(crate) mod tests {
                 std::process::exit(7);
             }
             Ok("sleep") => thread::sleep(Duration::from_secs(30)),
+            // A fixture that waits to be let go, as the fixture of the attach example
+            // does. No runtime is in this process, so no request can be answered.
+            Ok("ready") => {
+                println!("before");
+                println!("{}{}", attach::READY, std::process::id());
+                let mut line = String::new();
+                let read = std::io::stdin().read_line(&mut line).unwrap();
+                println!("released={} line={}", read != 0, line.trim());
+                std::process::exit(if read == 0 { 3 } else { 0 });
+            }
             _ => {}
         }
+    }
+
+    #[test]
+    fn a_waiting_fixture_is_let_go_only_when_its_request_was_made() {
+        let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
+        let log = scratch.path().join("attach.log");
+        // Without a request the fixture is let go as soon as it is ready.
+        let (status, output, answer) = run_attached(&mut child("ready"), &log, 10, None).unwrap();
+        assert_eq!(status.code(), Some(0), "{output}");
+        assert_eq!(answer, None);
+        let ready = output.find(attach::READY).unwrap();
+        assert!(output.find("before").unwrap() < ready, "{output}");
+        assert!(
+            output.find("released=true line=go").unwrap() > ready,
+            "{output}"
+        );
+        assert!(!output.contains(attach::RESPONSE), "{output}");
+
+        // A request that cannot be made is an error, and the fixture is not let go:
+        // it sees the end of its input instead.
+        let request = attach::Request {
+            clsid: "not a class id".into(),
+            library: "profiler.dll".into(),
+            data: attach::CLIENT_DATA.to_vec(),
+            timeout: Duration::from_secs(1),
+        };
+        let error = run_attached(&mut child("ready"), &log, 10, Some(request)).unwrap_err();
+        assert!(error.to_string().contains("is not a class id"), "{error}");
+        let output = fs::read_to_string(&log).unwrap();
+        assert!(output.contains("released=false"), "{output}");
+
+        // A fixture that never gets ready has no answer, and one that never ends is
+        // ended with its driver.
+        let (status, _, answer) = run_attached(&mut child("output"), &log, 10, None).unwrap();
+        assert_eq!((status.code(), answer), (Some(7), None));
+        let started = Instant::now();
+        let error = run_attached(&mut child("sleep"), &log, 1, None).unwrap_err();
+        assert!(error.to_string().contains("timed out"));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

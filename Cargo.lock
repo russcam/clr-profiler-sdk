@@ -89,6 +89,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "attach-profiler"
+version = "0.1.0"
+dependencies = [
+ "clr-profiler",
+]
+
+[[package]]
 name = "benchmark-profiler"
 version = "0.1.0"
 dependencies = [

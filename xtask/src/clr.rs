@@ -3,7 +3,7 @@
 
 //! Actual CLR integration, negative controls and Cargo launcher validation.
 use crate::{
-    Result,
+    Result, attach,
     cli::{ClrArgs, ExampleArgs, InspectArgs, RuntimeArgs, Suite},
     oracle, process as p, support,
 };
@@ -14,10 +14,16 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 
 pub(crate) const CLSID: &str = "{B74E3B42-182D-4E43-89C0-37E954B81820}";
 pub(crate) const EXAMPLES: &str = include_str!("../example-markers.json");
+/// The example that the runtime loads into a fixture that is already running.
+const ATTACHED: &str = "attach-profiler";
+/// An example without `initialize_for_attach`, which the attach case asks a runtime
+/// to attach to show that it is refused.
+const STARTUP_ONLY: &str = "minimal-profiler";
 pub(crate) struct Config {
     pub(crate) root: PathBuf,
     pub(crate) target: PathBuf,
@@ -112,14 +118,18 @@ impl Config {
         cmd.args(["--fx-version", &self.version])
             .arg(fixture)
             .args(spec.arguments);
-        cmd.env("CORECLR_ENABLE_PROFILING", "1")
-            .env("CORECLR_PROFILER", CLSID)
-            .env("CORECLR_PROFILER_PATH", library)
-            .env(
-                "DOTNET_TieredCompilation",
-                if self.defaults { "1" } else { "0" },
-            )
-            .env("DOTNET_ReadyToRun", if self.defaults { "1" } else { "0" });
+        // The attach example is not loaded at startup: the harness asks the runtime
+        // of the running fixture for it.
+        if name != ATTACHED {
+            cmd.env("CORECLR_ENABLE_PROFILING", "1")
+                .env("CORECLR_PROFILER", CLSID)
+                .env("CORECLR_PROFILER_PATH", library);
+        }
+        cmd.env(
+            "DOTNET_TieredCompilation",
+            if self.defaults { "1" } else { "0" },
+        )
+        .env("DOTNET_ReadyToRun", if self.defaults { "1" } else { "0" });
         if self.stress && spec.name == "RuntimeFixture" {
             cmd.arg("--stress");
         }
@@ -148,6 +158,51 @@ impl Config {
         }
         Ok(cmd)
     }
+    /// Run one case to its end. The fixture of the attach example waits for a
+    /// profiler: `mode` selects what the runtime is asked to attach to it.
+    fn run(
+        &self,
+        name: &str,
+        library: &Path,
+        mode: &str,
+        cmd: &mut Command,
+        log: &Path,
+    ) -> Result<String> {
+        let seconds = if self.stress { 90 } else { 40 };
+        if name != ATTACHED {
+            return p::checked(cmd, log, seconds);
+        }
+        let request = |library: PathBuf| attach::Request {
+            clsid: CLSID.into(),
+            library,
+            data: attach::CLIENT_DATA.to_vec(),
+            timeout: Duration::from_secs(10),
+        };
+        let request = match mode {
+            "unattached" => None,
+            // A profiler that was written only for startup.
+            "refused" => Some(request(self::library(&self.target, STARTUP_ONLY))),
+            _ => Some(request(library.to_owned())),
+        };
+        let (status, output, answer) = p::run_attached(cmd, log, seconds, request)?;
+        if let Some(answer) = answer.filter(|answer| *answer != 0 && mode == "success") {
+            return Err(format!(
+                "the runtime did not attach {name}: {answer:#010x}, {}; see {}",
+                attach::describe(answer),
+                log.display()
+            )
+            .into());
+        }
+        if !status.success() {
+            return Err(format!(
+                "{:?} failed ({status}); see {}\n{output}",
+                cmd.get_program(),
+                log.display()
+            )
+            .into());
+        }
+        Ok(output)
+    }
     pub(crate) fn oracle(&self, name: &str, log: &Path, mode: &str) -> Result<()> {
         if !oracle::covers(name) {
             return Ok(());
@@ -169,10 +224,12 @@ impl Config {
     ) -> Result<String> {
         let label = name.replace('-', "_");
         let log = self.out.join(format!("{label}.log"));
-        let output = p::checked(
+        let output = self.run(
+            name,
+            library,
+            "success",
             &mut self.child(name, library)?,
             &log,
-            if self.stress { 90 } else { 40 },
         )?;
         require(&output, markers)?;
         self.oracle(name, &log, "success")?;
@@ -182,6 +239,7 @@ impl Config {
                 "entry-exit-profiler" => &["hook-only", "no-hook"],
                 "handle-profiler" | "eventpipe-profiler" => &["unprofiled"],
                 "allocation-sampling-profiler" => &["ticks"],
+                ATTACHED => &["unattached", "refused"],
                 "assembly-loader-profiler" => {
                     &["missing", "missing-type", "throw", "race", "unprofiled"]
                 }
@@ -196,6 +254,8 @@ impl Config {
                     "hook-only" | "unprofiled" => {
                         cmd.env_remove("CORECLR_ENABLE_PROFILING");
                     }
+                    // What is attached differs, not how the fixture is started.
+                    "unattached" | "refused" => {}
                     "no-hook" => {
                         cmd.env_remove("DOTNET_STARTUP_HOOKS");
                     }
@@ -223,7 +283,7 @@ impl Config {
                     _ => return Err("unknown CLR control".into()),
                 }
                 let log = self.out.join(format!("{label}-{mode}.log"));
-                let output = p::checked(&mut cmd, &log, if self.stress { 90 } else { 40 })?;
+                let output = self.run(name, library, mode, &mut cmd, &log)?;
                 if *mode == "summary" {
                     require(&output, markers)?;
                 }
@@ -280,6 +340,9 @@ pub(crate) fn test(root: &Path, args: &ClrArgs) -> Result<()> {
     }
     if shutdown {
         names.push("shutdown-race-profiler".into());
+    }
+    if names.iter().any(|name| name == ATTACHED) && !names.iter().any(|name| name == STARTUP_ONLY) {
+        names.push(STARTUP_ONLY.into());
     }
     let config = Config::new(
         root,

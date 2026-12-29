@@ -19,6 +19,7 @@ pub(crate) fn fixture(name: &str) -> Result<Fixture> {
         "handle-profiler" => ("HandleFixture", &[], None),
         "eventpipe-profiler" => ("EventPipeFixture", &[], None),
         "allocation-sampling-profiler" => ("AllocationSamplingFixture", &[], None),
+        "attach-profiler" => ("AttachFixture", &[], None),
         "module-profiler" => ("RuntimeFixture", &["--module-metadata"], None),
         "coverage-profiler" => ("RuntimeFixture", &["--coverage"], None),
         "rejit-profiler" => ("RuntimeFixture", &["--rejit"], None),

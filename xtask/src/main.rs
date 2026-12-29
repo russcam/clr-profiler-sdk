@@ -3,6 +3,8 @@
 
 //! Optional maintainer tooling. Consumers compile checked-in generated Rust.
 
+#[path = "../../examples/attach.rs"]
+mod attach;
 mod bench;
 mod bindings;
 mod cli;
