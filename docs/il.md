@@ -27,9 +27,7 @@ Inserting before a label leaves the label attached to the original instruction, 
 An entry probe inserted before the first instruction is therefore outside any original `try` region.
 
 Emission validates structure, not semantics.
-The editor keeps the max stack of the header it parsed, and `emit` writes it back.
-There is no automatic stack inference for arbitrary calls, so raise the bound with `set_max_stack` when inserted code needs more.
-The caller is also responsible for correct call signatures, tokens, locals and exception-handling semantics.
+The caller is responsible for correct call signatures, tokens, locals and exception-handling semantics.
 Invalid and reserved opcodes are rejected by the editor, when it parses a body and when an edit supplies an instruction.
 `Opcode::is_reserved` identifies the reserved entries, which the runtime's table names `unused`.
 One of them is `0xFE 0x19`, which ECMA-335 assigns to the `no.` prefix: the runtime does not implement that prefix, so a body that uses it is rejected.
@@ -41,6 +39,61 @@ Instructions and operands implement `PartialEq`, `Eq` and `Hash`, so a whole ins
 Floating-point operands compare by bit pattern, so a NaN operand equals itself and `0.0` differs from `-0.0`, as the encoded instructions do.
 Methods, headers, sections and signatures compare structurally in the same way.
 
+### Stack bound
+
+A method header states how many values the evaluation stack can hold, and the runtime rejects a method that pushes more.
+The exact depth at an instruction depends on the signature of every call before it, which the editor does not have, so it keeps a bound that grows with each edit and `emit` writes it to the header.
+
+A `Probe` is the checked way to insert code.
+It is a straight-line sequence that takes no value it did not push and leaves none behind, so it can run wherever it is inserted, and the method needs at most the probe's own depth more than before.
+`ProbeBuilder` tracks the depth as instructions are added.
+Instructions with a fixed effect are counted from the opcode table, and a `call`, `callvirt`, `newobj` or `calli` is counted from the `MethodSignature` of what it calls.
+Branches, `ret`, `throw`, `jmp`, prefixes and `localloc` are rejected, and so is a sequence that would take a value of the method's or leave one of its own.
+
+```rust
+use clr_profiler_il::{Error, Instruction, MethodEditor, Probe, Signature, Token};
+
+fn main() -> Result<(), Error> {
+    // static void Hit(int32), as its metadata signature.
+    let Signature::Method(hit) = Signature::parse(&[0x00, 0x01, 0x01, 0x08])? else {
+        unreachable!()
+    };
+    let probe = Probe::builder()
+        .instruction(Instruction::load_int32(7))?
+        .call(Instruction::call(Token::from_raw(0x0600_0002)), &hit)?
+        .build()?;
+    assert_eq!(probe.max_stack(), 1);
+
+    // A tiny method body, whose header allows eight values: ldc.i4.1; ret
+    let mut method = MethodEditor::parse(&[10, 0x17, 0x2a])?;
+    let first = method.labels().next().unwrap();
+    method.insert_probe_before(first, &probe)?;
+    assert_eq!(method.max_stack(), 9);
+    Ok(())
+}
+```
+
+The signature given to `ProbeBuilder::call` is trusted.
+It has to be the signature of the method that the token names, such as the blob that `define_member_ref` was called with or that `find_method` returned.
+
+The bound is the sum of three parts:
+
+- the bound of the parsed header, which is eight for a tiny header whatever the body needs;
+- the depth of the deepest probe, because probes do not run inside one another;
+- an allowance for plain edits.
+  An inserted instruction adds what it pushes, with a call counted as pushing a result.
+  Removing or replacing an instruction adds what it took from the stack, because those values now stay; for a call that is unknown, and the whole bound that the body had is added.
+
+The result is never too small while every path through the edited body is a path of the body before, with instructions added or left out.
+It is usually larger than the body needs.
+A larger bound makes the JIT compiler's importer allocate a larger model of the evaluation stack while it compiles the method.
+An edit that would take the bound past 65,535, the most a header can state, fails with `ErrorKind::StackDepth` and changes nothing.
+
+`set_max_stack` states the bound of the body as it is, and later edits add to that.
+Use it to state an exact bound that is known from the signatures.
+It is required after an edit that changes where control goes and lets code be reached with more values on the stack than before: an inserted branch, or a removed or replaced branch, `ret` or `throw`.
+The editor cannot bound those; exact stack analysis from signatures is on the [roadmap](roadmap.md).
+
 ### Errors
 
 The parsers and the editor return `Error`, which has a `kind()` and an `offset()`.
@@ -49,6 +102,7 @@ An exception clause that is malformed, or whose try block, handler or filter doe
 A prefix separated from the instruction it qualifies, because a branch, a switch or an exception region lands between them or the body ends after it, is reported at the first byte of the prefix.
 When `MethodEditor::parse` fails, only a malformed header is left without a position.
 An edit that names an unknown label, or a size that cannot be encoded, reports no offset because it does not belong to a position in the input.
+`ErrorKind::StackDepth` is a probe that is not balanced, or a stack bound that a header cannot state; it has no offset either.
 `ErrorKind` is `#[non_exhaustive]`, so match it with a wildcard arm.
 The message says both the kind and the offset, as in `unknown or unsupported opcode at byte offset 12`.
 
@@ -71,12 +125,13 @@ Emission APIs whose correctness depends on token validity are `unsafe`.
 
 `JitContext::set_il` (during `jit_compilation_started`) and `RejitContext::set_il` (during `get_rejit_parameters`) install a new method body.
 Both are `unsafe`: syntax, stack bounds, call signatures, metadata tokens, control flow and exception semantics are the caller's responsibility.
+A body emitted by `MethodEditor` has valid syntax, and its stack bound holds under the conditions [above](#stack-bound).
 `replace_return_i32` is a checked alternative that emits a known-valid body for methods with the supported signature.
 
 ## Examples
 
 - The [instrumentation example](../examples/instrumentation-profiler/src/lib.rs) replaces a method body at JIT time.
-- The [coverage example](../examples/coverage-profiler/src/lib.rs) emits a member reference and inserts a counter call at method entry, and grows a method containing a `switch` and `try`/`finally` by 200 `nop`s to exercise relocation.
+- The [coverage example](../examples/coverage-profiler/src/lib.rs) emits a member reference and inserts a counter call at method entry as a probe, and grows a method containing a `switch` and `try`/`finally` by 200 `nop`s to exercise relocation.
 - The [entry/exit example](../examples/entry-exit-profiler/README.md) calls managed probes on entry and on every normal return.
 - The [ReJIT example](../examples/rejit-profiler/src/lib.rs) requests recompilation and supplies the new body.
 
@@ -87,8 +142,11 @@ Relocation is tested against a reference model in `crates/clr-profiler-il/tests/
 The model reads headers, branch operands and exception clauses from the raw bytes, knows each instruction only by where it was in the original body, and predicts every byte of the emitted body, including all six fields of every exception clause.
 The relocation tests apply each edit to the editor and to the model, which must agree on whether the edit is accepted and on the emitted body.
 They cover chains of short branches in which widening one pushes the next out of range, forward and backward, for every short branch form at its exact limit; switches with no cases, with cases before, after and at the switch, and with a large table; insertion at every boundary of catch, filter, finally and fault regions, nested and adjacent regions, and small clause fields that outgrow their width; and every insertion point, removal, replacement and inserted branch in the 15 compiler-produced bodies.
+The stack bound is part of what the model predicts: it has its own table of what each instruction takes from the stack and puts on it, written out from ECMA-335, and reads call signatures from their blobs.
+The same table is compared with the generated opcode table for every opcode.
+Probes are tested for each call form, for every kind of instruction they reject, and at the largest bound a header can state.
 Every instruction constructor is checked against the opcode table: it builds the opcode it is named after, its encoding decodes to the same instruction, and every executable opcode has exactly one.
 Fuzzing exercises malformed bodies and signatures, and edits every body the editor accepts with a script taken from the input, compared with the same model after each step.
 These tests validate structure; they do not prove that a transformation preserves program meaning.
 `cargo xtask coverage` reports the line and branch coverage of these tests; see the [development guide](development.md#coverage).
-Automatic max-stack inference and ILVerify-based differential testing are not implemented.
+Exact max-stack inference from signatures and ILVerify-based differential testing are not implemented.

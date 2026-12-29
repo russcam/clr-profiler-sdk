@@ -5,7 +5,7 @@
 //! Only public SDK APIs are used.
 use clr_profiler::{
     Error, Result,
-    il::{Instruction, MethodEditor, Signature},
+    il::{Instruction, MethodEditor, Probe, Signature},
     prelude::*,
 };
 struct Coverage;
@@ -28,9 +28,9 @@ impl Profiler for Coverage {
         let probe = metadata
             .find_method("RuntimeFixture.Program", "Hit")?
             .ok_or(Error::InvalidInput("the fixture has no Hit probe"))?;
-        if probe.signature != [0, 0, 1] {
-            return Err(Error::InvalidInput("probe must be static void()"));
-        }
+        let Signature::Method(hit) = Signature::parse(&probe.signature)? else {
+            return Err(Error::InvalidInput("Hit has no method signature"));
+        };
         Signature::parse(&method.signature)?;
         let class = metadata
             .find_type("RuntimeFixture.Program")?
@@ -59,9 +59,15 @@ impl Profiler for Coverage {
         // Exercise relocation with a larger interior block. Nops do not alter stack
         // or control-flow semantics. They are for this validation example only.
         editor.insert_before(labels[labels.len() / 2], vec![Instruction::nop(); 200])?;
-        editor.insert_before(labels[0], [Instruction::call(reference)])?;
+        // A probe is checked against the signature of what it calls: this fails unless
+        // Hit takes nothing from the stack and leaves nothing on it.
+        let hit = Probe::builder()
+            .call(Instruction::call(reference), &hit)?
+            .build()?;
+        editor.insert_probe_before(labels[0], &hit)?;
         let body = editor.emit()?;
-        // SAFETY: the no-argument void probe preserves stack height. Existing
+        // SAFETY: the probe is built from the signature that the member reference was
+        // defined with, so the editor keeps the stack balanced and bounded. Existing
         // locals/tokens/prefixes/branches/EH regions are preserved by the editor.
         unsafe { ctx.set_il(&body) }?;
         println!(

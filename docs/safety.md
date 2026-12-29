@@ -194,7 +194,14 @@ Method addresses are ignored; branches and EH ranges use numeric code offsets on
 
 Parsers check lengths, switch counts, section sizes and signature recursion.
 The label editor relocates branches, switches and EH boundaries and rejects split prefix groups.
-Syntactic validity is distinct from executable/verifiable IL: arbitrary installation is unsafe, with max stack, signature, token and exception semantics owned by the caller.
+Syntactic validity is distinct from executable/verifiable IL: arbitrary installation is unsafe, with signature, token and exception semantics owned by the caller.
+The editor keeps the stack bound of the header.
+The bound is proved for a `Probe`, which is checked to leave the stack as it found it against the signatures of what it calls; those signatures are trusted.
+For other edits the bound is conservative and holds while the edit keeps the paths of the original body.
+After an edit that changes control flow the bound is the caller's to state with `set_max_stack`.
+A bound that is too small is not memory unsafe: the JIT compiler's importer [checks the depth at every push](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/importer.cpp#L27-L35) and rejects the method as bad code, which the runtime reports as `InvalidProgramException`.
+The importer [sizes its model of the evaluation stack](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/importer.cpp#L12515-L12527) from the bound, so a bound that is larger than needed costs memory during compilation only.
+A probe rejects `localloc` because the importer [requires an otherwise empty stack and a position outside handlers](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/importer.cpp#L9921-L9934) for it, which a probe cannot promise.
 Use MethodEditor for all transformations; `Method` is a structural view.
 Resource exhaustion and worst-case editor complexity remain possible for adversarially large input.
 

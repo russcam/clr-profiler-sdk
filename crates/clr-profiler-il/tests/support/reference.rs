@@ -7,12 +7,16 @@
 //! The model shares no code with the editor. It reads the header, the branch operands and
 //! the exception clauses from the raw bytes with its own tables from ECMA-335 (II.25.4
 //! and III.1.2.1), knows an instruction only by where it was in the original body, and
-//! predicts every byte of the emitted body. The one thing it takes from the crate under
-//! test is the length of each instruction, which `managed_reference.rs` compares with
-//! System.Reflection.Metadata.
+//! predicts every byte of the emitted body, including the stack bound in the header. The
+//! one thing it takes from the crate under test is the length of each instruction, which
+//! `managed_reference.rs` compares with System.Reflection.Metadata.
 
-use clr_profiler_il::{Instruction, Label, Method, MethodEditor, Opcode};
+use clr_profiler_il::{Instruction, Label, Method, MethodEditor, Opcode, Probe, Signature};
 use std::collections::HashMap;
+
+#[path = "effects.rs"]
+mod effects;
+use effects::stack_effect;
 
 /// The identity of the end of the code, which exception regions may name and branches
 /// may not.
@@ -32,6 +36,14 @@ const TWO_BYTE: u8 = 0xfe;
 /// and the model never sees one. It is listed because ECMA-335 defines it: fuzzing found
 /// through this entry that the editor accepted reserved opcodes.
 const PREFIXES: [u8; 6] = [0x12, 0x13, 0x14, 0x16, 0x19, 0x1e];
+/// `ret`.
+const RET: u8 = 0x2a;
+/// The largest stack bound that a method header can state.
+const LARGEST_BOUND: usize = 0xffff;
+
+/// One instruction of a probe, with the signature blob of the method it calls if it is a
+/// call.
+pub type Step = (Instruction, Option<&'static [u8]>);
 
 /// What relocation has to know about an instruction, read from its first bytes.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,6 +105,17 @@ enum Flow {
     Switch(Vec<usize>),
 }
 
+/// How an instruction counts towards the stack bound.
+#[derive(Clone, Copy)]
+enum Counted {
+    /// It was in the body when the bound was last stated.
+    Stated,
+    /// An edit added it, and what it puts on the stack with it.
+    Added,
+    /// A probe holds it, and in the probe it takes this many values.
+    Probe(usize),
+}
+
 #[derive(Clone)]
 struct Item {
     /// The index of the instruction in the original body, or a later number for an
@@ -101,6 +124,101 @@ struct Item {
     /// The encoding the instruction had. Only the opcode of a branch or switch is used.
     bytes: Vec<u8>,
     flow: Flow,
+    counted: Counted,
+}
+
+/// A probe as the model sees it: the encoding of each instruction with the number of
+/// values it takes, and the most values the probe has on the stack at once.
+struct Checked {
+    steps: Vec<(Vec<u8>, usize)>,
+    depth: usize,
+}
+
+/// Read a compressed unsigned integer of a signature blob (ECMA-335 II.23.2).
+fn compressed(blob: &[u8], at: &mut usize) -> usize {
+    let first = usize::from(blob[*at]);
+    let (value, length) = if first & 0x80 == 0 {
+        (first, 1)
+    } else if first & 0x40 == 0 {
+        ((first & 0x3f) << 8 | usize::from(blob[*at + 1]), 2)
+    } else {
+        (
+            (first & 0x1f) << 24
+                | usize::from(blob[*at + 1]) << 16
+                | usize::from(blob[*at + 2]) << 8
+                | usize::from(blob[*at + 3]),
+            4,
+        )
+    };
+    *at += length;
+    value
+}
+
+/// How many values a call with the opcode byte `opcode` takes and puts, read from the
+/// blob of the signature it calls, unless the blob does not say.
+fn call_effect(opcode: u8, blob: &[u8]) -> Option<(usize, usize)> {
+    let convention = blob[0];
+    let mut at = 1;
+    if convention & 0x10 != 0 {
+        // The number of generic parameters, which are not arguments.
+        compressed(blob, &mut at);
+    }
+    let parameters = compressed(blob, &mut at);
+    // Custom modifiers may come before the return type.
+    while matches!(blob[at], 0x1f | 0x20) {
+        at += 1;
+        compressed(blob, &mut at);
+    }
+    let returns = usize::from(blob[at] != 0x01);
+    // A vararg call site has its own argument list, and a property is not called.
+    if !matches!(convention & 0x0f, 0..=4 | 9) {
+        return None;
+    }
+    // `this` is an argument unless the parameters list it.
+    let this = usize::from(convention & 0x60 == 0x20);
+    match opcode {
+        // call and callvirt.
+        0x28 | 0x6f => Some((parameters + this, returns)),
+        // calli, which also takes the function pointer.
+        0x29 => Some((parameters + this + 1, returns)),
+        // newobj makes `this`, and a constructor returns nothing.
+        0x73 => (this == 1 && returns == 0).then_some((parameters, 1)),
+        _ => None,
+    }
+}
+
+impl Checked {
+    /// Work out a probe from its steps, or `None` for steps that are not a probe.
+    fn new(steps: &[Step]) -> Option<Self> {
+        let mut depth = 0usize;
+        let mut deepest = 0;
+        let mut checked = Vec::with_capacity(steps.len());
+        for (instruction, signature) in steps {
+            let bytes = instruction.to_bytes();
+            // Not a branch or a prefix, and nothing that leaves the method or needs the
+            // stack to be empty: jmp, ret, throw, endfinally, localloc, endfilter, rethrow.
+            if kind(&bytes) != Kind::Plain
+                || matches!(bytes[..], [0x27 | RET | 0x7a | 0xdc, ..])
+                || matches!(bytes[..], [TWO_BYTE, 0x0f | 0x11 | 0x1a, ..])
+            {
+                return None;
+            }
+            let (taken, put) = match signature {
+                Some(blob) => call_effect(bytes[0], blob)?,
+                None => match stack_effect(&bytes)? {
+                    (Some(taken), Some(put)) => (taken, put),
+                    _ => return None,
+                },
+            };
+            depth = depth.checked_sub(taken)? + put;
+            deepest = deepest.max(depth);
+            checked.push((bytes, taken));
+        }
+        (depth == 0 && deepest <= LARGEST_BOUND).then_some(Self {
+            steps: checked,
+            depth: deepest,
+        })
+    }
 }
 
 struct Clause {
@@ -115,7 +233,12 @@ struct Clause {
 
 /// A method body as a list of instructions with identities, and what refers to them.
 struct Model {
-    max_stack: u16,
+    /// The stack bound that was last stated, by the header or by `set_max_stack`.
+    stated: usize,
+    /// What edits have added to the bound since.
+    added: usize,
+    /// The deepest probe inserted since.
+    probe: usize,
     locals: u32,
     init_locals: bool,
     items: Vec<Item>,
@@ -128,9 +251,9 @@ impl Model {
     /// Read a body that the editor accepted.
     fn new(body: &[u8]) -> Self {
         let fat = body[0] & 3 == 3;
-        let (start, size, max_stack, locals) = if fat {
+        let (start, size, stated, locals) = if fat {
             let size = u32_at(body, 4) as usize;
-            (12, size, u16_at(body, 2), u32_at(body, 8))
+            (12, size, usize::from(u16_at(body, 2)), u32_at(body, 8))
         } else {
             (1, (body[0] >> 2) as usize, 8, 0)
         };
@@ -178,6 +301,7 @@ impl Model {
                 id: Some(id),
                 bytes: bytes.to_vec(),
                 flow,
+                counted: Counted::Stated,
             });
         }
         let mut clauses = Vec::new();
@@ -227,7 +351,9 @@ impl Model {
             section = (section + length).next_multiple_of(4);
         }
         Self {
-            max_stack,
+            stated,
+            added: 0,
+            probe: 0,
             locals,
             init_locals: fat && body[0] & 0x10 != 0,
             next: items.len(),
@@ -257,8 +383,53 @@ impl Model {
             .any(|clause| clause.bounds.contains(&id) || clause.filter == Some(id))
     }
 
+    /// The stack bound that the header has to state.
+    fn bound(&self) -> usize {
+        self.stated + self.added + self.probe
+    }
+
+    /// Raise the bound by `added` for edits and to hold a probe of depth `probe`, unless
+    /// a header could not state the result.
+    fn raise(&mut self, added: usize, probe: usize) -> bool {
+        let deepest = self.probe.max(probe);
+        if self.stated + self.added + added + deepest > LARGEST_BOUND {
+            return false;
+        }
+        self.added += added;
+        self.probe = deepest;
+        true
+    }
+
+    /// How many values stay on the stack when the instruction at `position` goes: those
+    /// it took, as far as the bound does not have them already.
+    fn taken(&self, position: usize) -> usize {
+        let item = &self.items[position];
+        match item.counted {
+            Counted::Added => 0,
+            Counted::Probe(taken) => taken,
+            Counted::Stated => match stack_effect(&item.bytes) {
+                Some((Some(taken), _)) => taken,
+                // `ret` takes the value it returns, if there is one.
+                _ if item.bytes[0] == RET => 1,
+                // A call takes arguments, and no more than the stack could hold.
+                _ => self.stated,
+            },
+        }
+    }
+
+    /// State the bound of the body as it is.
+    fn set_max_stack(&mut self, max_stack: u16) {
+        self.stated = usize::from(max_stack);
+        self.added = 0;
+        self.probe = 0;
+        for item in &mut self.items {
+            item.counted = Counted::Stated;
+        }
+    }
+
     /// Insert instructions before `at`, or after it. Everything that referred to an
-    /// instruction still refers to that instruction.
+    /// instruction still refers to that instruction. The bound grows by what the
+    /// instructions put on the stack, where a call may put one value.
     fn insert(&mut self, at: usize, after: bool, instructions: &[Instruction]) -> bool {
         let Some(position) = self.position(at) else {
             return false;
@@ -268,10 +439,40 @@ impl Model {
         if self.splits_prefix(position) || encoded.iter().any(|bytes| kind(bytes) != Kind::Plain) {
             return false;
         }
+        let mut put = 0;
+        for bytes in &encoded {
+            match stack_effect(bytes) {
+                Some((_, count)) => put += count.unwrap_or(1),
+                None => return false,
+            }
+        }
+        if !self.raise(put, 0) {
+            return false;
+        }
         let inserted = encoded.into_iter().map(|bytes| Item {
             id: None,
             bytes,
             flow: Flow::Plain,
+            counted: Counted::Added,
+        });
+        self.items.splice(position..position, inserted);
+        true
+    }
+
+    /// Insert a probe before `at`, or after it. The bound has room for the deepest probe.
+    fn insert_probe(&mut self, at: usize, after: bool, probe: &Checked) -> bool {
+        let Some(position) = self.position(at) else {
+            return false;
+        };
+        let position = position + usize::from(after);
+        if self.splits_prefix(position) || !self.raise(0, probe.depth) {
+            return false;
+        }
+        let inserted = probe.steps.iter().map(|(bytes, taken)| Item {
+            id: None,
+            bytes: bytes.clone(),
+            flow: Flow::Plain,
+            counted: Counted::Probe(*taken),
         });
         self.items.splice(position..position, inserted);
         true
@@ -297,12 +498,15 @@ impl Model {
                 id: Some(id),
                 bytes: opcode.to_vec(),
                 flow: Flow::Branch { target, long },
+                // A branch puts nothing on the stack.
+                counted: Counted::Added,
             },
         );
         Some(id)
     }
 
-    /// Put an instruction that is not a branch in the place of `at`, under the same identity.
+    /// Put an instruction that is not a branch in the place of `at`, under the same
+    /// identity. The bound grows by what the old instruction took and the new one puts.
     fn replace(&mut self, at: usize, instruction: &Instruction) -> bool {
         let Some(position) = self.position(at) else {
             return false;
@@ -314,16 +518,23 @@ impl Model {
         {
             return false;
         }
+        let Some((_, put)) = stack_effect(&bytes) else {
+            return false;
+        };
+        if !self.raise(self.taken(position) + put.unwrap_or(1), 0) {
+            return false;
+        }
         self.items[position] = Item {
             id: Some(at),
             bytes,
             flow: Flow::Plain,
+            counted: Counted::Added,
         };
         true
     }
 
     /// Remove `at` unless something refers to it, it is part of a prefix group, or it is
-    /// all that is left.
+    /// all that is left. The bound grows by what the instruction took.
     fn remove(&mut self, at: usize) -> bool {
         let Some(position) = self.position(at) else {
             return false;
@@ -333,6 +544,9 @@ impl Model {
             || kind(&self.items[position].bytes) == Kind::Prefix
             || self.referenced(at)
         {
+            return false;
+        }
+        if !self.raise(self.taken(position), 0) {
             return false;
         }
         self.items.remove(position);
@@ -388,10 +602,11 @@ impl Model {
         let size = offsets[&END];
         let displacement =
             |index: usize, target: &usize| (offsets[target] as i64 - ends[index] as i64) as i32;
+        let bound = self.bound();
         let tiny = self.clauses.is_empty()
             && self.locals == 0
             && !self.init_locals
-            && self.max_stack <= 8
+            && bound <= 8
             && size <= 63;
         let mut body = if tiny {
             vec![(size as u8) << 2 | 2]
@@ -400,7 +615,7 @@ impl Model {
                 3 | u8::from(!self.clauses.is_empty()) << 3 | u8::from(self.init_locals) << 4;
             // The second byte holds the header length of three four-byte words.
             let mut header = vec![flags, 0x30];
-            header.extend(self.max_stack.to_le_bytes());
+            header.extend((bound as u16).to_le_bytes());
             header.extend((size as u32).to_le_bytes());
             header.extend(self.locals.to_le_bytes());
             header
@@ -544,10 +759,61 @@ impl Differential {
         expected
     }
 
+    /// Insert a probe made of `steps` before instruction `at`. The builder has to accept
+    /// the steps exactly when the model takes them for a probe, and with the same depth.
+    #[track_caller]
+    pub fn insert_probe_before(&mut self, at: usize, steps: &[Step]) -> bool {
+        self.insert_probe(at, false, steps)
+    }
+
+    /// Insert a probe made of `steps` after instruction `at`.
+    #[track_caller]
+    pub fn insert_probe_after(&mut self, at: usize, steps: &[Step]) -> bool {
+        self.insert_probe(at, true, steps)
+    }
+
+    #[track_caller]
+    fn insert_probe(&mut self, at: usize, after: bool, steps: &[Step]) -> bool {
+        let built = steps
+            .iter()
+            .try_fold(Probe::builder(), |builder, (instruction, signature)| {
+                let Some(blob) = signature else {
+                    return builder.instruction(instruction.clone());
+                };
+                let Ok(Signature::Method(signature)) = Signature::parse(blob) else {
+                    panic!("{blob:02x?} is not a method signature");
+                };
+                builder.call(instruction.clone(), &signature)
+            })
+            .and_then(|builder| builder.build());
+        let expected = Checked::new(steps);
+        assert_eq!(built.is_ok(), expected.is_some(), "probe: {built:?}");
+        let (Ok(probe), Some(expected)) = (built, expected) else {
+            return false;
+        };
+        assert_eq!(usize::from(probe.max_stack()), expected.depth);
+        let edited = if after {
+            self.editor.insert_probe_after(self.labels[at], &probe)
+        } else {
+            self.editor.insert_probe_before(self.labels[at], &probe)
+        };
+        let accepted = self.model.insert_probe(at, after, &expected);
+        assert_eq!(edited.is_ok(), accepted, "insert probe at {at}: {edited:?}");
+        accepted
+    }
+
+    /// State the stack bound of the body as it is.
+    pub fn set_max_stack(&mut self, max_stack: u16) {
+        self.editor.set_max_stack(max_stack);
+        self.model.set_max_stack(max_stack);
+    }
+
     /// Emit the edited body, which has to be the one the model predicts byte for byte and
     /// has to come out of the editor unchanged when it is parsed and emitted again.
     #[track_caller]
     pub fn emit(&self) -> Vec<u8> {
+        // A tiny header states no bound, so compare the bounds as well as the bytes.
+        assert_eq!(usize::from(self.editor.max_stack()), self.model.bound());
         let emitted = self.editor.emit().expect("an accepted edit emits");
         let expected = self.model.body();
         if emitted != expected {

@@ -5,7 +5,10 @@
 //! Build and enable the accompanying managed startup hook before running the fixture.
 use clr_profiler::{
     AssemblyMetadata, Error, Result, Token,
-    il::{DecodedInstruction, Instruction, Method, MethodEditor, Opcode, decode_instructions},
+    il::{
+        DecodedInstruction, Instruction, Method, MethodEditor, Opcode, Probe, Signature,
+        decode_instructions,
+    },
     prelude::*,
 };
 use std::sync::{
@@ -117,10 +120,11 @@ impl Profiler for EntryExitProfiler {
             print_il("after", &decode_instructions(&body)?);
         }
         // SAFETY: selection validates the fixture's nongeneric static signature.
-        // Both probes are static void(), consuming/producing no stack values, so
-        // even an int32 already on the stack at ret is preserved. The editor keeps
-        // locals, branch/switch destinations and EH boundaries; tailcall/jmp are
-        // rejected. The helper stays live/resolvable through managed shutdown.
+        // Enter is a probe built from the signature its reference was defined with, and
+        // Exit has the same static void() signature, so an int32 already on the stack
+        // at ret stays there. The editor keeps the stack bound, locals, branch/switch
+        // destinations and EH boundaries; tailcall/jmp are rejected. The helper stays
+        // live/resolvable through managed shutdown.
         unsafe { ctx.set_il(&body) }?;
         self.rewrites.fetch_add(1, Ordering::Relaxed);
         println!("SDK_ENTRY_EXIT_INSTRUMENTED returns={returns} enter={enter} exit={exit}");
@@ -167,6 +171,8 @@ fn rewrite(original: &[u8], enter: Token, exit: Token) -> Result<Option<(Vec<u8>
         if instruction.opcode == Opcode::RET {
             // Keep the old ret's label on the call, so incoming branches/leaves
             // run Exit too. Merely inserting BEFORE ret would let them skip it.
+            // The editor cannot tell that the new ret takes what the old one took, so
+            // it raises the stack bound by two here, which is more than is needed.
             editor.replace(label, Instruction::call(exit))?;
             editor.insert_after(label, [Instruction::ret()])?;
             returns += 1;
@@ -177,7 +183,13 @@ fn rewrite(original: &[u8], enter: Token, exit: Token) -> Result<Option<(Vec<u8>
     }
     // Existing branches to the first original instruction skip Enter on loop
     // iterations. Entry is outside original protected regions.
-    editor.insert_before(first, [Instruction::call(enter)])?;
+    let Signature::Method(void) = Signature::parse(VOID_METHOD)? else {
+        return Err(Error::InvalidInput("probe signature is not a method's"));
+    };
+    let enter = Probe::builder()
+        .call(Instruction::call(enter), &void)?
+        .build()?;
+    editor.insert_probe_before(first, &enter)?;
     let body = editor.emit()?;
     Ok(Some((body, returns)))
 }

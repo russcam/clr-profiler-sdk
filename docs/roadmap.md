@@ -27,7 +27,8 @@ Discuss larger items in an issue before starting.
 ## IL rewriting
 
 - Checked block insertion, branch retargeting, switch and exception-region editing with explicit policies for incoming targets and region membership.
-- A checked stack budget for inserted probes, before general signature-aware stack analysis.
+- Signature-aware stack analysis, so that the stack bound is exact and covers edits that change control flow.
+  The editor's bound is checked for probes and conservative for other edits, and the caller states it after an inserted branch or a removed `ret`.
 - ILVerify-based differential testing.
 
 ## Managed assembly loading

@@ -13,6 +13,8 @@ pub use decode::{DecodedInstruction, decode_instructions};
 mod editor;
 mod error;
 pub use editor::{Label, MethodEditor};
+mod probe;
+pub use probe::{Probe, ProbeBuilder};
 mod signature;
 pub use cil::*;
 pub use error::{Error, ErrorKind};

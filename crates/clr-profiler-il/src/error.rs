@@ -32,6 +32,9 @@ pub enum ErrorKind {
     InvalidSignature,
     /// An encoded size, instruction index or displacement cannot be represented.
     CodeSize,
+    /// A probe takes a value from the evaluation stack that it did not push or leaves one
+    /// behind, or an edit takes the stack bound past what a method header can state.
+    StackDepth,
 }
 
 impl ErrorKind {
@@ -55,6 +58,7 @@ impl fmt::Display for ErrorKind {
             Self::InvalidCilOpcode => "unknown or unsupported opcode",
             Self::InvalidSignature => "truncated, malformed or unsupported signature",
             Self::CodeSize => "size, instruction index or displacement out of range",
+            Self::StackDepth => "unbalanced probe or stack bound out of range",
         })
     }
 }

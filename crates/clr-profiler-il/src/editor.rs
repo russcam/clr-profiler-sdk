@@ -2,7 +2,8 @@
 // Copyright Russ Cam and contributors.
 
 //! Label-based relocation over the instruction decoder. Emission validates structure,
-//! not CLR type safety or stack semantics; callers supply a sufficient max stack.
+//! not CLR type safety or stack semantics. The stack bound in the header grows with what
+//! each edit can add to the depth of the evaluation stack.
 use crate::*;
 use std::collections::HashMap;
 
@@ -15,11 +16,23 @@ enum Target {
     Branch(Label),
     Switch(Vec<Label>),
 }
+/// How an instruction is accounted for in the stack bound.
+#[derive(Debug, Clone, Copy)]
+enum Origin {
+    /// Part of the body that the bound was last stated for, by the parsed header or by
+    /// [`MethodEditor::set_max_stack`].
+    Stated,
+    /// Added by an edit, which raised the bound by what the instruction pushes.
+    Added,
+    /// Added as part of a probe, in which it takes this many values from the stack.
+    Probe(u16),
+}
 #[derive(Debug, Clone)]
 struct Node {
     label: Label,
     instruction: Instruction,
     target: Target,
+    origin: Origin,
 }
 #[derive(Debug, Clone)]
 struct Region {
@@ -37,6 +50,29 @@ struct Region {
 /// Inserting before a label leaves existing branches/EH boundaries attached to the
 /// original instruction. Thus an entry prelude is outside an original try region.
 /// Prefix groups cannot be split. Removed labels must be unreferenced.
+///
+/// # Stack bound
+/// The header of a method states how many values its evaluation stack can hold, and the
+/// runtime rejects a method that pushes more. The editor does not know the depth at any
+/// instruction, because that takes the signature of every call, so it keeps a bound that
+/// grows with each edit instead:
+///
+/// - a [`Probe`] leaves the stack as it found it, so all the probes of a method together
+///   add the depth of the deepest one;
+/// - an inserted instruction adds what it pushes, with a call counted as pushing a result;
+/// - removing or replacing an instruction adds what that instruction took from the stack,
+///   because those values now stay. For a call that is unknown, and the whole bound that
+///   the body had is added.
+///
+/// The sum is never too small while every path through the edited body is a path of the
+/// body before, with instructions added or left out. It is usually larger than the body
+/// needs, which costs nothing at run time. An edit that would take it past what the
+/// header can state fails with [`ErrorKind::StackDepth`].
+///
+/// An edit that changes where control goes is outside this rule: an inserted branch, or a
+/// removed or replaced branch, `ret` or `throw`, can let code be reached with more values
+/// on the stack than any path had before. State the bound with [`Self::set_max_stack`]
+/// after such an edit when the stack is not empty there.
 ///
 /// ```
 /// use clr_profiler_il::{Instruction, Method, MethodEditor};
@@ -56,7 +92,12 @@ pub struct MethodEditor {
     next: usize,
     locals: Token,
     init_locals: bool,
+    /// The bound that was last stated, by the parsed header or by `set_max_stack`.
     max_stack: u16,
+    /// What plain edits have added to the bound since it was stated.
+    added: u16,
+    /// The deepest probe inserted since the bound was stated.
+    probe: u16,
 }
 impl MethodEditor {
     /// Parse a complete method body and resolve branches, switches and EH boundaries to labels.
@@ -121,6 +162,7 @@ impl MethodEditor {
                 label: Label(i),
                 instruction,
                 target,
+                origin: Origin::Stated,
             });
         }
         let mut regions = Vec::new();
@@ -175,6 +217,8 @@ impl MethodEditor {
             init_locals: matches!(method.header, MethodHeader::Fat(_))
                 && method.header.to_bytes()[0] & 0x10 != 0,
             max_stack: method.header.max_stack(),
+            added: 0,
+            probe: 0,
         };
         result.validate_prefixes(&positions)?;
         Ok(result)
@@ -194,33 +238,44 @@ impl MethodEditor {
     }
     /// Return the stack bound that [`Self::emit`] writes to the header.
     ///
-    /// It starts as the parsed header's bound and is not recalculated after edits; raise
-    /// it with [`Self::set_max_stack`] when inserted code needs more.
+    /// It starts as the parsed header's bound, which is eight for a tiny header, and
+    /// grows with each edit as the [type documentation](Self#stack-bound) describes.
     pub fn max_stack(&self) -> u16 {
-        self.max_stack
+        // No edit is accepted that takes the sum past `u16::MAX`.
+        self.max_stack + self.added + self.probe
     }
-    /// Set the stack bound that [`Self::emit`] writes to the header.
+    /// State the stack bound of the body as it is now.
     ///
-    /// The bound must cover every execution path of the edited body; the editor does not
-    /// compute or check it. A bound above eight makes the emitted header fat.
+    /// The bound has to cover every execution path; the editor does not check it. Edits
+    /// made afterwards add to it. Use this when the bound that the editor keeps is not
+    /// the one wanted: to state an exact bound that is known from the signatures, or
+    /// after an edit that changed where control goes. A bound above eight makes the
+    /// emitted header fat.
     ///
     /// # Examples
     /// ```
-    /// use clr_profiler_il::{Instruction, MethodEditor, MethodHeader};
+    /// use clr_profiler_il::{Instruction, MethodEditor};
     ///
-    /// // A tiny method body: ldc.i4.1; ret
+    /// // A tiny method body, whose header allows eight stack slots: ldc.i4.1; ret
     /// let mut editor = MethodEditor::parse(&[10, 0x17, 0x2a])?;
     /// let first = editor.labels().next().unwrap();
-    /// // Nine values are on the stack at once, one more than a tiny header allows.
-    /// editor.insert_before(first, vec![Instruction::ldc_i4_0(); 9])?;
-    /// editor.insert_before(first, vec![Instruction::pop(); 9])?;
-    /// editor.set_max_stack(editor.max_stack().max(9));
-    /// let body = editor.emit()?;
-    /// assert_eq!(MethodHeader::parse(&body)?.max_stack(), 9);
+    /// // Each inserted `dup` may push a value, as far as the editor knows.
+    /// editor.insert_after(first, [Instruction::dup(), Instruction::pop()])?;
+    /// assert_eq!(editor.max_stack(), 10);
+    /// // The body never has more than two values on the stack.
+    /// editor.set_max_stack(2);
+    /// assert_eq!(editor.max_stack(), 2);
+    /// editor.insert_after(first, [Instruction::ldnull(), Instruction::pop()])?;
+    /// assert_eq!(editor.max_stack(), 3);
     /// # Ok::<(), clr_profiler_il::Error>(())
     /// ```
     pub fn set_max_stack(&mut self, max_stack: u16) {
         self.max_stack = max_stack;
+        self.added = 0;
+        self.probe = 0;
+        for node in &mut self.nodes {
+            node.origin = Origin::Stated;
+        }
     }
     /// Return the module-scoped StandAloneSig token, or [`Token::NIL`] if no local signature is set.
     pub fn local_signature(&self) -> Token {
@@ -245,6 +300,9 @@ impl MethodEditor {
         }
     }
     /// Insert nonbranch instructions. Use insert_branch_before for a labeled branch.
+    ///
+    /// The stack bound grows by what the instructions push; a [`Probe`] is accounted for
+    /// exactly instead. See the [type documentation](Self#stack-bound).
     pub fn insert_before(
         &mut self,
         at: Label,
@@ -259,7 +317,8 @@ impl MethodEditor {
     /// Existing labels and incoming branches remain attached to their original
     /// instructions. Exception boundaries retain the same labels; an inserted block
     /// before an end boundary belongs to the preceding region. Insertion after a
-    /// prefix is rejected. Stack and control-flow validity remain the caller's concern.
+    /// prefix is rejected. The stack bound grows by what the instructions push; control
+    /// flow validity remains the caller's concern.
     pub fn insert_after(
         &mut self,
         at: Label,
@@ -275,6 +334,7 @@ impl MethodEditor {
         instructions: impl IntoIterator<Item = Instruction>,
     ) -> Result<(), Error> {
         let mut inserted = Vec::new();
+        let mut pushes = 0usize;
         for instruction in instructions {
             validate_instruction(&instruction)?;
             if matches!(
@@ -286,21 +346,99 @@ impl MethodEditor {
             {
                 return Err(ErrorKind::InvalidCil.into());
             }
+            pushes = pushes.saturating_add(instruction.stack_size());
             let label = Label(self.next + inserted.len());
             inserted.push(Node {
                 label,
                 instruction,
                 target: Target::None,
+                origin: Origin::Added,
             });
         }
+        self.added = self.raised(pushes, 0)?;
         self.next += inserted.len();
         self.nodes.splice(index..index, inserted);
         Ok(())
+    }
+    /// Insert a probe before an instruction, as [`Self::insert_before`] inserts its
+    /// instructions.
+    ///
+    /// The stack bound becomes large enough for the probe wherever it runs: the probes of
+    /// a method together add the depth of the deepest one. See the
+    /// [type documentation](Self#stack-bound).
+    ///
+    /// # Errors
+    /// [`ErrorKind::InvalidCil`] for a label that is not in this editor or that follows a
+    /// prefix, and [`ErrorKind::StackDepth`] when the bound would pass what a header can
+    /// state.
+    pub fn insert_probe_before(&mut self, at: Label, probe: &Probe) -> Result<(), Error> {
+        let index = self.position(at)?;
+        self.editable(index)?;
+        self.insert_probe_at(index, probe)
+    }
+    /// Insert a probe after an instruction, as [`Self::insert_after`] inserts its
+    /// instructions.
+    ///
+    /// The stack bound and the errors are those of [`Self::insert_probe_before`].
+    pub fn insert_probe_after(&mut self, at: Label, probe: &Probe) -> Result<(), Error> {
+        let index = self.position(at)? + 1;
+        self.editable(index)?;
+        self.insert_probe_at(index, probe)
+    }
+    fn insert_probe_at(&mut self, index: usize, probe: &Probe) -> Result<(), Error> {
+        self.raised(0, probe.max_stack())?;
+        self.probe = self.probe.max(probe.max_stack());
+        let first = self.next;
+        let inserted = probe
+            .steps()
+            .enumerate()
+            .map(|(i, (instruction, pops))| Node {
+                label: Label(first + i),
+                instruction: instruction.clone(),
+                target: Target::None,
+                origin: Origin::Probe(pops),
+            });
+        self.nodes.splice(index..index, inserted);
+        self.next += probe.instructions().len();
+        Ok(())
+    }
+    /// What `added` becomes when plain edits add `added` more to the stack bound and a
+    /// probe of depth `probe` is inserted, unless the bound would not fit a header.
+    fn raised(&self, added: usize, probe: u16) -> Result<u16, Error> {
+        let total = usize::from(self.max_stack)
+            .saturating_add(usize::from(self.added))
+            .saturating_add(added)
+            .saturating_add(usize::from(self.probe.max(probe)));
+        if total > usize::from(u16::MAX) {
+            return Err(ErrorKind::StackDepth.into());
+        }
+        // The sum fits, so each part of it does.
+        Ok(self.added + added as u16)
+    }
+    /// What removing or replacing the instruction at `index` can add to the depth of the
+    /// stack after it: the values that it took.
+    fn taken(&self, index: usize) -> usize {
+        let node = &self.nodes[index];
+        match node.origin {
+            // The bound already has everything that an added instruction pushes.
+            Origin::Added => 0,
+            Origin::Probe(pops) => usize::from(pops),
+            Origin::Stated => match node.instruction.opcode.stack_behavior_pop.size() {
+                Some(pops) => pops,
+                None if node.instruction.opcode == Opcode::RET => 1,
+                // A call takes its arguments from a stack that the stated bound covers.
+                None => usize::from(self.max_stack),
+            },
+        }
     }
     /// Insert a branch to `target` immediately before `at`, returning the new label.
     ///
     /// Both labels must belong to this editor. Rejects nonbranch opcodes and positions
     /// that split prefix groups. Emission widens short branches when necessary.
+    ///
+    /// A branch pushes nothing and the stack bound stays as it is, which is right while
+    /// the target is reached with the stack depth it had before; see the
+    /// [type documentation](Self#stack-bound).
     pub fn insert_branch_before(
         &mut self,
         at: Label,
@@ -325,11 +463,15 @@ impl MethodEditor {
                 label,
                 instruction,
                 target: Target::Branch(target),
+                origin: Origin::Added,
             },
         );
         Ok(label)
     }
     /// Replace a nonprefix instruction, keeping its incoming label. Relative branches are rejected.
+    ///
+    /// The stack bound grows by what the old instruction took from the stack and by what
+    /// the new one pushes; see the [type documentation](Self#stack-bound).
     pub fn replace(&mut self, at: Label, instruction: Instruction) -> Result<(), Error> {
         let index = self.position(at)?;
         self.editable(index)?;
@@ -345,14 +487,22 @@ impl MethodEditor {
         {
             return Err(ErrorKind::InvalidCil.into());
         }
+        self.added = self.raised(
+            self.taken(index).saturating_add(instruction.stack_size()),
+            0,
+        )?;
         self.nodes[index].instruction = instruction;
         self.nodes[index].target = Target::None;
+        self.nodes[index].origin = Origin::Added;
         Ok(())
     }
     /// Remove an instruction whose label is not referenced by branches, switches or EH boundaries.
     ///
     /// Rejects a missing label, the final remaining instruction, or removal that would
     /// split a prefix group. Use a label obtained from this editor.
+    ///
+    /// The stack bound grows by what the instruction took from the stack; see the
+    /// [type documentation](Self#stack-bound).
     pub fn remove(&mut self, at: Label) -> Result<(), Error> {
         let index = self.position(at)?;
         self.editable(index)?;
@@ -362,6 +512,7 @@ impl MethodEditor {
         {
             return Err(ErrorKind::InvalidCil.into());
         }
+        self.added = self.raised(self.taken(index), 0)?;
         self.nodes.remove(index);
         Ok(())
     }
@@ -396,16 +547,16 @@ impl MethodEditor {
     }
     /// Relocate branches, switches and exception regions and encode the method body.
     ///
-    /// The header carries [`Self::max_stack`], which must cover all execution paths; this
-    /// is not a verifier. Short branches are widened where their targets moved out of
-    /// range, and the header is tiny only when the body allows it.
+    /// The header carries [`Self::max_stack`]; this is not a verifier. Short branches are
+    /// widened where their targets moved out of range, and the header is tiny only when
+    /// the body and the stack bound allow it.
     ///
     /// # Errors
     /// Returns [`ErrorKind::CodeSize`] when a size or displacement cannot be encoded, and
     /// [`ErrorKind::InvalidSectionHeader`] when an exception region no longer ends after it
     /// starts.
     pub fn emit(&self) -> Result<Vec<u8>, Error> {
-        let max_stack = self.max_stack;
+        let max_stack = self.max_stack();
         let mut nodes = self.nodes.clone();
         let (offsets, size) = loop {
             let mut offsets = HashMap::with_capacity(nodes.len() + 1);
@@ -542,7 +693,7 @@ impl MethodEditor {
 }
 /// Reject an instruction that no method body may contain, or whose operand does not have
 /// the encoding its opcode requires.
-fn validate_instruction(instruction: &Instruction) -> Result<(), Error> {
+pub(crate) fn validate_instruction(instruction: &Instruction) -> Result<(), Error> {
     // The decoder keeps the internal and reserved entries of the runtime's table.
     if instruction.opcode.opcode_kind == OpcodeKind::Internal || instruction.opcode.is_reserved() {
         return Err(ErrorKind::InvalidCilOpcode.into());

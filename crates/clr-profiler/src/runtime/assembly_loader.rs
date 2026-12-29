@@ -7,6 +7,9 @@ use super::{AssemblyMetadata, JitContext, ModuleContext, native_name, set_initia
 use crate::{Error, ModuleId, Result, Token, error::check, il::*, sys};
 use std::{path::Path, ptr};
 
+/// The signature blob of both loader methods: `static void ()`.
+const LOADER_SIGNATURE: [u8; 3] = [0, 0, 1];
+
 /// Configuration for an application-executed managed assembly loader.
 /// No file is opened and no managed code runs while defining the loader.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -152,7 +155,7 @@ impl ModuleContext<'_> {
                 &mut flag,
             )
         })?;
-        let signature = [0, 0, 1]; // static void()
+        let signature = LOADER_SIGNATURE;
         let mut methods = [0; 2];
         for ((name, visibility), token) in [
             ("TryLoad", sys::CorMethodAttr::mdPublic),
@@ -240,8 +243,9 @@ impl JitContext<'_> {
         let Some(body) = prepend_loader(&self.il_body()?, loader.entry)? else {
             return Ok(false);
         };
-        // SAFETY: verified module match; the loader is static void and the editor
-        // preserves original IL semantics. Caller owns call-site/order validity.
+        // SAFETY: verified module match; the call is a probe built from the loader's own
+        // signature, so the editor keeps the stack balanced and bounded, along with the
+        // original branches and regions. Caller owns call-site/order validity.
         unsafe { self.set_il(&body) }?;
         Ok(true)
     }
@@ -323,7 +327,13 @@ fn prepend_loader(body: &[u8], token: Token) -> Result<Option<Vec<u8>>> {
     if editor.instruction(first) == Some(&Instruction::call(token)) {
         return Ok(None);
     }
-    editor.insert_before(first, [Instruction::call(token)])?;
+    let Signature::Method(signature) = Signature::parse(&LOADER_SIGNATURE)? else {
+        return Err(Error::InvalidInput("loader signature is not a method's"));
+    };
+    let call = Probe::builder()
+        .call(Instruction::call(token), &signature)?
+        .build()?;
+    editor.insert_probe_before(first, &call)?;
     Ok(Some(editor.emit()?))
 }
 

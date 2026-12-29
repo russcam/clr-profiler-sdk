@@ -2,8 +2,8 @@
 
 Run `cargo +nightly fuzz run binary_parsers -- -max_total_time=120 -max_len=4096` from this directory after installing cargo-fuzz.
 The target exercises instruction, section, method and signature parsers.
-It then edits every body the editor accepts with a script taken from the input: insertions before and after instructions, inserted branches, removals and replacements.
-Each edit goes to the editor and to the reference relocation model in `crates/clr-profiler-il/tests/support/reference.rs`, which must agree on whether it is accepted and on every byte of the emitted body.
+It then edits every body the editor accepts with a script taken from the input: insertions before and after instructions, inserted branches, probes, removals, replacements and stated stack bounds.
+Each edit goes to the editor and to the reference relocation model in `crates/clr-profiler-il/tests/support/reference.rs`, which must agree on whether it is accepted and on every byte of the emitted body, including the stack bound in its header.
 libFuzzer's default address sanitizer checks the native execution.
 A short campaign is smoke coverage, not proof that every malformed input is handled correctly.
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Russ Cam and contributors.
 
-//! Branch, switch, prefix and exception-region relocation regressions.
+//! Branch, switch, prefix and exception-region relocation regressions, and the stack
+//! bound that edits and probes leave in the header.
 //!
 //! The later tests edit each body through [`Differential`], which compares every emitted
 //! body byte for byte with an independent reference model, and then assert the fields
@@ -11,7 +12,30 @@ use std::ops::Range;
 
 #[path = "support/reference.rs"]
 mod reference;
-use reference::Differential;
+use reference::{Differential, Step};
+
+/// The signature blob of `static void ()`.
+const STATIC_VOID: &[u8] = &[0x00, 0x00, 0x01];
+/// The signature blob of `instance int32 (int32, int32)`.
+const INSTANCE_INT_OF_TWO: &[u8] = &[0x20, 0x02, 0x08, 0x08, 0x08];
+
+/// A probe with one value on the stack: ldc.i4.0; pop
+fn shallow_probe() -> Vec<Step> {
+    vec![(Instruction::ldc_i4_0(), None), (Instruction::pop(), None)]
+}
+
+/// A probe with three values on the stack, which calls an instance method and drops
+/// the result.
+fn calling_probe() -> Vec<Step> {
+    let method = Token::from_raw(0x0a00_0001);
+    vec![
+        (Instruction::ldnull(), None),
+        (Instruction::ldc_i4_1(), None),
+        (Instruction::ldc_i4_2(), None),
+        (Instruction::callvirt(method), Some(INSTANCE_INT_OF_TWO)),
+        (Instruction::pop(), None),
+    ]
+}
 
 /// Every branch with a one-byte displacement.
 const SHORT_BRANCHES: [Opcode; 14] = [
@@ -799,8 +823,9 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
     let code_size = |body: &[u8]| MethodHeader::parse(body).unwrap().code_size() as usize;
     let one = [Instruction::nop()];
     let many = vec![Instruction::nop(); 200];
+    let (shallow, calling) = (shallow_probe(), calling_probe());
     // What the sweep reached, so that it cannot pass by doing nothing.
-    let (mut bodies, mut widened, mut removed, mut kept) = (0, 0, 0, 0);
+    let (mut bodies, mut widened, mut removed, mut kept, mut probed) = (0, 0, 0, 0, 0);
     for line in manifest.lines().filter(|line| !line.starts_with('#')) {
         let name = line.split_whitespace().next().unwrap();
         let original = std::fs::read(directory.join(format!("{name}.bin"))).unwrap();
@@ -834,6 +859,16 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
             let mut both = parse();
             both.replace(at, Instruction::ldc_i8(1));
             both.emit();
+            for (steps, after) in [(&shallow, false), (&calling, true)] {
+                let mut both = parse();
+                let accepted = if after {
+                    both.insert_probe_after(at, steps)
+                } else {
+                    both.insert_probe_before(at, steps)
+                };
+                probed += usize::from(accepted);
+                both.emit();
+            }
             for (opcode, target) in [
                 (Opcode::BR_S, (at + count / 2) % count),
                 (Opcode::BRTRUE, 0),
@@ -863,6 +898,17 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
             if at % 4 == 1 {
                 both.remove(at);
             }
+            // The stack bound: probes, a replacement that pushes, and a stated bound.
+            if at % 6 == 2 {
+                both.insert_probe_after(at, &calling);
+            }
+            if at % 7 == 3 {
+                both.replace(at, Instruction::ldnull());
+            }
+            if at % 11 == 5 {
+                both.insert_probe_before(at, &shallow);
+                both.set_max_stack(3);
+            }
             if at % 4 == 0 {
                 both.emit();
             }
@@ -870,7 +916,195 @@ fn every_edit_of_the_compiler_produced_bodies_matches_the_reference() {
         both.emit();
     }
     assert!(bodies >= 10, "the sweep covered {bodies} bodies");
-    for (what, reached) in [("widened", widened), ("removed", removed), ("kept", kept)] {
+    for (what, reached) in [
+        ("widened", widened),
+        ("removed", removed),
+        ("kept", kept),
+        ("probed", probed),
+    ] {
         assert!(reached > 0, "no edit {what} an instruction");
     }
+}
+
+#[test]
+fn probes_and_edits_raise_the_stack_bound_that_the_reference_predicts() {
+    let method = Token::from_raw(0x0a00_0001);
+    // ldc.i4.1; ldc.i4.2; call; pop; ret, behind a header that allows eight values.
+    let original = body(
+        &[
+            Instruction::ldc_i4_1(),
+            Instruction::ldc_i4_2(),
+            Instruction::call(method),
+            Instruction::pop(),
+            Instruction::ret(),
+        ],
+        &[],
+    );
+    let parse = || Differential::parse(&original).unwrap();
+    let max_stack = |both: &Differential| MethodHeader::parse(&both.emit()).unwrap().max_stack();
+    let plain = |instruction: Instruction| -> Step { (instruction, None) };
+    let call = |signature: &'static [u8]| -> Step { (Instruction::call(method), Some(signature)) };
+    let site = Token::from_raw(0x1100_0001);
+    // The steps of each probe and the most values it has on the stack.
+    let probes: Vec<(Vec<Step>, u16)> = vec![
+        (vec![], 0),
+        (vec![plain(Instruction::break_())], 0),
+        (vec![call(STATIC_VOID)], 0),
+        (shallow_probe(), 1),
+        (calling_probe(), 3),
+        // static void (int32)
+        (
+            vec![
+                plain(Instruction::ldc_i4_7()),
+                call(&[0x00, 0x01, 0x01, 0x08]),
+            ],
+            1,
+        ),
+        // A constructor that takes an int32.
+        (
+            vec![
+                plain(Instruction::ldc_i4_7()),
+                (Instruction::newobj(method), Some(&[0x20, 0x01, 0x01, 0x08])),
+                plain(Instruction::pop()),
+            ],
+            1,
+        ),
+        // An unmanaged int32 (int32) through a function pointer.
+        (
+            vec![
+                plain(Instruction::ldc_i4_7()),
+                plain(Instruction::ldc_i4_0()),
+                (Instruction::calli(site), Some(&[0x09, 0x01, 0x08, 0x08])),
+                plain(Instruction::pop()),
+            ],
+            2,
+        ),
+        // A generic void <T>(!!0), and a void with a modifier.
+        (
+            vec![
+                plain(Instruction::ldnull()),
+                call(&[0x10, 0x01, 0x01, 0x01, 0x1e, 0x00]),
+                call(&[0x00, 0x00, 0x1f, 0x05, 0x01]),
+            ],
+            1,
+        ),
+        (
+            vec![
+                plain(Instruction::ldnull()),
+                plain(Instruction::dup()),
+                plain(Instruction::pop()),
+                plain(Instruction::pop()),
+            ],
+            2,
+        ),
+    ];
+    for (steps, depth) in &probes {
+        for at in 0..5 {
+            for after in [false, true] {
+                let mut both = parse();
+                let accepted = if after {
+                    both.insert_probe_after(at, steps)
+                } else {
+                    both.insert_probe_before(at, steps)
+                };
+                assert!(accepted, "{steps:?} at {at}");
+                assert_eq!(max_stack(&both), 8 + depth, "{steps:?} at {at}");
+            }
+        }
+    }
+    // Steps that are not a probe: the builder and the model both have to say so.
+    let rejected: Vec<Vec<Step>> = vec![
+        vec![plain(Instruction::pop())],
+        vec![plain(Instruction::ldnull())],
+        vec![plain(Instruction::ret())],
+        vec![plain(Instruction::ldnull()), plain(Instruction::throw())],
+        vec![plain(Instruction::rethrow())],
+        vec![plain(Instruction::endfinally())],
+        vec![
+            plain(Instruction::ldnull()),
+            plain(Instruction::endfilter()),
+        ],
+        vec![plain(Instruction::jmp(method))],
+        vec![
+            plain(Instruction::ldc_i4_1()),
+            plain(Instruction::localloc()),
+            plain(Instruction::pop()),
+        ],
+        vec![plain(Instruction::br_s(0))],
+        vec![plain(Instruction::leave(0))],
+        vec![
+            plain(Instruction::ldnull()),
+            plain(Instruction::brtrue_s(0)),
+        ],
+        vec![
+            plain(Instruction::ldnull()),
+            plain(Instruction::switch(0, vec![])),
+        ],
+        vec![plain(Instruction::volatile())],
+        // A call without its signature, and a signature without a call.
+        vec![plain(Instruction::call(method))],
+        vec![(Instruction::nop(), Some(STATIC_VOID))],
+        vec![(Instruction::jmp(method), Some(STATIC_VOID))],
+        // A vararg method, a property, and newobj of what is not a constructor.
+        vec![
+            plain(Instruction::ldnull()),
+            call(&[0x05, 0x01, 0x01, 0x08]),
+        ],
+        vec![call(&[0x28, 0x00, 0x08]), plain(Instruction::pop())],
+        vec![
+            (Instruction::newobj(method), Some(STATIC_VOID)),
+            plain(Instruction::pop()),
+        ],
+        // An argument missing, and a result left behind.
+        vec![call(&[0x00, 0x01, 0x01, 0x08])],
+        vec![
+            plain(Instruction::ldnull()),
+            plain(Instruction::ldnull()),
+            (Instruction::callvirt(method), Some(INSTANCE_INT_OF_TWO)),
+        ],
+    ];
+    for steps in &rejected {
+        let mut both = parse();
+        assert!(!both.insert_probe_before(2, steps), "{steps:?}");
+        assert!(!both.insert_probe_after(2, steps), "{steps:?}");
+        assert_eq!(both.emit(), parse().emit());
+    }
+
+    // Edits to one body, with the bound after each.
+    let mut both = parse();
+    assert!(both.insert_probe_before(0, &shallow_probe()));
+    assert!(both.insert_probe_after(4, &calling_probe()));
+    assert!(both.insert_probe_before(3, &shallow_probe()));
+    assert_eq!(max_stack(&both), 11);
+    // ldnull pushes a value.
+    assert!(both.insert_before(1, &[Instruction::ldnull(), Instruction::pop()]));
+    assert_eq!(max_stack(&both), 12);
+    // The call of the parsed body took arguments that nothing counts: at most eight.
+    assert!(both.remove(2));
+    assert_eq!(max_stack(&both), 20);
+    // The parsed pop took a value.
+    assert!(both.replace(3, Instruction::nop()));
+    assert_eq!(max_stack(&both), 21);
+    // A stated bound replaces the count, and later edits add to it.
+    both.set_max_stack(40);
+    assert_eq!(max_stack(&both), 40);
+    assert!(both.insert_probe_after(0, &shallow_probe()));
+    assert_eq!(max_stack(&both), 41);
+
+    // At the largest bound, only edits that add nothing are accepted.
+    let mut both = parse();
+    both.set_max_stack(u16::MAX - 1);
+    assert!(both.insert_probe_before(0, &shallow_probe()));
+    assert!(both.insert_probe_after(0, &shallow_probe()));
+    assert_eq!(max_stack(&both), u16::MAX);
+    assert!(!both.insert_probe_before(0, &calling_probe()));
+    assert!(!both.insert_before(0, &[Instruction::ldnull()]));
+    assert!(!both.insert_after(0, &[Instruction::nop(), Instruction::dup()]));
+    assert!(!both.replace(0, Instruction::ldnull()));
+    assert!(!both.replace(3, Instruction::nop()));
+    assert!(!both.remove(2));
+    assert!(both.insert_before(0, &[Instruction::nop()]));
+    assert!(both.replace(1, Instruction::nop()));
+    assert!(both.remove(1));
+    assert_eq!(max_stack(&both), u16::MAX);
 }
