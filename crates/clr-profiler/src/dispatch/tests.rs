@@ -564,7 +564,8 @@ struct Loading {
     mapper: std::sync::Mutex<Option<sys::FunctionIDMapper2>>,
     /// What the mapper is to be called with: a pointer, so that it stays one.
     mapper_data: std::sync::atomic::AtomicPtr<c_void>,
-    /// What it answers the next requests to set hooks with, before it accepts.
+    /// What it answers the next requests to set hooks with, the last one first,
+    /// before it accepts every request. Zero accepts one.
     refusals: std::sync::Mutex<Vec<i32>>,
 }
 
@@ -606,7 +607,9 @@ unsafe extern "system" fn set_hooks(
 ) -> i32 {
     // SAFETY: the test keeps the fake alive while a reference to it exists.
     let fake: &Loading = unsafe { crate::runtime::fake::fake(this) };
-    if let Some(refusal) = fake.refusals.lock().unwrap().pop() {
+    if let Some(refusal) = fake.refusals.lock().unwrap().pop()
+        && refusal != 0
+    {
         return refusal;
     }
     *fake.hooks.lock().unwrap() = Some((enter, leave, tail_call));
@@ -1138,7 +1141,11 @@ impl Profiler for Refused {
         // Nothing was kept of the request, so it can be made again.
         assert!(HOOKED.load(Ordering::Acquire).is_null());
         context.set_enter_leave_hooks(EnterLeaveHooks::LEAVE)?;
-        // Hooks can be set again by the object that has them.
+        // Hooks can be set again by the object that has them. A refusal then leaves
+        // the hooks that the runtime took before, which go on calling the object.
+        let again = context.set_enter_leave_hooks(EnterLeaveHooks::ENTER);
+        assert!(matches!(again, Err(Error::HResult(_))), "{again:?}");
+        assert!(!HOOKED.load(Ordering::Acquire).is_null());
         context.set_enter_leave_hooks(EnterLeaveHooks::all())?;
         Ok(Self)
     }
@@ -1148,8 +1155,9 @@ impl Profiler for Refused {
 fn hooks_that_the_runtime_refuses_leave_nothing_behind() {
     let _serial = TEST_LOCK.lock().unwrap();
     let fake = Loading::new();
-    // CORPROF_E_INCONSISTENT_WITH_FLAGS.
-    fake.refusals.lock().unwrap().push(0x8013_136F_u32 as i32);
+    // CORPROF_E_INCONSISTENT_WITH_FLAGS for the first and the third request.
+    let refusal = 0x8013_136F_u32 as i32;
+    *fake.refusals.lock().unwrap() = vec![refusal, 0, refusal];
     let object = Box::into_raw(Object::<Refused>::new());
     let this: NonNull<NonNull<sys::ICorProfilerCallbackVTable>> =
         NonNull::new(object.cast()).unwrap();

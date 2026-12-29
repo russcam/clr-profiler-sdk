@@ -202,14 +202,21 @@ impl ProfilerContext<'_> {
             return Err(FLAGS);
         }
         let object = entries.object.as_ptr();
-        if let Err(other) =
-            HOOKED.compare_exchange(ptr::null_mut(), object, Ordering::AcqRel, Ordering::Acquire)
-            && other != object
-        {
-            return Err(Error::InvalidState(
-                "another profiler object of this library has set enter and leave hooks",
-            ));
-        }
+        let claimed = match HOOKED.compare_exchange(
+            ptr::null_mut(),
+            object,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => true,
+            // The object has hooks already, and sets them again.
+            Err(other) if other == object => false,
+            Err(_) => {
+                return Err(Error::InvalidState(
+                    "another profiler object of this library has set enter and leave hooks",
+                ));
+            }
+        };
         // SAFETY: the functions have the native signatures and stay in the library,
         // which the runtime does not unload while hooks are set. They find the
         // profiler through the object above, which is cleared before it is freed.
@@ -236,7 +243,8 @@ impl ProfilerContext<'_> {
                 )
             })
         };
-        if set.is_err() {
+        // The hooks that the runtime took before still call the object.
+        if set.is_err() && claimed {
             release(object);
         }
         set
