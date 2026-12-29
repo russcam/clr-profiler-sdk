@@ -145,6 +145,28 @@ It rejects a removal that would leave a reference with nowhere to go: a branch o
 It also rejects one that would make a handler or a filter start where another one does, which the [rules for regions](#exception-regions) forbid.
 Removing an attached insertion this way puts back what the insertion took over.
 
+#### A probe on an edge
+
+A probe goes between instructions, so code that should run only when a branch is taken, or only when it is not, needs a place of its own.
+That place is right after the branch, where inserted code joins the exception regions that the branch is in and may go wherever the branch could:
+
+```text
+    brtrue target               brtrue taken
+next:                           <probe for the way on>
+                                br next
+                            taken:
+                                <probe for the branch>
+                                br target
+                            next:
+```
+
+The way on gets `insert_probe_after` at the branch and `insert_branch_after` to the next instruction.
+Each other way gets the same pair after that, to where it went, and `set_branch_target` or `set_switch_target` sends the branch or the case to its probe.
+Nothing else is retargeted: what went to `target` or to `next` before still goes there, without running a probe.
+The condition is not inverted, so this works for the comparisons that have no inverse for both integers and floating-point numbers.
+Every instruction is reached with the stack that it was reached with before, so the stack bound that the editor keeps for the probes holds without `set_max_stack`.
+The [coverage example](../examples/coverage-profiler/src/lib.rs) counts every way out of every conditional branch and switch of a method this way.
+
 These edits change where control goes, so [where inserted code is valid](#where-inserted-code-is-valid) applies to them, and the editor does not check it.
 A branch may not go into or out of a `try` block, a filter or a handler, an instruction that is reached with different stack depths does not verify, and the body may not end with an instruction that falls through.
 After any of them the [stack bound](#stack-bound) is the caller's to state when code can be reached with more on the stack than before.
@@ -495,7 +517,8 @@ A body emitted by `MethodEditor` has valid syntax, and its stack bound holds und
 ## Examples
 
 - The [instrumentation example](../examples/instrumentation-profiler/src/lib.rs) replaces a method body at JIT time.
-- The [coverage example](../examples/coverage-profiler/src/lib.rs) emits a member reference and inserts a counter call at method entry as a probe, and grows a method containing a `switch` and `try`/`finally` by 200 `nop`s to exercise relocation.
+- The [coverage example](../examples/coverage-profiler/src/lib.rs) emits a member reference and inserts a counter call at method entry as a probe, counts every way out of every conditional branch and switch of a method that has a loop, a condition, a `switch` and a `try`/`finally`, and grows the method by 200 `nop`s to exercise relocation.
+  Its fixture works out from its inputs how often each way is taken, and the harness compares that with the counts.
 - The [entry/exit example](../examples/entry-exit-profiler/README.md) calls managed probes on entry and on every way out of a method, a thrown exception included, by wrapping the body in a `try` block with a finally handler.
 - The [ReJIT example](../examples/rejit-profiler/src/lib.rs) requests recompilation and supplies the new body.
 

@@ -34,6 +34,8 @@ Discuss larger items in an issue before starting.
   `LocalSignature::push` takes a `TypeSignature`, which is built by hand or parsed from a blob.
 - A place in the exception table for a new handler other than last among the handlers of one protected block.
   `add_region` puts the new region after the regions that protect the same block, so the runtime asks it last; see [exception regions](il.md#exception-regions).
+- An operation that puts a probe on one edge of a branch or a switch.
+  It is built today from an inserted probe, an inserted branch and a new target; see [a probe on an edge](il.md#a-probe-on-an-edge).
 - Policies for inserted branches and switches, which are always inserted detached.
 - A control-flow check for edits.
   The editor does not check that control may flow between exception regions the way an edit leaves it; see [where inserted code is valid](il.md#where-inserted-code-is-valid).

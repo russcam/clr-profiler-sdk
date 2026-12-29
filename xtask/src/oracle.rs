@@ -15,7 +15,10 @@ type Check<T = ()> = std::result::Result<T, String>;
 pub(crate) fn covers(profiler: &str) -> bool {
     matches!(
         profiler,
-        "module-profiler" | "entry-exit-profiler" | "assembly-loader-profiler"
+        "module-profiler"
+            | "entry-exit-profiler"
+            | "assembly-loader-profiler"
+            | "coverage-profiler"
     )
 }
 
@@ -43,6 +46,7 @@ pub(crate) fn verify(profiler: &str, mode: &str, output: &str) -> Check {
             Ok(())
         }
         ("assembly-loader-profiler", _) => assembly_loader(output, LoaderMode::parse(mode)?),
+        ("coverage-profiler", "success") => coverage(output),
         _ => Err(format!("no {mode:?} oracle for {profiler}")),
     }
 }
@@ -900,6 +904,149 @@ impl LoaderMode {
             _ => return Err(format!("no {mode:?} oracle for assembly-loader-profiler")),
         })
     }
+}
+
+/// The numbers after `name=` in `line`, which `separator` parts.
+fn counts(line: &str, name: &str, separator: char) -> Check<Vec<u64>> {
+    let field = line
+        .split(' ')
+        .find_map(|field| field.strip_prefix(name)?.strip_prefix('='))
+        .ok_or_else(|| format!("{line:?} has no {name}"))?;
+    field
+        .split(separator)
+        .map(|count| {
+            count
+                .parse()
+                .map_err(|_| format!("{name} of {line:?} is not a list of counts"))
+        })
+        .collect()
+}
+
+/// Branch coverage: the profiler says which instructions it gave edge probes and how it
+/// numbered the edges, the fixture says how often each numbered edge was taken, and the
+/// fixture also says how often its source goes each way, which it works out from its
+/// inputs and not from the probes.
+///
+/// The compiler decides which way of a condition is the branch and which is the way
+/// on, so the two counts of a conditional branch are compared without their order. A
+/// switch has its cases in the order of the source.
+fn coverage(output: &str) -> Check {
+    let line = |prefix: &str| -> Check<&str> {
+        let mut found = output.lines().filter(|line| line.starts_with(prefix));
+        match (found.next(), found.next()) {
+            (Some(line), None) => Ok(line),
+            _ => Err(format!("expected exactly one {prefix} line")),
+        }
+    };
+    let expected = line("COVERAGE_EXPECTED ")?;
+    let pair = |name: &str| -> Check<Vec<u64>> {
+        let mut pair = counts(expected, name, '/')?;
+        ensure(pair.len() == 2, || {
+            format!("{name} of {expected:?} is not two counts")
+        })?;
+        pair.sort_unstable();
+        Ok(pair)
+    };
+    let mut conditions = vec![pair("loop")?, pair("condition")?];
+    conditions.sort();
+    let cases = counts(expected, "cases", ',')?;
+    let [default] = counts(expected, "default", ',')?[..] else {
+        return Err(format!("default of {expected:?} is not one count"));
+    };
+
+    // The sites, with edges numbered from zero without a gap, in the order of the body.
+    let site =
+        pattern(r"^SDK_COVERAGE_SITE offset=0x([0-9a-f]{4}) opcode=(\S+) edges=(\d+)\.\.(\d+)$")?;
+    let mut sites = Vec::new();
+    for line in output
+        .lines()
+        .filter(|line| line.starts_with("SDK_COVERAGE_SITE"))
+    {
+        let c = site
+            .captures(line)
+            .ok_or_else(|| format!("malformed site line {line:?}"))?;
+        let number = |index| {
+            group(&c, index)
+                .parse::<usize>()
+                .map_err(|_| format!("malformed site line {line:?}"))
+        };
+        sites.push((hex(group(&c, 1))?, group(&c, 2), number(3)?..number(4)?));
+    }
+    let mut next = 0;
+    let mut offset = -1;
+    for (at, opcode, edges) in &sites {
+        ensure(
+            edges.start == next && edges.len() >= 2 && *at > offset,
+            || {
+                format!(
+                    "site {opcode} at 0x{at:04x} has edges {edges:?} after edge {next} and offset 0x{offset:04x}"
+                )
+            },
+        )?;
+        (next, offset) = (edges.end, *at);
+    }
+    let summary = line("SDK_COVERAGE_INSTRUMENTED ")?;
+    ensure(
+        counts(summary, "sites", ',')? == [sites.len() as u64]
+            && counts(summary, "edges", ',')? == [next as u64],
+        || {
+            format!(
+                "{summary:?} does not count {} sites and {next} edges",
+                sites.len()
+            )
+        },
+    )?;
+
+    // How often each edge was taken; an edge that was never taken is not listed.
+    let listed = line("COVERAGE_EDGE_HITS=")?;
+    let mut hits = vec![0_u64; next];
+    for entry in listed["COVERAGE_EDGE_HITS=".len()..]
+        .split(',')
+        .filter(|entry| !entry.is_empty())
+    {
+        let taken = entry.split_once(':').and_then(|(edge, count)| {
+            Some((edge.parse::<usize>().ok()?, count.parse::<u64>().ok()?))
+        });
+        let Some((edge, count)) = taken else {
+            return Err(format!("malformed edge count {entry:?}"));
+        };
+        *hits
+            .get_mut(edge)
+            .ok_or_else(|| format!("edge {edge} was counted and no site has it"))? = count;
+    }
+
+    let (switches, branches): (Vec<_>, Vec<_>) =
+        sites.iter().partition(|(_, opcode, _)| *opcode == "switch");
+    let [(_, _, edges)] = switches[..] else {
+        return Err(format!(
+            "expected one switch site, observed {}",
+            switches.len()
+        ));
+    };
+    // The way on is first: the switch takes no case.
+    let taken = &hits[edges.clone()];
+    ensure(taken[0] == default && taken[1..] == cases[..], || {
+        format!(
+            "the switch took no case {} times and its cases {:?}, expected {default} and {cases:?}",
+            taken[0],
+            &taken[1..]
+        )
+    })?;
+    let mut observed = Vec::new();
+    for (at, opcode, edges) in branches {
+        ensure(edges.len() == 2, || {
+            format!("branch {opcode} at 0x{at:04x} has {} edges", edges.len())
+        })?;
+        let mut pair = hits[edges.clone()].to_vec();
+        pair.sort_unstable();
+        observed.push(pair);
+    }
+    observed.sort();
+    ensure(observed == conditions, || {
+        format!(
+            "the conditional branches went their two ways {observed:?} times, expected {conditions:?}"
+        )
+    })
 }
 
 /// Loading comes from injected IL: the fixture has no helper reference or hook.
@@ -1844,5 +1991,103 @@ mod tests {
                 .contains("not valid UTF-8")
         );
         assert!(covers("entry-exit-profiler") && !covers("minimal-profiler"));
+    }
+
+    #[test]
+    fn coverage_compares_edge_counts_with_what_the_fixture_expects() {
+        let success = "\
+SDK_COVERAGE_SITE offset=0x0018 opcode=blt.s edges=0..2
+SDK_COVERAGE_SITE offset=0x001d opcode=ble.s edges=2..4
+SDK_COVERAGE_SITE offset=0x002c opcode=switch edges=4..8
+SDK_COVERAGE_INSTRUMENTED methods=9 string=70000904 sites=3 edges=8
+COVERAGE_HITS=8 FINALLY_COUNT=8 SUM=180
+COVERAGE_EXPECTED loop=7/8 condition=3/5 cases=2,0,1 default=5
+COVERAGE_EDGE_HITS=0:8,1:7,2:3,3:5,4:5,5:2,7:1
+";
+        verify("coverage-profiler", "success", success).unwrap();
+        // The compiler may turn either condition round.
+        let turned = success.replace("0:8,1:7,2:3,3:5", "0:7,1:8,2:5,3:3");
+        verify("coverage-profiler", "success", &turned).unwrap();
+        for (from, to, needle) in [
+            // A way that was not counted, and one that was counted for another.
+            (
+                "0:8,1:7",
+                "0:8",
+                "went their two ways [[0, 8], [3, 5]] times",
+            ),
+            (
+                "2:3,3:5",
+                "2:5,3:5",
+                "went their two ways [[5, 5], [7, 8]] times",
+            ),
+            ("0:8,1:7,2:3,3:5", "0:8,1:3,2:7,3:5", "went their two ways"),
+            // The cases are in the order of the source, after the way on.
+            (
+                "5:2,7:1",
+                "5:1,7:2",
+                "its cases [1, 0, 2], expected 5 and [2, 0, 1]",
+            ),
+            ("4:5,5:2", "4:2,5:5", "took no case 2 times"),
+            ("5:2,7:1", "5:2,6:1,7:1", "its cases [2, 1, 1]"),
+            // Edges that no site has, and sites that the summary does not count.
+            ("7:1", "7:1,8:1", "edge 8 was counted and no site has it"),
+            ("7:1", "7:one", "malformed edge count \"7:one\""),
+            (
+                "edges=8\n",
+                "edges=9\n",
+                "does not count 3 sites and 8 edges",
+            ),
+            ("sites=3", "sites=2", "does not count 3 sites and 8 edges"),
+            // Sites out of order, with a gap, with one edge, and of the wrong kinds.
+            ("edges=2..4", "edges=3..4", "has edges 3..4 after edge 2"),
+            (
+                "offset=0x001d",
+                "offset=0x0010",
+                "after edge 2 and offset 0x0018",
+            ),
+            ("edges=4..8", "edges=4..5", "has edges 4..5 after edge 4"),
+            (
+                "opcode=switch",
+                "opcode=beq",
+                "expected one switch site, observed 0",
+            ),
+            (
+                "opcode=ble.s",
+                "opcode=switch",
+                "expected one switch site, observed 2",
+            ),
+            ("offset=0x0018", "offset=24", "malformed site line"),
+            // What the fixture expects has to be there, once and whole.
+            ("loop=7/8", "loop=7", "loop of"),
+            ("cases=2,0,1", "cases=2,,1", "is not a list of counts"),
+            (" default=5", "", "has no default"),
+            (
+                "COVERAGE_EXPECTED",
+                "COVERAGE_UNEXPECTED",
+                "expected exactly one COVERAGE_EXPECTED",
+            ),
+            (
+                "COVERAGE_EDGE_HITS=",
+                "COVERAGE_EDGES=",
+                "expected exactly one COVERAGE_EDGE_HITS=",
+            ),
+        ] {
+            let broken = success.replacen(from, to, 1);
+            assert_ne!(broken, success, "{from}");
+            rejects("coverage-profiler", "success", &broken, needle);
+        }
+        // Without probes nothing is counted, which is not what the fixture expects.
+        let unprofiled = "\
+COVERAGE_EXPECTED loop=7/8 condition=3/5 cases=2,0,1 default=5
+COVERAGE_EDGE_HITS=
+";
+        rejects(
+            "coverage-profiler",
+            "success",
+            unprofiled,
+            "SDK_COVERAGE_INSTRUMENTED",
+        );
+        assert!(covers("coverage-profiler"));
+        assert!(verify("coverage-profiler", "summary", success).is_err());
     }
 }
