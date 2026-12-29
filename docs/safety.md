@@ -507,8 +507,8 @@ That is a deadlock and not a memory error, and the documentation of the hooks sa
 The function mapper is given the callback object as its client data, which item 5 hands back, and is dispatched like a callback: an inactive or disabled profiler, an error and a panic leave the function without hooks.
 `FunctionContext` allows what the JIT callback of the same compilation allows for reading, the metadata of the function and of its module, and not the replacement of IL, which the compiler has read by then.
 
-The `enter-leave-profiler` example and its fixture show this on .NET 10 and 11, on Windows x64 and Linux x64.
-ARM64 is unexecuted for this feature.
+The `enter-leave-profiler` example and its fixture show this on .NET 10 and 11, on Windows and Linux, on x64 and ARM64.
+The ARM64 runs are those of CI.
 The fixture calls nine functions of one type a known number of times, among them one that an exception leaves every fourth time and one with arguments in integer and floating-point registers and on the stack and a result returned through a hidden argument, and checks every result.
 It emits a function that leaves by a tail call, and calls a function of another type.
 The profiler maps the functions of the first type and of the emitted type to places in a table and counts in its hooks.
@@ -561,13 +561,14 @@ The unit tests of the SDK call the stubs as compiled code does.
 They set every register of the table to a value of its own, put the value of the function where the compiler puts it, and call a stub whose handler overwrites every register that a function may overwrite.
 Every register must come back unchanged, the handler must have been given the value, and its stack must be aligned, also when the stub was called with a stack that was not.
 A second test calls the handler without a stub, and requires that the same harness then sees every register lost.
-These tests run on x86-64 Windows and Linux.
-For ARM64 the stubs and the tests are compiled and their machine code and unwind records were read, and nothing was executed.
+A third walks the stack from a handler, as a panic in a hook does when backtraces are on, and requires the walk to pass the stub and reach the test, which it does only if the unwind information of the stub describes its frame.
+These tests run on x86-64 and ARM64, on Windows and Linux.
+The ARM64 runs are those of CI.
 
 The `enter-leave-profiler` example sets its hooks on the fast path with `CLR_ENTER_LEAVE_FAST=1`, and the oracle requires the counts and the results of the other path.
 The fixture has functions with more floating-point arguments than registers, and with results in two integer registers, in an integer and a floating-point register, and in two floating-point registers, where the platform returns small structures that way.
-This runs on .NET 10 and 11, on Windows x64 and Linux x64.
-ARM64 is unexecuted for this feature.
+This runs on .NET 10 and 11, on Windows and Linux, on x64 and ARM64.
+The ARM64 runs are those of CI.
 
 ## Failure policy
 
