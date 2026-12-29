@@ -395,7 +395,8 @@ At pinned runtime revision `db819c2bdb5aa4c2efc4de8d935de245dd100e36`:
 6. A function of the profiling interface that may trigger a collection [is refused](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L233-L250) with `CORPROF_E_UNSUPPORTED_CALL_SEQUENCE` on a thread that is inside a callback which cannot trigger one, as a thread inside a hook is.
    [EventPipeWriteEvent](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7313) and [DestroyHandle](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7449) may be called at any time and trigger nothing.
 
-The SDK sets hooks only with `SetEnterLeaveFunctionHooks3WithInfo`, so by items 2 and 3 a hook of the SDK is an `extern "system"` function that the runtime calls like any other, and needs no stub that saves registers.
+`ProfilerContext::set_enter_leave_hooks` sets hooks with `SetEnterLeaveFunctionHooks3WithInfo`, so by items 2 and 3 a hook of the SDK is an `extern "system"` function that the runtime calls like any other, and needs no stub that saves registers.
+The hooks that compiled code calls itself are the subject of the fast-path hook evidence below.
 `ProfilerContext::set_enter_leave_hooks` exists only during initialization, refuses an attached profiler, and checks the event mask for the flags of item 1 before it asks, so the answers of the runtime are those that a profiler cannot foresee.
 
 A hook gets the value of a function and nothing that leads to the profiler, so the SDK keeps the address of the callback object in a static.
@@ -419,11 +420,65 @@ The function mapper is given the callback object as its client data, which item 
 
 The `enter-leave-profiler` example and its fixture show this on .NET 10 and 11, on Windows x64 and Linux x64.
 ARM64 is unexecuted for this feature.
-The fixture calls five functions of one type a known number of times, among them one that an exception leaves every fourth time and one with arguments in integer and floating-point registers and on the stack and a result returned through a hidden argument, and checks every result.
+The fixture calls nine functions of one type a known number of times, among them one that an exception leaves every fourth time and one with arguments in integer and floating-point registers and on the stack and a result returned through a hidden argument, and checks every result.
 It emits a function that leaves by a tail call, and calls a function of another type.
 The profiler maps the functions of the first type and of the emitted type to places in a table and counts in its hooks.
 The oracle requires that each function called the enter hook once for each call and the leave hook once for each return, that the function that throws called no leave hook when it threw, that the tail-calling function called the tail-call hook and never the leave hook, that no other function called a hook, and that the results of the fixture are right.
 A control run without a profiler requires the same results.
+
+## Fast-path hook evidence
+
+At pinned runtime revision `db819c2bdb5aa4c2efc4de8d935de245dd100e36`:
+
+1. [SetEnterLeaveFunctionHooks3](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L2598-L2643) takes hooks without information, and refuses them with `CORPROF_E_INCONSISTENT_WITH_FLAGS` when the event mask has one of the three flags that the hooks with information need.
+   The runtime then [gives the compiler](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L2066-L2075) the function of the profiler itself as [the helper](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/jithelpers.cpp#L1024-L1052) that the code of a function calls, and a function of its own that only returns for a hook that was not set.
+2. On x86-64 Windows the code of a function [enters](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/codegenxarch.cpp#L9609-L9781) and [leaves](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/codegenxarch.cpp#L9793-L9901) with the value of the function in `rcx`, the register of a first argument.
+   The compiler stores the arguments of the function before the enter hook and loads them after it, and [expects back](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/targetamd64.h#L535-L537) only `rax` and `xmm0` from the leave and the tail-call hook, of the registers that a function may overwrite.
+3. On x86-64 Unix the value of the function is in [`r14`](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/targetamd64.h#L139-L144) when the function is entered, because the registers of the first arguments hold the arguments of the function, and in `rdi` when it is left.
+   The compiler [expects back](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/targetamd64.h#L527-L529) the six integer and the eight floating-point argument registers from the enter hook, and `rax`, `rdx`, `xmm0` and `xmm1` from the leave and the tail-call hook.
+4. On ARM64 the value of the function is in [`x10`](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/targetarm64.h#L234-L246), [entered](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/codegenarm64.cpp#L5544-L5578) or [left](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/jit/codegenarm64.cpp#L5590-L5621), and the compiler expects back `x0` to `x8`, `v0` to `v7` and the frame pointer.
+5. The helpers through which the runtime itself calls the hooks with information, which are what the compiler's expectations were written for, keep [64 bits](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/amd64/asmhelpers.S#L55-L132) of each floating-point argument register on x86-64 Unix and [the whole 128](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/arm64/asmhelpers.S#L528-L564) on ARM64.
+6. The code of a function calls the hook in cooperative mode, as it calls any helper, and nothing marks the thread as inside a callback.
+   A function of the profiling interface that is not safe to call at any time is therefore [refused](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L233-L250) in the hook with `CORPROF_E_UNSUPPORTED_CALL_SEQUENCE`, as it is in a hook with information.
+   The runtime cannot suspend the thread while it is in the hook, because the thread is in cooperative mode and outside managed code.
+
+Items 2 to 4 are why the function that the runtime is given cannot be an ordinary function: it gets the value in a register where no function looks for an argument, and it has to give back registers that a function may overwrite.
+The SDK gives the runtime three stubs, written in assembly in `runtime/hook_stubs.rs`.
+A stub takes the value of the function from the register of items 2 to 4, saves every register that the calling convention of the platform lets a function overwrite, calls a function of the SDK the ordinary way, and restores them.
+
+| Target | Value of the function | Saved by the stub |
+| --- | --- | --- |
+| x86-64 Windows | `rcx` | `rax`, `rcx`, `rdx`, `r8` to `r11`, `xmm0` to `xmm5` |
+| x86-64 Unix | `r14` when entered, `rdi` when left | `rax`, `rcx`, `rdx`, `rsi`, `rdi`, `r8` to `r11`, `xmm0` to `xmm15` |
+| ARM64 | `x10` | `x0` to `x17`, `q0` to `q7`, `q16` to `q31` |
+
+The registers that a stub does not save are the ones that the called function must keep, by the same calling convention.
+So the code of the function finds every integer register, and the low 128 bits of every vector register, as it left them, whichever of them the compiler relies on: the stubs do not depend on the sets of items 2 to 4, and save at least what the helpers of item 5 save.
+What a stub does not keep is the state above that: the upper halves of wider vector registers and the mask registers, which a function may change and which the helpers of the runtime do not keep either.
+On x86-64 a stub aligns the stack before the call.
+Each stub leaves a frame with a frame pointer and unwind information: unwind codes on Windows, and call frame information elsewhere.
+
+A stub is not generic, so that it is assembled with the SDK and not with each profiler.
+It calls a function of the SDK that finds the function of the profiler type in a static, which is set when the hooks are given to the runtime and cleared together with the callback object of the enter and leave hook evidence.
+From there the dispatch is that of the hooks with information: the same check for an active profiler, the same containment of a panic, and no operation gate.
+
+What the SDK cannot check is where the value of the function arrives.
+The profiling interface documents the hook as a function with one argument, which is where the value arrives on x86-64 Windows only.
+On the other targets it is what the compiler of the runtime does, and a runtime that did otherwise would call the hooks with a wrong value, or lose a register that the stub did not expect to carry it.
+`ProfilerContext::set_fast_enter_leave_hooks` is therefore `unsafe`, with the registers above as the obligation of the caller, who decides which runtimes load the profiler.
+It checks the rest: it exists only during initialization, refuses an attached profiler and a target without stubs, and checks the event mask for the flags of item 1 before it asks.
+
+The unit tests of the SDK call the stubs as compiled code does.
+They set every register of the table to a value of its own, put the value of the function where the compiler puts it, and call a stub whose handler overwrites every register that a function may overwrite.
+Every register must come back unchanged, the handler must have been given the value, and its stack must be aligned, also when the stub was called with a stack that was not.
+A second test calls the handler without a stub, and requires that the same harness then sees every register lost.
+These tests run on x86-64 Windows and Linux.
+For ARM64 the stubs and the tests are compiled and their machine code and unwind records were read, and nothing was executed.
+
+The `enter-leave-profiler` example sets its hooks on the fast path with `CLR_ENTER_LEAVE_FAST=1`, and the oracle requires the counts and the results of the other path.
+The fixture has functions with more floating-point arguments than registers, and with results in two integer registers, in an integer and a floating-point register, and in two floating-point registers, where the platform returns small structures that way.
+This runs on .NET 10 and 11, on Windows x64 and Linux x64.
+ARM64 is unexecuted for this feature.
 
 ## Failure policy
 

@@ -61,7 +61,7 @@ Discuss larger items in an issue before starting.
   `ObjectContext::create_handle` covers allocated and thrown objects; see [decision 0006](decisions/0006-owned-runtime-handles.md).
 - Detach follow-ups: a detach that waits for the threads of the profiler, which needs the SDK to own those threads; stopping the sessions of a profiler as part of the request, which needs the safe way to stop a session above; and why the library of a detached profiler stays mapped on Linux, where the attach example finds it still loaded after the runtime has closed it.
 - Attach follow-ups: the enumerations with which an attached profiler catches up on the modules, the compiled methods and the threads that were there before it, which the SDK does not wrap; and ReJIT requested by an attached profiler, which the runtime allows and no suite has executed.
-- Enter and leave hook follow-ups: the fast path, on which compiled code calls the hook directly and which needs validated register-preserving stubs; the arguments, the return value and the frame information of a hooked function, which the runtime offers a hook on the path that the SDK uses; and a run on ARM64, where the hooks are unexecuted.
+- Enter and leave hook follow-ups: the arguments, the return value and the frame information of a hooked function, which the runtime offers a hook on the path with information; and a run on ARM64, where the hooks of both paths and the stubs of the fast path are unexecuted.
 - Statistical CPU sampling; see [stack snapshots and CPU profiling](cpu-sampling.md) for the constraints.
 
 ## Performance

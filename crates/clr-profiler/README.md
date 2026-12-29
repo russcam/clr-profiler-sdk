@@ -96,6 +96,7 @@ An EventPipe session, started during `initialize`, delivers the events of the pr
 A profiler that implements `initialize_for_attach` can also be loaded into a process that is already running, where it may ask for the events of `EventMask::ALLOWED_AFTER_ATTACH`.
 A `DetachRequester`, taken during initialization, asks the runtime to unload the profiler while the process runs on, which ends with `detach_succeeded`.
 `ProfilerContext::set_enter_leave_hooks` has compiled code call `function_enter`, `function_leave` and `function_tail_call`, for the functions that `map_function` selects.
+The unsafe `set_fast_enter_leave_hooks` has the code call them itself, through register-preserving stubs, without the helper of the runtime in between.
 
 | Context | Callback | Operations |
 | --- | --- | --- |

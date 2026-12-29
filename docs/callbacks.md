@@ -291,8 +291,32 @@ A hook is called from the middle of managed code, on the thread that runs it, wh
 - Hooks can still be called after `shutdown`, by code that is still running; the SDK does not pass those calls on.
 
 The runtime calls the hooks through a helper of its own that saves the registers of the function, which is why they can be ordinary methods.
-The hooks that compiled code calls directly, without that helper, are not wrapped.
 A profiler with hooks cannot be attached and cannot be detached.
+
+### The fast path
+
+The helper of the runtime does more than a profiler needs that only counts or times calls: it collects what a hook could ask about the arguments and the frame of the function.
+On the fast path the code of a function calls the profiler itself.
+
+```rust,ignore
+fn initialize(context: &ProfilerContext<'_>) -> Result<Self> {
+    context.set_event_mask(EventMask::ENTERLEAVE)?;
+    // SAFETY: this profiler is loaded only by .NET 10 and 11, whose compiler calls
+    // the hooks as the SDK expects.
+    unsafe { context.set_fast_enter_leave_hooks(EnterLeaveHooks::all()) }?;
+    Ok(Self::default())
+}
+```
+
+The event mask has `EventMask::ENTERLEAVE` and none of `ENABLE_FRAME_INFO`, `ENABLE_FUNCTION_ARGS` and `ENABLE_FUNCTION_RETVAL`, which select the other path.
+`map_function` and the three hooks are the same methods, called under the same rules.
+
+The code of a function calls a hook as it calls a helper of the runtime, with the value of the function in a register of the compiler's choice and with values that it still needs in registers that a function may overwrite.
+The SDK gives the runtime stubs that take the value from that register, keep every such register, and call the hook as an ordinary method.
+They exist for x86-64 and ARM64, on Windows and on Unix, and `set_fast_enter_leave_hooks` returns `Error::Unsupported` elsewhere, where a profiler can still take the other path.
+
+The operation is `unsafe` because the SDK cannot check where the compiler of the runtime puts the value of the function.
+It is what .NET 10 and .NET 11 do, and the [safety model](safety.md) lists the registers.
 
 ## Shutdown
 
@@ -323,4 +347,4 @@ This handshake is part of that example's safety contract; do not transplant it u
 A production implementation needs a module-lifetime and shutdown strategy, with separate handling of ReJITError callbacks.
 A successful request does not prove every method was recompiled.
 
-Asynchronous stack walking and the enter and leave hooks that compiled code calls directly are currently low-level research areas, not safe high-level capabilities.
+Asynchronous stack walking is currently a low-level research area, not a safe high-level capability.
