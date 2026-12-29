@@ -561,6 +561,7 @@ struct Loading {
     detaches: std::sync::Mutex<Vec<u32>>,
     /// The hooks and the function mapper that it was given last.
     hooks: std::sync::Mutex<Option<Hooks>>,
+    fast_hooks: std::sync::Mutex<Option<FastHooks>>,
     mapper: std::sync::Mutex<Option<sys::FunctionIDMapper2>>,
     /// What the mapper is to be called with: a pointer, so that it stays one.
     mapper_data: std::sync::atomic::AtomicPtr<c_void>,
@@ -573,6 +574,12 @@ type Hooks = (
     Option<sys::FunctionEnter3WithInfo>,
     Option<sys::FunctionLeave3WithInfo>,
     Option<sys::FunctionTailcall3WithInfo>,
+);
+
+type FastHooks = (
+    Option<sys::FunctionEnter3>,
+    Option<sys::FunctionLeave3>,
+    Option<sys::FunctionTailcall3>,
 );
 
 unsafe extern "system" fn get_event_mask(
@@ -613,6 +620,23 @@ unsafe extern "system" fn set_hooks(
         return refusal;
     }
     *fake.hooks.lock().unwrap() = Some((enter, leave, tail_call));
+    0
+}
+
+unsafe extern "system" fn set_fast_hooks(
+    this: NonNull<NonNull<sys::ICorProfilerInfo3VTable>>,
+    enter: Option<sys::FunctionEnter3>,
+    leave: Option<sys::FunctionLeave3>,
+    tail_call: Option<sys::FunctionTailcall3>,
+) -> i32 {
+    // SAFETY: the test keeps the fake alive while a reference to it exists.
+    let fake: &Loading = unsafe { crate::runtime::fake::fake(this) };
+    if let Some(refusal) = fake.refusals.lock().unwrap().pop()
+        && refusal != 0
+    {
+        return refusal;
+    }
+    *fake.fast_hooks.lock().unwrap() = Some((enter, leave, tail_call));
     0
 }
 
@@ -694,6 +718,7 @@ impl Loading {
                 (&raw mut (*third).GetRuntimeInformation).write(runtime_information);
                 (&raw mut (*third).RequestProfilerDetach).write(request_detach);
                 (&raw mut (*third).SetEnterLeaveFunctionHooks3WithInfo).write(set_hooks);
+                (&raw mut (*third).SetEnterLeaveFunctionHooks3).write(set_fast_hooks);
                 (&raw mut (*third).SetFunctionIDMapper2).write(set_mapper);
                 let fifth = table.cast::<sys::ICorProfilerInfo5VTable>();
                 (&raw mut (*fifth).SetEventMask2).write(set_event_mask);
@@ -704,6 +729,7 @@ impl Loading {
             masks: std::sync::Mutex::default(),
             detaches: std::sync::Mutex::default(),
             hooks: std::sync::Mutex::default(),
+            fast_hooks: std::sync::Mutex::default(),
             mapper: std::sync::Mutex::default(),
             mapper_data: std::sync::atomic::AtomicPtr::default(),
             refusals: std::sync::Mutex::default(),
@@ -1179,6 +1205,160 @@ fn hooks_that_the_runtime_refuses_leave_nothing_behind() {
         assert_eq!(object_release::<Refused>(this.cast()), 0);
     }
     assert!(HOOKED.load(Ordering::Acquire).is_null());
+    assert_eq!(fake.object.references(), 0);
+    assert_eq!(can_unload(), 0);
+}
+
+/// A profiler whose hooks the compiled code calls itself.
+#[derive(Default)]
+struct Direct {
+    entered: std::sync::Mutex<Vec<usize>>,
+    left: std::sync::Mutex<Vec<usize>>,
+    tail_calls: std::sync::Mutex<Vec<usize>>,
+}
+impl Profiler for Direct {
+    fn initialize(context: &ProfilerContext<'_>) -> Result<Self> {
+        // The flags of the event mask select one path, and the hooks of the other
+        // are not given to the runtime.
+        context.set_event_mask(HOOK_MASK)?;
+        // SAFETY: the fake compiles no code.
+        let slow_path = unsafe { context.set_fast_enter_leave_hooks(EnterLeaveHooks::all()) };
+        assert!(
+            matches!(slow_path, Err(Error::InvalidInput(_))),
+            "{slow_path:?}"
+        );
+        context.set_event_mask(EventMask::ENTERLEAVE)?;
+        // SAFETY: as above.
+        let none = unsafe { context.set_fast_enter_leave_hooks(EnterLeaveHooks::empty()) };
+        assert!(matches!(none, Err(Error::InvalidInput(_))), "{none:?}");
+        // The runtime refuses, and nothing is kept of the request.
+        // SAFETY: as above.
+        let refused = unsafe { context.set_fast_enter_leave_hooks(EnterLeaveHooks::all()) };
+        assert!(matches!(refused, Err(Error::HResult(_))), "{refused:?}");
+        assert!(HOOKED.load(Ordering::Acquire).is_null());
+        // SAFETY: as above.
+        unsafe { context.set_fast_enter_leave_hooks(EnterLeaveHooks::all()) }?;
+        Ok(Self::default())
+    }
+    fn initialize_for_attach(context: &ProfilerContext<'_>, _: &[u8]) -> Result<Self> {
+        // SAFETY: the fake compiles no code.
+        let attached = unsafe { context.set_fast_enter_leave_hooks(EnterLeaveHooks::all()) };
+        assert!(
+            matches!(attached, Err(Error::InvalidState(_))),
+            "{attached:?}"
+        );
+        Ok(Self::default())
+    }
+    fn function_enter(&self, id: usize) {
+        self.entered.lock().unwrap().push(id);
+        assert_ne!(id, 13, "intentional test panic");
+    }
+    fn function_leave(&self, id: usize) {
+        self.left.lock().unwrap().push(id);
+    }
+    fn function_tail_call(&self, id: usize) {
+        self.tail_calls.lock().unwrap().push(id);
+    }
+}
+
+/// Call a stub that the runtime was given as compiled code calls it, where the test
+/// can run assembly, and otherwise the function of the dispatch that the stub calls.
+///
+/// # Safety
+/// `stub` is a stub of the SDK, and `handler` is what it calls.
+unsafe fn compiled_call(
+    stub: unsafe extern "system" fn(sys::FunctionIDOrClientID),
+    handler: unsafe extern "C" fn(usize),
+    id: usize,
+    entered: bool,
+) {
+    #[cfg(not(miri))]
+    {
+        let _ = handler;
+        // SAFETY: the caller's.
+        let kept = unsafe { crate::runtime::call_as_compiled_code(stub as *const (), id, entered) };
+        assert!(kept, "the stub changed a register");
+    }
+    #[cfg(miri)]
+    {
+        let _ = (stub, entered);
+        // SAFETY: the caller's.
+        unsafe { handler(id) };
+    }
+}
+
+#[test]
+fn compiled_code_reaches_the_profiler_through_the_stubs_of_the_fast_path() {
+    let _serial = TEST_LOCK.lock().unwrap();
+    let fake = Loading::new();
+    // CORPROF_E_INCONSISTENT_WITH_FLAGS for the first request that reaches the fake.
+    fake.refusals.lock().unwrap().push(0x8013_136F_u32 as i32);
+    let object = Box::into_raw(Object::<Direct>::new());
+    let this: NonNull<NonNull<sys::ICorProfilerCallbackVTable>> =
+        NonNull::new(object.cast()).unwrap();
+    let first = &Object::<Direct>::ICORPROFILERCALLBACK;
+    // SAFETY: the object and the fake are live until the releases at the end, and the
+    // functions that the fake was given are the stubs of the SDK.
+    unsafe {
+        assert_eq!((first.Initialize)(this, fake.unknown()), 0);
+        // The runtime was given the three stubs, the callback object with the
+        // mapper, and no hook of the other path.
+        let (enter, leave, tail_call) = fake.fast_hooks.lock().unwrap().unwrap();
+        let (enter, leave, tail_call) = (enter.unwrap(), leave.unwrap(), tail_call.unwrap());
+        assert!(fake.hooks.lock().unwrap().is_none());
+        assert!(fake.mapper.lock().unwrap().is_some());
+        let data = fake.mapper_data.load(Ordering::Acquire);
+        assert_eq!(data, object.cast());
+        assert_eq!(HOOKED.load(Ordering::Acquire), object.cast());
+        let user = (*object).user.get().unwrap();
+        let entered = |id| compiled_call(enter, direct_enter::<Direct>, id, true);
+        let left = |id| compiled_call(leave, direct_leave::<Direct>, id, false);
+        let tail_called = |id| compiled_call(tail_call, direct_tail_call::<Direct>, id, false);
+
+        // Each stub hands the value of the function to its own hook.
+        entered(5);
+        entered(usize::MAX);
+        left(6);
+        tail_called(7);
+        assert_eq!(*user.entered.lock().unwrap(), [5, usize::MAX]);
+        assert_eq!(*user.left.lock().unwrap(), [6]);
+        assert_eq!(*user.tail_calls.lock().unwrap(), [7]);
+
+        // An attached profiler cannot set the hooks.
+        let attached = Box::into_raw(Object::<Direct>::new());
+        let that: NonNull<NonNull<sys::ICorProfilerCallback3VTable>> =
+            NonNull::new(attached.cast()).unwrap();
+        let third = &Object::<Direct>::ICORPROFILERCALLBACK3;
+        assert_eq!(
+            (third.InitializeForAttach)(that, fake.unknown(), ptr::null(), 0),
+            0
+        );
+        assert_eq!(object_release::<Direct>(that.cast()), 0);
+        assert_eq!(HOOKED.load(Ordering::Acquire), object.cast());
+
+        // A panic in a hook is contained and disables the profiler, whose hooks
+        // then do nothing.
+        entered(13);
+        entered(5);
+        left(6);
+        assert_eq!(*user.entered.lock().unwrap(), [5, usize::MAX, 13]);
+        assert_eq!(*user.left.lock().unwrap(), [6]);
+        (*object).disabled.store(false, Ordering::Release);
+
+        // Compiled code goes on calling the stubs after shutdown, to no effect.
+        assert_eq!((first.Shutdown)(this), 0);
+        entered(5);
+        tail_called(7);
+        assert_eq!(*user.entered.lock().unwrap(), [5, usize::MAX, 13]);
+        assert_eq!(*user.tail_calls.lock().unwrap(), [7]);
+
+        // The object is forgotten before it is freed, and a stub then calls nothing.
+        assert_eq!(object_release::<Direct>(this.cast()), 0);
+        assert!(HOOKED.load(Ordering::Acquire).is_null());
+        entered(5);
+        left(6);
+        tail_called(7);
+    }
     assert_eq!(fake.object.references(), 0);
     assert_eq!(can_unload(), 0);
 }

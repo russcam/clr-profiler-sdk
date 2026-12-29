@@ -18,6 +18,7 @@ mod event_session;
 pub(crate) mod fake;
 mod gate;
 mod handles;
+mod hook_stubs;
 mod hooks;
 #[cfg(feature = "il")]
 mod il_listing;
@@ -38,6 +39,8 @@ pub use event_session::{EventPipeContext, EventPipeProviderConfig, EventPipeSess
 pub(crate) use gate::as_inside_operation;
 pub(crate) use gate::inside_operation;
 pub use handles::{HandleKind, ObjectHandle};
+#[cfg(all(test, not(miri)))]
+pub(crate) use hook_stubs::call_as_compiled_code;
 pub use hooks::{EnterLeaveHooks, FunctionContext, FunctionMapping};
 pub(crate) use hooks::{HOOKED, HookEntries, release as release_hooks};
 pub use modules::{MetadataScopeInfo, ModuleInfo, TypeInfo};

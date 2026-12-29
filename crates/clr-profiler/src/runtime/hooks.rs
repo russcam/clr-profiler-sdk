@@ -2,7 +2,10 @@
 // Copyright Russ Cam and contributors.
 
 //! The hooks that compiled code calls when a function is entered and left.
-use super::{JitContext, MethodInfo, ModuleMetadata, Result, RuntimeInfo, check};
+use super::{
+    JitContext, MethodInfo, ModuleMetadata, Result, RuntimeInfo, check,
+    hook_stubs::{self, Handler},
+};
 use crate::{Error, EventMask, FunctionId, ProfilerContext, sys};
 use std::{
     ffi::c_void,
@@ -15,7 +18,8 @@ use std::{
 
 bitflags::bitflags! {
     /// Which hooks the compiled code of a function calls; see
-    /// [`ProfilerContext::set_enter_leave_hooks`].
+    /// [`ProfilerContext::set_enter_leave_hooks`] and
+    /// [`ProfilerContext::set_fast_enter_leave_hooks`].
     ///
     /// ```
     /// use clr_profiler::EnterLeaveHooks;
@@ -111,6 +115,9 @@ pub(crate) struct HookEntries {
     pub enter: sys::FunctionEnter3WithInfo,
     pub leave: sys::FunctionLeave3WithInfo,
     pub tail_call: sys::FunctionTailcall3WithInfo,
+    /// What the stubs of the fast path call when a function is entered, left and
+    /// left by a tail call.
+    pub direct: [Handler; 3],
     pub mapper: sys::FunctionIDMapper2,
 }
 
@@ -124,13 +131,26 @@ pub(crate) static HOOKED: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 
 /// Forget `object` as the one that the hooks call, if it is.
 pub(crate) fn release(object: *mut c_void) {
-    let _ = HOOKED.compare_exchange(object, ptr::null_mut(), Ordering::AcqRel, Ordering::Acquire);
+    if HOOKED
+        .compare_exchange(object, ptr::null_mut(), Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        hook_stubs::install(None);
+    }
 }
 
-const FLAGS: Error = Error::InvalidInput(
-    "the event mask needs ENTERLEAVE and one of ENABLE_FRAME_INFO, ENABLE_FUNCTION_ARGS and \
-     ENABLE_FUNCTION_RETVAL before the hooks are set",
-);
+/// How compiled code reaches the hooks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Path {
+    /// Through a helper of the runtime, which keeps the registers of the function.
+    WithInfo,
+    /// Directly, through the stubs of the SDK.
+    Fast,
+}
+
+const WITH_INFO: EventMask = EventMask::ENABLE_FRAME_INFO
+    .union(EventMask::ENABLE_FUNCTION_ARGS)
+    .union(EventMask::ENABLE_FUNCTION_RETVAL);
 
 impl ProfilerContext<'_> {
     /// Have the code that the runtime compiles call the profiler when a function is
@@ -145,6 +165,7 @@ impl ProfilerContext<'_> {
     /// [`EventMask::ENABLE_FRAME_INFO`]: the first makes the compiler emit the calls,
     /// and the second has the runtime make them through a helper that keeps the
     /// registers of the function, so that a hook is an ordinary function.
+    /// [`ProfilerContext::set_fast_enter_leave_hooks`] does without the helper.
     ///
     /// ```no_run
     /// use clr_profiler::{EnterLeaveHooks, Result, prelude::*};
@@ -176,6 +197,72 @@ impl ProfilerContext<'_> {
     /// event mask lacks the flags above. [`Error::Shutdown`] once shutdown has
     /// begun, and [`Error::HResult`] if the runtime refuses.
     pub fn set_enter_leave_hooks(&self, hooks: EnterLeaveHooks) -> Result {
+        self.set_hooks(hooks, Path::WithInfo)
+    }
+
+    /// As [`ProfilerContext::set_enter_leave_hooks`], on the fast path of the
+    /// runtime: the code of a function calls the SDK itself, and not through a
+    /// helper of the runtime that does more than a profiler without the arguments of
+    /// the function needs. The hooks and the function mapper are the same.
+    ///
+    /// Set the event mask first, with [`EventMask::ENTERLEAVE`] and without
+    /// [`EventMask::ENABLE_FRAME_INFO`], [`EventMask::ENABLE_FUNCTION_ARGS`] and
+    /// [`EventMask::ENABLE_FUNCTION_RETVAL`], which select the other path.
+    ///
+    /// ```no_run
+    /// use clr_profiler::{EnterLeaveHooks, Error, Result, prelude::*};
+    ///
+    /// struct Calls;
+    ///
+    /// impl Profiler for Calls {
+    ///     fn initialize(context: &ProfilerContext<'_>) -> Result<Self> {
+    ///         context.set_event_mask(EventMask::ENTERLEAVE)?;
+    ///         // SAFETY: this profiler is loaded only by .NET 10 and 11, whose compiler
+    ///         // calls the hooks as the SDK expects.
+    ///         match unsafe { context.set_fast_enter_leave_hooks(EnterLeaveHooks::all()) } {
+    ///             // This processor has no stubs: take the path through the runtime.
+    ///             Err(Error::Unsupported(_)) => {
+    ///                 context
+    ///                     .set_event_mask(EventMask::ENTERLEAVE | EventMask::ENABLE_FRAME_INFO)?;
+    ///                 context.set_enter_leave_hooks(EnterLeaveHooks::all())?;
+    ///             }
+    ///             set => set?,
+    ///         }
+    ///         Ok(Self)
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// The code of a function calls a hook as it calls a helper of the runtime, and
+    /// not as it calls a function: with the value of the function in a register of
+    /// the compiler's choice, and expecting registers back that a function may
+    /// overwrite. The SDK gives the runtime stubs that take the value from that
+    /// register, keep every register that the calling convention of the platform
+    /// lets a function overwrite, and call the hook as a function. They exist for
+    /// x86-64 and AArch64, on Windows and on Unix.
+    ///
+    /// # Safety
+    /// The compiler of the runtime in this process passes the value of a function to
+    /// the hooks in the register where the stubs look for it: `rcx` on x86-64
+    /// Windows; on x86-64 Unix `r14` when a function is entered and `rdi` when it is
+    /// left; `x10` on AArch64. It relies on no state across the call of a hook that
+    /// the calling convention lets a function change, beyond the integer registers
+    /// and the low 128 bits of the vector registers.
+    ///
+    /// That is what the compiler of .NET 10 and of .NET 11 does. Where the value
+    /// arrives is no part of the documented profiling interface outside Windows, so
+    /// it is the caller who decides which runtimes the profiler is loaded by. A
+    /// runtime that does otherwise calls the hooks with a wrong value at best.
+    ///
+    /// # Errors
+    /// As [`ProfilerContext::set_enter_leave_hooks`], and [`Error::Unsupported`] on a
+    /// target without stubs. The event mask is wrong when it has one of the three
+    /// flags above.
+    pub unsafe fn set_fast_enter_leave_hooks(&self, hooks: EnterLeaveHooks) -> Result {
+        self.set_hooks(hooks, Path::Fast)
+    }
+
+    fn set_hooks(&self, hooks: EnterLeaveHooks, path: Path) -> Result {
         let runtime = self.runtime;
         if runtime.attached {
             return Err(Error::InvalidState(
@@ -189,17 +276,33 @@ impl ProfilerContext<'_> {
             .hooks
             .as_ref()
             .ok_or(Error::Unsupported("enter and leave hooks"))?;
+        let stubs = match path {
+            Path::WithInfo => None,
+            Path::Fast => Some(hook_stubs::stubs().ok_or(Error::Unsupported(
+                "enter and leave hooks that compiled code calls itself, on this target",
+            ))?),
+        };
         let _operation = runtime.operations.enter()?;
         let mut low = 0;
         // SAFETY: the interface is live during initialization and the output is
         // initialized storage of the native type.
         check(unsafe { runtime.info.GetEventMask(&mut low) })?;
         let mask = EventMask::from_bits_retain(u64::from(low));
-        let with_info = EventMask::ENABLE_FRAME_INFO
-            | EventMask::ENABLE_FUNCTION_ARGS
-            | EventMask::ENABLE_FUNCTION_RETVAL;
-        if !mask.contains(EventMask::ENTERLEAVE) || !mask.intersects(with_info) {
-            return Err(FLAGS);
+        // The flags decide which of the two kinds of hook the runtime accepts.
+        if !mask.contains(EventMask::ENTERLEAVE)
+            || mask.intersects(WITH_INFO) != (path == Path::WithInfo)
+        {
+            return Err(Error::InvalidInput(match path {
+                Path::WithInfo => {
+                    "the event mask needs ENTERLEAVE and one of ENABLE_FRAME_INFO, \
+                     ENABLE_FUNCTION_ARGS and ENABLE_FUNCTION_RETVAL before the hooks are set"
+                }
+                Path::Fast => {
+                    "the event mask needs ENTERLEAVE, and none of ENABLE_FRAME_INFO, \
+                     ENABLE_FUNCTION_ARGS and ENABLE_FUNCTION_RETVAL, before the fast hooks \
+                     are set"
+                }
+            }));
         }
         let object = entries.object.as_ptr();
         let claimed = match HOOKED.compare_exchange(
@@ -217,23 +320,28 @@ impl ProfilerContext<'_> {
                 ));
             }
         };
+        let selected = |hook: EnterLeaveHooks| hooks.contains(hook);
         // SAFETY: the functions have the native signatures and stay in the library,
         // which the runtime does not unload while hooks are set. They find the
         // profiler through the object above, which is cleared before it is freed.
         let set = unsafe {
-            check(
-                runtime.info3.SetEnterLeaveFunctionHooks3WithInfo(
-                    hooks
-                        .contains(EnterLeaveHooks::ENTER)
-                        .then_some(entries.enter),
-                    hooks
-                        .contains(EnterLeaveHooks::LEAVE)
-                        .then_some(entries.leave),
-                    hooks
-                        .contains(EnterLeaveHooks::TAIL_CALL)
-                        .then_some(entries.tail_call),
-                ),
-            )
+            match stubs {
+                None => check(runtime.info3.SetEnterLeaveFunctionHooks3WithInfo(
+                    selected(EnterLeaveHooks::ENTER).then_some(entries.enter),
+                    selected(EnterLeaveHooks::LEAVE).then_some(entries.leave),
+                    selected(EnterLeaveHooks::TAIL_CALL).then_some(entries.tail_call),
+                )),
+                Some((enter, leave, tail_call)) => {
+                    // The stubs call the handlers of this profiler type, which are
+                    // those of the object above.
+                    hook_stubs::install(Some(entries.direct));
+                    check(runtime.info3.SetEnterLeaveFunctionHooks3(
+                        selected(EnterLeaveHooks::ENTER).then_some(enter),
+                        selected(EnterLeaveHooks::LEAVE).then_some(leave),
+                        selected(EnterLeaveHooks::TAIL_CALL).then_some(tail_call),
+                    ))
+                }
+            }
             .and_then(|()| {
                 // The runtime hands the object back to the mapper with each call.
                 check(

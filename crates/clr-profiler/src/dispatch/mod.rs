@@ -130,6 +130,23 @@ unsafe extern "system" fn function_tail_call<P: Profiler>(
     let id = unsafe { function.clientID };
     hooked::<P>(|user| user.function_tail_call(id));
 }
+/// What the stub of `FunctionEnter3` calls, with every register of the function kept:
+/// the code of the function calls the stub itself, in cooperative mode and where the
+/// runtime cannot collect.
+unsafe extern "C" fn direct_enter<P: Profiler>(id: usize) {
+    hooked::<P>(|user| user.function_enter(id));
+}
+
+/// What the stub of `FunctionLeave3` calls; as [`direct_enter`].
+unsafe extern "C" fn direct_leave<P: Profiler>(id: usize) {
+    hooked::<P>(|user| user.function_leave(id));
+}
+
+/// What the stub of `FunctionTailcall3` calls; as [`direct_enter`].
+unsafe extern "C" fn direct_tail_call<P: Profiler>(id: usize) {
+    hooked::<P>(|user| user.function_tail_call(id));
+}
+
 /// `FunctionIDMapper2`. The runtime calls it while it compiles `function`, with the
 /// callback object that was registered with it, and uses the function itself as the
 /// value of the hooks when the answer is zero.
@@ -275,6 +292,7 @@ impl<P: Profiler> Object<P> {
             enter: function_enter::<P>,
             leave: function_leave::<P>,
             tail_call: function_tail_call::<P>,
+            direct: [direct_enter::<P>, direct_leave::<P>, direct_tail_call::<P>],
             mapper: map_function::<P>,
         };
         // SAFETY: the caller supplies a live borrowed IUnknown for this synchronous callback.
