@@ -402,10 +402,30 @@ fn an_event_reaches_the_profiler_as_the_runtime_delivers_it() {
             &activity,
             &related,
             0x77,
-            stack.len() as u32,
+            // The runtime gives the size of the stack in bytes, and not the number of
+            // frames that the interface asks for.
+            size_of_val(&stack) as u32,
             stack.as_mut_ptr(),
         );
         assert_eq!(delivered, 0);
+        // A size that is not a whole number of frames is refused, and the profiler
+        // is not called.
+        let delivered = (table.EventPipeEventDelivered)(
+            this,
+            0x10,
+            3,
+            2,
+            0,
+            ptr::null(),
+            0,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            0x77,
+            size_of_val(&stack) as u32 - 1,
+            stack.as_mut_ptr(),
+        );
+        assert_eq!(delivered, E_FAIL);
         // An event without a description, values, activities, a thread or a stack. The
         // runtime gives no buffer where it gives no count.
         let delivered = (table.EventPipeEventDelivered)(

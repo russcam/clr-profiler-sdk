@@ -361,8 +361,9 @@ impl<P: Profiler> Object<P> {
         }
         tell(self.user()?)
     }
-    /// The provider and the event are those of the callback, and so are the buffers,
-    /// which hold as many elements as their counts say.
+    /// The provider and the event are those of the callback, and so are the buffers.
+    /// The description and the values hold as many bytes as their counts say, and
+    /// the stack holds as many bytes as `stack_size` says.
     #[allow(
         clippy::too_many_arguments,
         reason = "the arguments are those of the native callback"
@@ -379,7 +380,7 @@ impl<P: Profiler> Object<P> {
         activity: *const sys::GUID,
         related: *const sys::GUID,
         thread: usize,
-        frames: u32,
+        stack_size: u32,
         stack: *const usize,
     ) -> Result {
         // The runtime delivers an event from inside the call that writes it, on the
@@ -389,14 +390,25 @@ impl<P: Profiler> Object<P> {
             return Ok(());
         }
         let user = self.user()?;
+        // The interface names this argument the number of frames, and the runtime
+        // passes the size of the frames in bytes. A count taken at its word reads
+        // past the end of the runtime's buffer.
+        const FRAME: u32 = size_of::<usize>() as u32;
+        if !stack_size.is_multiple_of(FRAME) {
+            return Err(Error::InvalidNativeData(
+                "the stack of an event is not a whole number of frames",
+            ));
+        }
+        let frames = stack_size / FRAME;
         let provider = EventPipeProviderId::from_raw(provider);
         let context = EventPipeContext {
             runtime: self.runtime()?,
             provider,
             _scope: PhantomData,
         };
-        // SAFETY: the runtime supplies each buffer with its count, and each activity
-        // as null or one live GUID, for the length of this callback.
+        // SAFETY: the runtime supplies each buffer with its size, of which the stack's
+        // is turned into a count above, and each activity as null or one live GUID,
+        // for the length of this callback.
         let event = unsafe {
             crate::EventPipeEventDelivered {
                 provider,

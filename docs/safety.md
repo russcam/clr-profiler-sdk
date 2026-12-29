@@ -219,6 +219,7 @@ At pinned runtime revision `db819c2bdb5aa4c2efc4de8d935de245dd100e36`:
    A provider [can be deleted](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep.c#L1373-L1412) when nothing listens to it, so the identifier of one is good only while the runtime says so.
 9. [EventPipeEventDelivered](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L5869) must not trigger a collection and runs wherever the event is written, which for events of the runtime includes threads that hold locks of the runtime or are inside a collection.
    It is given [the stack that the writer supplied](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-session.c#L938-L953), if any: the runtime [walks the stack of the writing thread](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-buffer-manager.c#L1016-L1020) only for a session that keeps a buffer.
+   The argument that the interface calls the number of frames of that stack is [its size in bytes](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-stack-contents.h#L131-L138), which the runtime [passes in its place](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-session.c#L951-L952).
    The callback [does not say which session](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7333-L7370) the event is for.
 
 `ProfilerContext::start_event_pipe_session` is the only way to start a session, for the reasons of items 1 and 2, and holds the operation gate for the native call.
@@ -238,6 +239,8 @@ The SDK does not offer `EventPipeAddProviderToSession`, because of item 4: a pro
 It holds the gate for the native call.
 
 `Profiler::event_pipe_event_delivered` borrows the description, the values and the stack of the event for the length of the callback, and checks that a buffer with a count is not null before it makes a slice of it.
+It divides the size of the stack by the size of a frame, by item 9, and refuses a size that is not a whole number of frames.
+A count taken at its word is eight times too large on a 64-bit runtime, and a slice of it reads past the buffer of 100 frames that the runtime keeps on the stack of the writing thread.
 An `EventPipeEvent` can be written from inside the callback, on the grounds of item 7.
 
 The `eventpipe-profiler` example creates a provider with three events, starts a session on an event source of its fixture and on its own provider, reads the events of the fixture, writes two events of its own for each from inside the callback and a third from a thread of its own, and stops the session from that thread when the fixture asks.
