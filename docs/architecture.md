@@ -33,6 +33,7 @@ The runtime loads the profiler library named by `CORECLR_PROFILER_PATH` and call
    Capability negotiation reflects `QueryInterface` results, not a guessed runtime version.
 4. Generated native callbacks call the concrete `Profiler` implementation directly.
    Common events receive callback-scoped contexts; less common events are exposed as `unsafe` `raw_*` methods with the native parameters.
+   The enter and leave hooks are not COM callbacks: the runtime is given functions of the dispatch, which find the callback object through a static and call `Profiler::function_enter`, `function_leave` and `function_tail_call`.
 5. A caught panic disables further user dispatch while COM and lifecycle bookkeeping continues.
 6. `Shutdown` marks the object inactive, closes runtime-operation admission and drains admitted operations before calling `Profiler::shutdown`.
    The final `Release` owns destruction, including dropping the profiler value.

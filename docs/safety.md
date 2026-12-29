@@ -375,6 +375,56 @@ The SDK keeps nothing in statics but the balanced counts of its live objects, an
 The second profiler is attached to the same process only after that, sees exactly the five exceptions of the second round, and stays until the fixture exits.
 The harness runs this with a profiler that asks for nothing and one that the runtime turns away as controls.
 
+## Enter and leave hook evidence
+
+At pinned runtime revision `db819c2bdb5aa4c2efc4de8d935de245dd100e36`:
+
+1. [SetEnterLeaveFunctionHooks3WithInfo](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L5768-L5810) can be called [only during initialization](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L254-L264), and the runtime [refuses it](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L2658-L2703) with `CORPROF_E_INCONSISTENT_WITH_FLAGS` unless the event mask has `COR_PRF_ENABLE_FUNCTION_ARGS`, `COR_PRF_ENABLE_FUNCTION_RETVAL` or `COR_PRF_ENABLE_FRAME_INFO`.
+   The compiler emits the calls into a function [when the event mask has](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/jitinterface.cpp#L10755-L10756) `COR_PRF_MONITOR_ENTERLEAVE` and the function has metadata.
+2. For a hook that was set this way the runtime gives the compiler [its own helper](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L2015-L2139), not the function of the profiler.
+   A hook set with `SetEnterLeaveFunctionHooks3` is given to the compiler as it is, and compiled code then calls it directly.
+3. The helper is written in assembly and saves what the calling convention lets a function overwrite and the compiled code still needs.
+   On [Windows x64](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/amd64/AsmHelpers.asm#L216-L285) it keeps `rax` and `xmm0`, and the compiler expects the other volatile registers to be lost.
+   On [Unix x64](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/amd64/asmhelpers.S#L30-L132) it keeps `rax`, the six integer argument registers and `xmm0` to `xmm7`.
+   On [ARM64](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/arm64/asmhelpers.S#L528-L564) it keeps `x0` to `x8`, `q0` to `q7` and the frame pointer.
+4. The helper calls [ProfileEnter](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L10667-L10841), [ProfileLeave](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L10843-L10968) or [ProfileTailcall](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L10970-L11089), which makes sure that the thread has a thread object, switches it to cooperative mode, marks it as inside a callback, and calls the hook of the profiler as an ordinary function with the value of the function.
+   The call is made where the runtime cannot suspend the thread or collect.
+   It is made without the check that the other callbacks have for an active profiler, so compiled code calls a hook for as long as the code runs, which includes the time after `Shutdown`.
+5. The runtime [asks the function mapper](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/jitinterface.cpp#L11097-L11140) once in each compilation of a function, and [calls it](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eetoprofinterfaceimpl.cpp#L1066-L1163) in preemptive mode, where it may take locks and collect, with the client data that was registered with it.
+   A returned zero stands for the function itself.
+6. A function of the profiling interface that may trigger a collection [is refused](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L233-L250) with `CORPROF_E_UNSUPPORTED_CALL_SEQUENCE` on a thread that is inside a callback which cannot trigger one, as a thread inside a hook is.
+   [EventPipeWriteEvent](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7313) and [DestroyHandle](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L7449) may be called at any time and trigger nothing.
+
+The SDK sets hooks only with `SetEnterLeaveFunctionHooks3WithInfo`, so by items 2 and 3 a hook of the SDK is an `extern "system"` function that the runtime calls like any other, and needs no stub that saves registers.
+`ProfilerContext::set_enter_leave_hooks` exists only during initialization, refuses an attached profiler, and checks the event mask for the flags of item 1 before it asks, so the answers of the runtime are those that a profiler cannot foresee.
+
+A hook gets the value of a function and nothing that leads to the profiler, so the SDK keeps the address of the callback object in a static.
+It is set when the hooks are given to the runtime and cleared in the final `Release` before the object is freed.
+The runtime frees the object of a profiler that failed to initialize, before any code was compiled with hooks, and by item 3 of the detach evidence it refuses to detach a profiler that has hooks.
+At process exit it frees nothing.
+A second callback object of the same library that asks for hooks is refused, because the hooks would call the first.
+
+By item 4 a hook can run after `Shutdown`, so the hook functions check that the profiler is active and return otherwise, and a panic in a hook is caught and disables the profiler as in any callback.
+The hook functions take no operation gate: they call no function of the runtime.
+
+`Profiler::function_enter`, `function_leave` and `function_tail_call` are safe and get no context.
+What a hook can reach of the SDK is therefore the values that outlive a callback.
+An EventPipe event can be written and an object handle destroyed, which item 6 allows.
+The requests for ReJIT, for a detach and for the stop of a session are unsafe already.
+What the SDK cannot check is waiting: a hook that waits for a lock whose holder is waiting for a collection stops the process, because the collection waits for the thread of the hook.
+That is a deadlock and not a memory error, and the documentation of the hooks says so.
+
+The function mapper is given the callback object as its client data, which item 5 hands back, and is dispatched like a callback: an inactive or disabled profiler, an error and a panic leave the function without hooks.
+`FunctionContext` allows what the JIT callback of the same compilation allows for reading, the metadata of the function and of its module, and not the replacement of IL, which the compiler has read by then.
+
+The `enter-leave-profiler` example and its fixture show this on .NET 10 and 11, on Windows x64 and Linux x64.
+ARM64 is unexecuted for this feature.
+The fixture calls five functions of one type a known number of times, among them one that an exception leaves every fourth time and one with arguments in integer and floating-point registers and on the stack and a result returned through a hidden argument, and checks every result.
+It emits a function that leaves by a tail call, and calls a function of another type.
+The profiler maps the functions of the first type and of the emitted type to places in a table and counts in its hooks.
+The oracle requires that each function called the enter hook once for each call and the leave hook once for each return, that the function that throws called no leave hook when it threw, that the tail-calling function called the tail-call hook and never the leave hook, that no other function called a hook, and that the results of the fixture are right.
+A control run without a profiler requires the same results.
+
 ## Failure policy
 
 ### Application-executed assembly loader

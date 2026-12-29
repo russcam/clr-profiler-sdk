@@ -26,6 +26,7 @@ Event masks themselves can incur substantial runtime overhead.
 | ObjectContext | Delivered object's size/class snapshot, stack snapshot, handle creation, the object of a handle | ObjectAllocated or ExceptionThrown only |
 | RejitContext | Current method metadata and replacement IL | GetReJITParameters only |
 | EventPipeContext | Name of the delivered or created provider | EventPipeEventDelivered or EventPipeProviderCreated only |
+| FunctionContext | Metadata of the function that is being compiled and of its module | `map_function` only |
 
 Contexts cannot be sent to other threads or retained.
 An object handle is what a profiler keeps when it needs an object again later, and an EventPipe event is what it keeps to write events with.
@@ -243,6 +244,56 @@ It answers `CORPROF_E_IMMUTABLE_FLAGS_SET` when the event mask has a flag that i
 It answers `CORPROF_E_IRREVERSIBLE_INSTRUMENTATION_PRESENT` when the profiler has replaced the IL of a method, asked for ReJIT or enabled it in the event mask, or set enter and leave hooks.
 A profiler that rewrites IL therefore stays until the process exits.
 
+## Enter and leave hooks
+
+The code that the runtime compiles can call the profiler each time a function is entered and left.
+A profiler asks for this during `initialize`, after it has set an event mask with `EventMask::ENTERLEAVE` and `EventMask::ENABLE_FRAME_INFO`.
+
+```rust,ignore
+fn initialize(context: &ProfilerContext<'_>) -> Result<Self> {
+    context.set_event_mask(EventMask::ENTERLEAVE | EventMask::ENABLE_FRAME_INFO)?;
+    context.set_enter_leave_hooks(EnterLeaveHooks::ENTER | EnterLeaveHooks::LEAVE)?;
+    Ok(Self::default())
+}
+
+fn map_function(&self, context: &FunctionContext<'_>, _: FunctionId) -> Result<FunctionMapping> {
+    let method = context.method()?;
+    Ok(match self.place_of(&method) {
+        Some(place) => FunctionMapping::HookAs(place),
+        None => FunctionMapping::Skip,
+    })
+}
+
+fn function_enter(&self, id: usize) {
+    self.calls[id - 1].fetch_add(1, Ordering::Relaxed);
+}
+```
+
+The runtime asks `map_function` about each function while it compiles it.
+`FunctionMapping::Skip` compiles the function without the calls, `Hook` with calls that pass the identifier of the function, and `HookAs` with calls that pass a value of the profiler's choice, such as a place in a table, so that a hook has nothing to look up.
+The default hooks every function.
+The runtime can ask again when it compiles a function another time, and must get the same answer.
+Code that was compiled before the profiler loaded has no calls, which for a profiler loaded at startup is the precompiled code of the framework.
+
+`function_enter` runs before the body of the function, `function_leave` when it returns, and `function_tail_call` when it leaves by a tail call, after which the called function returns in its place.
+A function that an exception leaves calls neither.
+Inlined functions call no hooks, because they are not entered.
+
+A hook is called from the middle of managed code, on the thread that runs it, where the runtime cannot suspend the thread.
+
+- Return quickly: the cost is paid on every call of every hooked function.
+- Never wait for a lock that another thread can hold while it calls the runtime.
+  A collection waits for the thread of the hook, and the holder may be waiting for the collection.
+  Atomics, and locks that are only ever held for a few instructions, are safe.
+- A hook gets no context.
+  Of the SDK it can use the values that outlive a callback: it can write an EventPipe event.
+- A hook returns nothing, and a panic in one disables the profiler.
+- Hooks can still be called after `shutdown`, by code that is still running; the SDK does not pass those calls on.
+
+The runtime calls the hooks through a helper of its own that saves the registers of the function, which is why they can be ordinary methods.
+The hooks that compiled code calls directly, without that helper, are not wrapped.
+A profiler with hooks cannot be attached and cannot be detached.
+
 ## Shutdown
 
 When shutdown begins, new runtime/metadata operations return `Error::Shutdown`.
@@ -272,4 +323,4 @@ This handshake is part of that example's safety contract; do not transplant it u
 A production implementation needs a module-lifetime and shutdown strategy, with separate handling of ReJITError callbacks.
 A successful request does not prove every method was recompiled.
 
-Asynchronous stack walking and enter/leave assembly stubs are currently low-level research areas, not safe high-level capabilities.
+Asynchronous stack walking and the enter and leave hooks that compiled code calls directly are currently low-level research areas, not safe high-level capabilities.

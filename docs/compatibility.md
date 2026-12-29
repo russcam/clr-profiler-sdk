@@ -37,7 +37,7 @@ The structure layouts were recorded on x64, and the ARM64 probes must measure th
 | Allocation sampling (events of the runtime's EventPipe provider) | `AllocationSampled` from .NET 10, `GCAllocationTick` on every runtime | Both read as typed samples with the estimate of the bytes that each stands for; no stack |
 | Attach (`ICorProfilerCallback3`) | Available | `initialize_for_attach` with the data of the request, the events that the runtime allows after attach checked before the call, and `attach_complete`; a profiler without it refuses to attach; no catch-up enumerations |
 | Detach (`ICorProfilerInfo3`, `ICorProfilerCallback3`) | Available | `DetachRequester::request_detach` as an unsafe operation of any thread, `detach_succeeded` as the last callback, and attaching again afterwards; refused by the runtime after IL replacement, ReJIT or startup-only event flags |
-| Enter/leave/tail-call hooks | Function-pointer declarations | None; register-preserving stubs are not provided |
+| Enter/leave/tail-call hooks (`ICorProfilerInfo3`) | Available on the path with information; function-pointer declarations for the fast path | `set_enter_leave_hooks` during initialization, `map_function` to select functions and name them to the hooks, and `function_enter`, `function_leave` and `function_tail_call`; no arguments, return values or frame information; no fast-path stubs; ARM64 unexecuted |
 
 Default integration runs disable tiered compilation and ReadyToRun for deterministic coverage, and separate runs enable both.
 The stress runs exercise scoped metadata lookup in collectible contexts; they do not establish support for arbitrary IL rewriting or ReJIT of collectible code.
