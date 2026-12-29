@@ -547,23 +547,24 @@ fn entry_exit(output: &str, profiled: bool, hook: bool) -> Check {
         (5, Some(29)),
         (6, Some(31)),
         (-2, None),
+        (-3, None),
     ] {
         expected.push(format!("CALL value={value}"));
         if profiled {
             expected.push("PROBE_ENTER".into());
         }
         expected.push(format!("BODY value={value}"));
-        if value != -1 {
+        // -1 returns and -3 throws in front of the fixture's protected region.
+        if value != -1 && value != -3 {
             expected.push(format!("FINALLY value={value}"));
+        }
+        // Exit runs however the method ends, after the handlers of the method itself.
+        if profiled {
+            expected.push("PROBE_EXIT".into());
         }
         match result {
             None => expected.push(format!("THROW value={value}")),
-            Some(result) => {
-                if profiled {
-                    expected.push("PROBE_EXIT".into());
-                }
-                expected.push(format!("RETURN value={value} result={result}"));
-            }
+            Some(result) => expected.push(format!("RETURN value={value} result={result}")),
         }
     }
     let observed: Vec<String> = lines(output)
@@ -626,13 +627,31 @@ fn entry_exit(output: &str, profiled: bool, hook: bool) -> Check {
         &expected_il,
     )?;
     let after = rows("after");
-    ensure(after.len() == before.len() + 3, || {
+    // Enter, a leave behind each store that took the place of a ret, Exit and its
+    // endfinally, and the load and the ret that every path leaves the method by.
+    let count = |rows: &[IlRow], name: &str| rows.iter().filter(|row| row.1 == name).count();
+    let returns = count(&before, "ret");
+    ensure(after.len() == before.len() + returns + 5, || {
         format!(
-            "expected one entry and two exit calls: {} rewritten instructions for {} original instructions",
+            "expected an entry call, a wrapped body and one way out: {} rewritten instructions for {} original instructions with {returns} returns",
             after.len(),
             before.len()
         )
     })?;
+    ensure(
+        count(&after, "ret") == 1 && after.last().is_some_and(|row| row.1 == "ret"),
+        || {
+            format!(
+                "rewritten IL must return from its last instruction only; observed {} returns and a last instruction of {}",
+                count(&after, "ret"),
+                item(after.last())
+            )
+        },
+    )?;
+    ensure(
+        count(&after, "endfinally") == count(&before, "endfinally") + 1,
+        || "rewritten IL must have one more finally handler than the original".into(),
+    )?;
     let mut expected_offset = 0;
     for (offset, opcode, data) in &after {
         let actual = hex(offset)?;
@@ -669,7 +688,60 @@ fn entry_exit(output: &str, profiled: bool, hook: bool) -> Check {
     for ((phase, listing), rows) in listings.iter().zip([&before, &after]) {
         il_listing(phase, listing, rows)?;
     }
-    Ok(())
+    // The rewritten body has the locals of the original and one more, an int32 for the
+    // value that Target returns, under a signature token of its own.
+    let locals =
+        pattern(r"(?m)^\.locals (0x11[0-9a-f]{6}) .*; sig: 07([0-9a-f]{2})([0-9a-f]*) \*/$")?;
+    let signature = |listing: &str| -> Check<(String, i64, String)> {
+        let c = locals
+            .captures(listing)
+            .ok_or("a listing lacks its .locals line")?;
+        Ok((
+            group(&c, 1).to_owned(),
+            hex(group(&c, 2))?,
+            group(&c, 3).to_owned(),
+        ))
+    };
+    let (original, wrapped) = (signature(listings[0].1)?, signature(listings[1].1)?);
+    ensure(
+        wrapped.0 != original.0
+            && wrapped.1 == original.1 + 1
+            && wrapped.2 == original.2.clone() + "08",
+        || {
+            format!(
+                "After listing must add one int32 local under a new token: {original:?} became {wrapped:?}"
+            )
+        },
+    )?;
+    wrapped_body(listings[1].1, original.1)
+}
+
+/// Assert the shape that wrapping gives the rewritten body: Enter in front of a
+/// protected block that starts right after it, a finally handler that is the Exit call
+/// and nothing else, and the load of local `result` and the ret after the handler.
+fn wrapped_body(listing: &str, result: i64) -> Check {
+    let load = if result < 4 {
+        format!(r"ldloc\.{result}")
+    } else {
+        format!("ldloc\\.s {result}")
+    };
+    let shape = pattern(&format!(
+        r"(?m)^  IL_0000: call 0x[0-9a-f]+ /\* Sdk\.DynamicProbes\.Hooks::Enter \(\) -> void \*/\n  \.try \{{ // IL_0005 to IL_([0-9a-f]+)\n(?s:.*?)\n  \}}\n  \.finally \{{ // IL_([0-9a-f]+) to IL_([0-9a-f]+)\n    IL_([0-9a-f]+): call 0x[0-9a-f]+ /\* Sdk\.DynamicProbes\.Hooks::Exit \(\) -> void \*/\n    IL_[0-9a-f]+: endfinally\n  \}}\n  IL_([0-9a-f]+): {load}\n  IL_[0-9a-f]+: ret\n  IL_[0-9a-f]+: // end of code$"
+    ))?;
+    let c = shape.captures(listing).ok_or(
+        "After listing is not Enter, a protected block, a finally handler of Exit alone, and one load and ret",
+    )?;
+    let offsets = (1..=5)
+        .map(|index| hex(group(&c, index)))
+        .collect::<Check<Vec<_>>>()?;
+    ensure(
+        offsets[0] == offsets[1] && offsets[1] == offsets[3] && offsets[2] == offsets[4],
+        || {
+            format!(
+                "After listing must end the protected block where the handler starts and return right after the handler; observed offsets {offsets:x?}"
+            )
+        },
+    )
 }
 
 /// Match a readable listing with independently checked structured rows.
@@ -693,9 +765,15 @@ fn il_listing(phase: &str, listing: &str, rows: &[IlRow]) -> Check {
         pattern(r"(?m)^\.maxstack [1-9]\d*$")?.is_match(listing),
         || format!("{phase} listing lacks a positive .maxstack line"),
     )?;
+    // The original body has the first local signature of the module.
+    let locals = if phase == "Before" {
+        ".locals 0x11000001"
+    } else {
+        ".locals 0x11"
+    };
     ensure(
-        listing.contains(".locals 0x11000001") && listing.contains("; sig: "),
-        || format!("{phase} listing lacks the .locals 0x11000001 signature"),
+        listing.contains(locals) && listing.contains("; sig: "),
+        || format!("{phase} listing lacks the {locals} signature"),
     )?;
     for name in [
         "\"BODY value=\"",
@@ -766,12 +844,17 @@ fn il_listing(phase: &str, listing: &str, rows: &[IlRow]) -> Check {
             }
         }
     }
-    ensure(region_count == 2 && regions.is_empty(), || {
-        format!(
-            "{phase} listing has {region_count} regions with {} left open, expected two balanced regions",
-            regions.len()
-        )
-    })?;
+    // The try and the finally of the fixture, and around them those of the rewrite.
+    let expected_regions = if phase == "Before" { 2 } else { 4 };
+    ensure(
+        region_count == expected_regions && regions.is_empty(),
+        || {
+            format!(
+                "{phase} listing has {region_count} regions with {} left open, expected {expected_regions} balanced regions",
+                regions.len()
+            )
+        },
+    )?;
     for target in pattern(r"IL_([0-9a-f]+)")?.captures_iter(listing) {
         let label = group(&target, 1);
         let offset = hex(label)?;
@@ -790,8 +873,8 @@ fn il_listing(phase: &str, listing: &str, rows: &[IlRow]) -> Check {
         let exit = listing
             .matches("Sdk.DynamicProbes.Hooks::Exit () -> void")
             .count();
-        ensure(enter == 1 && exit == 2, || {
-            format!("{phase} listing calls Enter {enter} and Exit {exit} times, expected 1 and 2")
+        ensure(enter == 1 && exit == 1, || {
+            format!("{phase} listing calls Enter {enter} and Exit {exit} times, expected 1 and 1")
         })
     }
 }
@@ -944,8 +1027,9 @@ mod tests {
         Close,
     }
 
-    /// Lay out instructions, returning structured rows and a readable listing.
-    fn method(items: &[Item]) -> (Vec<IlRow>, String) {
+    /// Lay out instructions, returning structured rows and a readable listing with the
+    /// given line for the locals.
+    fn method(items: &[Item], locals: &str) -> (Vec<IlRow>, String) {
         let mut offset = 0;
         let mut labels = Vec::new();
         let mut regions = Vec::new();
@@ -969,8 +1053,7 @@ mod tests {
             }
             text
         };
-        let mut listing =
-            String::from(".maxstack 3\n.locals 0x11000001 /* ([0] int32); sig: 07010 8 */\n");
+        let mut listing = format!(".maxstack 3\n{locals}\n");
         let (mut rows, mut offset, mut depth) = (Vec::new(), 0, 1);
         for (index, item) in items.iter().enumerate() {
             let indent = "  ".repeat(depth);
@@ -1009,13 +1092,22 @@ mod tests {
         (rows, listing)
     }
 
+    /// The locals line of the fixture's method, and of the method with one more int32.
+    const LOCALS: [&str; 2] = [
+        ".locals 0x11000001 /* ([0] int32, [1] int32, [2] int32); sig: 0703080808 */",
+        ".locals 0x11000004 /* ([0] int32, [1] int32, [2] int32, [3] int32); sig: 070408080808 */",
+    ];
+
     fn target(rewritten: bool) -> Vec<Item> {
         use Item::{Close, Label, Op, Open};
-        let exit = Op(
-            "call",
-            "2833000006",
-            " 0x0a000033 /* Sdk.DynamicProbes.Hooks::Exit () -> void */",
-        );
+        // What takes the place of a ret: the store of the result and a leave.
+        let returned = |items: &mut Vec<Item>| {
+            if rewritten {
+                items.extend([Op("stloc.3", "0d", ""), Op("leave.s", "de00", " @done")]);
+            } else {
+                items.push(Op("ret", "2a", ""));
+            }
+        };
         let mut items = Vec::new();
         if rewritten {
             items.push(Op(
@@ -1023,6 +1115,7 @@ mod tests {
                 "2832000006",
                 " 0x0a000032 /* Sdk.DynamicProbes.Hooks::Enter () -> void */",
             ));
+            items.push(Open("try"));
         }
         items.extend([
             Op("ldstr", "7201000070", " 0x70000001 /* \"BODY value=\" */"),
@@ -1031,11 +1124,8 @@ mod tests {
             Op("ldarg.0", "02", ""),
             Op("brtrue.s", "2d01", " @body"),
         ]);
-        if rewritten {
-            items.push(exit);
-        }
+        returned(&mut items);
         items.extend([
-            Op("ret", "2a", ""),
             Label("body"),
             Op("ldarg.0", "02", ""),
             Op("switch", "450100000000000000", " (@try)"),
@@ -1059,10 +1149,23 @@ mod tests {
             Close,
             Label("leave"),
         ]);
+        returned(&mut items);
         if rewritten {
-            items.push(exit);
+            items.extend([
+                Close,
+                Open("finally"),
+                Op(
+                    "call",
+                    "2833000006",
+                    " 0x0a000033 /* Sdk.DynamicProbes.Hooks::Exit () -> void */",
+                ),
+                Op("endfinally", "dc", ""),
+                Close,
+                Label("done"),
+                Op("ldloc.3", "09", ""),
+                Op("ret", "2a", ""),
+            ]);
         }
-        items.push(Op("ret", "2a", ""));
         items
     }
 
@@ -1078,8 +1181,8 @@ mod tests {
         } else {
             out += "SDK_PROBES_UNAVAILABLE\n";
         }
-        let (before, before_listing) = method(&target(false));
-        let (after, after_listing) = method(&target(true));
+        let (before, before_listing) = method(&target(false), LOCALS[0]);
+        let (after, after_listing) = method(&target(true), LOCALS[1]);
         for (offset, opcode, bytes) in &before {
             writeln!(
                 out,
@@ -1097,6 +1200,7 @@ mod tests {
             (5, Some(29)),
             (6, Some(31)),
             (-2, None),
+            (-3, None),
         ] {
             writeln!(out, "CALL value={value}").unwrap();
             if profiled {
@@ -1121,16 +1225,14 @@ mod tests {
                 }
                 out += "SDK_ENTRY_EXIT_INSTRUMENTED returns=2\n";
             }
-            if value != -1 {
+            if value != -1 && value != -3 {
                 writeln!(out, "FINALLY value={value}").unwrap();
             }
+            if profiled {
+                out += "PROBE_EXIT\n";
+            }
             match result {
-                Some(result) => {
-                    if profiled {
-                        out += "PROBE_EXIT\n";
-                    }
-                    writeln!(out, "RETURN value={value} result={result}").unwrap();
-                }
+                Some(result) => writeln!(out, "RETURN value={value} result={result}").unwrap(),
                 None => writeln!(out, "THROW value={value}").unwrap(),
             }
         }
@@ -1198,7 +1300,58 @@ mod tests {
             "entry-exit-profiler",
             "success",
             &one_exit,
-            "After listing calls Enter 1 and Exit 1 times, expected 1 and 2",
+            "After listing calls Enter 1 and Exit 0 times, expected 1 and 1",
+        );
+        // Exit has to run when the method throws, in and out of its own handlers.
+        for thrown in ["-2", "-3"] {
+            let silent = success.replacen(
+                &format!("PROBE_EXIT\nTHROW value={thrown}\n"),
+                &format!("THROW value={thrown}\n"),
+                1,
+            );
+            assert_ne!(silent, success);
+            rejects(
+                "entry-exit-profiler",
+                "success",
+                &silent,
+                &format!("observed \"THROW value={thrown}\", expected \"PROBE_EXIT\""),
+            );
+        }
+        // The rewritten body: its own local signature, one way out, and a handler that
+        // is Exit and nothing else right in front of it.
+        let same_locals = success.replacen(LOCALS[1], LOCALS[0], 1);
+        rejects(
+            "entry-exit-profiler",
+            "success",
+            &same_locals,
+            "After listing must add one int32 local under a new token",
+        );
+        // In the listing and in the structured rows, which have to agree.
+        let other_local = success
+            .replacen("IL_003f: ldloc.3", "IL_003f: ldloc.2", 1)
+            .replacen(
+                "offset=0x003f opcode=ldloc.3",
+                "offset=0x003f opcode=ldloc.2",
+                1,
+            );
+        assert_ne!(other_local, success);
+        rejects(
+            "entry-exit-profiler",
+            "success",
+            &other_local,
+            "After listing is not Enter, a protected block, a finally handler of Exit alone",
+        );
+        let early = success.replacen(
+            "SDK_IL phase=after offset=0x0017 opcode=stloc.3",
+            "SDK_IL phase=after offset=0x0017 opcode=ret",
+            1,
+        );
+        assert_ne!(early, success);
+        rejects(
+            "entry-exit-profiler",
+            "success",
+            &early,
+            "rewritten IL must return from its last instruction only; observed 2 returns",
         );
 
         let gap = success.replacen(

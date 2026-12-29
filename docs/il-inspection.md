@@ -40,20 +40,29 @@ The entry/exit example does this when `CLR_ENTRY_EXIT_DUMP_IL=1`:
 ```text
 After EntryExitFixture.Program::Target (0x06000001)
 .maxstack 3
-.locals 0x11000001 /* (...); sig: 07031139081139 */
+.locals 0x11000004 /* (...); sig: 0704113908113908 */
   IL_0000: call 0x0a000032 /* Sdk.DynamicProbes.Hooks::Enter () -> void */
-  ...
-  IL_0035: call 0x0a000033 /* Sdk.DynamicProbes.Hooks::Exit () -> void */
-  IL_003a: ret
-  ...
-  .try { // IL_003c to IL_008f
+  .try { // IL_0005 to IL_00d9
     ...
-  }
-  .finally { // IL_008f to IL_00c5
+    IL_0035: stloc.3
+    IL_0036: leave IL_00df
     ...
+    .try { // IL_004c to IL_009f
+      ...
+    }
+    .finally { // IL_009f to IL_00d5
+      ...
+    }
+    IL_00d5: ldloc.1
+    IL_00d6: stloc.3
+    IL_00d7: leave.s IL_00df
   }
-  IL_00c5: ldloc.1
-  ...
+  .finally { // IL_00d9 to IL_00df
+    IL_00d9: call 0x0a000033 /* Sdk.DynamicProbes.Hooks::Exit () -> void */
+    IL_00de: endfinally
+  }
+  IL_00df: ldloc.3
+  IL_00e0: ret
 ```
 
 Token values and offsets differ between builds.

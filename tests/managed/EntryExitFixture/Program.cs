@@ -16,6 +16,7 @@ public static class Program
     {
         Console.WriteLine($"BODY value={value}");
         if (value == -1) return -10; // Separate return outside the protected region.
+        if (value == -3) throw new InvalidOperationException("expected"); // And a throw.
         try
         {
             if (value == -2) throw new InvalidOperationException("expected");
@@ -40,7 +41,7 @@ public static class Program
     public static int Main()
     {
         if (Environment.GetEnvironmentVariable("CLR_ENTRY_EXIT_DUMP_IL") == "1") PrintExpectedIl();
-        int[] inputs = [-1, 0, 1, 2, 3, 4, 5, 6, -2];
+        int[] inputs = [-1, 0, 1, 2, 3, 4, 5, 6, -2, -3];
         int[] expected = [-10, 11, 13, 17, 19, 23, 29, 31];
         int sum = 0;
         for (int i = 0; i < inputs.Length; i++)
@@ -53,9 +54,9 @@ public static class Program
                 sum += result;
                 Console.WriteLine($"RETURN value={inputs[i]} result={result}");
             }
-            catch (InvalidOperationException exception) when (inputs[i] == -2 && exception.Message == "expected")
+            catch (InvalidOperationException exception) when (inputs[i] < -1 && exception.Message == "expected")
             {
-                Console.WriteLine("THROW value=-2");
+                Console.WriteLine($"THROW value={inputs[i]}");
             }
         }
         Console.WriteLine($"ENTRY_EXIT_RESULT sum={sum} finally={finallyCount}");

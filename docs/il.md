@@ -496,7 +496,7 @@ A body emitted by `MethodEditor` has valid syntax, and its stack bound holds und
 
 - The [instrumentation example](../examples/instrumentation-profiler/src/lib.rs) replaces a method body at JIT time.
 - The [coverage example](../examples/coverage-profiler/src/lib.rs) emits a member reference and inserts a counter call at method entry as a probe, and grows a method containing a `switch` and `try`/`finally` by 200 `nop`s to exercise relocation.
-- The [entry/exit example](../examples/entry-exit-profiler/README.md) calls managed probes on entry and on every normal return.
+- The [entry/exit example](../examples/entry-exit-profiler/README.md) calls managed probes on entry and on every way out of a method, a thrown exception included, by wrapping the body in a `try` block with a finally handler.
 - The [ReJIT example](../examples/rejit-profiler/src/lib.rs) requests recompilation and supplies the new body.
 
 ## Testing

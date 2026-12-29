@@ -1,8 +1,8 @@
 # Dynamic entry/exit probes
 
 This example creates a real in-memory Reflection.Emit module with two public static methods, `Sdk.DynamicProbes.Hooks.Enter()` and `Exit()`.
-A Rust profiler rewrites `EntryExitFixture.Program.Target(int)` to call Enter at entry and Exit before **every normal return**, preserving the integer result.
-The fixture has an early return, a switch, a try/finally, and an exception path.
+A Rust profiler rewrites `EntryExitFixture.Program.Target(int)` to call Enter at entry and Exit on **every way out**, a thrown exception included, preserving the integer result.
+The fixture has an early return, a switch, a try/finally, and exceptions thrown inside and outside its own protected region.
 
 The target application has no build dependency on the hook or generated assembly.
 Only the example uses a managed startup hook; the SDK itself gains no managed dependency.
@@ -26,13 +26,16 @@ See [launcher options](../README.md) for runtime/profile selection.
 2. The [Rust profiler](src/lib.rs) observes the helper's module-load callback and copies its assembly identity.
    No raw module ID is used as a lifetime lease.
 3. In the target's JIT callback it emits an AssemblyRef, TypeRef and two MemberRefs using `define_assembly_ref`, `define_type_ref` and `define_member_ref`.
-4. `MethodEditor` inserts the entry call before the original first label, as a `Probe` built from the probe's signature.
+4. A method cannot return from inside a protected block, so the value that `Target` returns has to wait in a local while Exit runs.
+   The profiler reads the body's local signature with `standalone_signature`, adds one local of the return type with `LocalSignature::push_result`, defines a token for the longer signature with `define_local_signature` and gives it to the body.
+5. `MethodEditor::wrap_in_try_finally` puts the whole body in a `try` block whose finally handler is the exit call, as a `Probe` built from the probe's signature.
+   Every `ret` becomes a store to the new local and a `leave` to the one place that returns, after the handler.
+   Branches and `leave` instructions that went to a `ret` still go to what took its place, so nothing bypasses Exit, and the fixture's own try/finally lies inside the new block.
+6. It then inserts the entry call before the first instruction, in front of the protected block.
    Existing branches to the first original instruction skip Enter on loop iterations.
-   Before each `ret` it inserts the exit call as a probe with `InsertPolicy::ATTACHED`.
-   Branches and `leave` instructions that went to the `ret` go to Exit instead, so they cannot bypass it, and the call is in the exception regions that the `ret` is in.
-5. The editor relocates branches, switch targets and exception boundaries.
-   A `static void()` probe consumes/produces no stack values, so the original return value can stay on the stack.
-   The editor keeps the stack bound in the header, and neither probe adds to it.
+7. The editor relocates branches, switch targets and exception boundaries, and widens a `leave.s` that no longer reaches.
+   A `static void()` probe consumes/produces no stack values, and the handler and the return start from an empty stack.
+   The editor keeps the stack bound in the header, and nothing here adds to it.
 
 The CLR has no profiler API that creates a loaded Reflection.Emit module.
 Calling managed code directly from native profiler callbacks is unsupported; the startup hook creates the module in ordinary managed execution, and injected calls run after the JIT callback returns.
@@ -82,6 +85,17 @@ BODY value=0
 FINALLY value=0
 PROBE_EXIT
 RETURN value=0 result=11
+```
+
+An exception thrown inside the fixture's own `try` block runs its finally handler first, then Exit, and only then reaches the caller's catch:
+
+```text
+CALL value=-2
+PROBE_ENTER
+BODY value=-2
+FINALLY value=-2
+PROBE_EXIT
+THROW value=-2
 ```
 
 ## Read IL before and after rewriting
@@ -145,13 +159,13 @@ That function expects the method header as well as its instructions/sections; ma
 
 ## Scope and limitations
 
-- Exit means normal return, not exceptional unwinding.
-  A thrown exception still executes the original finally, but has no `PROBE_EXIT`.
-  The test checks this explicitly.
-  An always-exit probe would require an additional outer finally and a different rewrite of returns/locals and protected regions.
+- Exit runs for a return and for an exception that leaves the method, and does not say which.
+  The test checks both, with an exception thrown inside the fixture's protected region and one thrown outside it.
+  Telling them apart, or seeing the exception, needs a catch or fault handler; see [wrapping a body](../../docs/il.md#wrapping-a-body).
+- Enter is outside the protected block, so an exception thrown by Enter itself does not run Exit.
 - Selection deliberately accepts only this assembly/type and nongeneric static `int Target(int)` signature.
-  Tail calls and `jmp` are rejected.
-  This is not a general-purpose wrapper for async methods, iterators, constructors or arbitrary signatures.
+  A body with a tail call or a `jmp` is rejected with `ErrorKind::Unwrappable`.
+  The rewrite itself is not specific to the signature, but this example is not a general-purpose wrapper: an async method or an iterator returns before its work is done, so Exit would run too early for either.
 - The helper lives in the default context and remains loaded.
   Collectible helpers, dynamic attachment/detachment, ReadyToRun target bodies, Desktop CLR and Native AOT are outside this example.
   The defaults test enables tiered compilation and runtime ReadyToRun, but the fixture itself is built as ordinary IL.
