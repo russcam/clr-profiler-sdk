@@ -89,6 +89,73 @@ const fn hex(b: u8) -> u8 {
         _ => panic!("invalid CLSID digit"),
     }
 }
+/// Call the profiler whose callback object set the enter and leave hooks.
+fn hooked<P: Profiler>(f: impl FnOnce(&P)) {
+    let object = HOOKED.load(Ordering::Acquire).cast::<Object<P>>();
+    // SAFETY: the pointer is null or the object that gave the runtime the hooks of
+    // this profiler type, since only `Object::<P>::start` hands them out together with
+    // its own address. It is cleared before the object is freed, which the runtime
+    // does only for a profiler whose code it no longer calls: one that failed to
+    // initialize, before any code was compiled with hooks. A profiler with hooks is
+    // not detached.
+    if let Some(object) = unsafe { object.as_ref() } {
+        object.hook(f);
+    }
+}
+/// `FunctionEnter3WithInfo`. The runtime calls it through a helper that has saved the
+/// registers of the function, in cooperative mode and where it cannot collect.
+unsafe extern "system" fn function_enter<P: Profiler>(
+    function: sys::FunctionIDOrClientID,
+    _: sys::COR_PRF_ELT_INFO,
+) {
+    // SAFETY: both members of the union are an integer of the size of a pointer.
+    let id = unsafe { function.clientID };
+    hooked::<P>(|user| user.function_enter(id));
+}
+/// `FunctionLeave3WithInfo`; as [`function_enter`].
+unsafe extern "system" fn function_leave<P: Profiler>(
+    function: sys::FunctionIDOrClientID,
+    _: sys::COR_PRF_ELT_INFO,
+) {
+    // SAFETY: both members of the union are an integer of the size of a pointer.
+    let id = unsafe { function.clientID };
+    hooked::<P>(|user| user.function_leave(id));
+}
+/// `FunctionTailcall3WithInfo`; as [`function_enter`].
+unsafe extern "system" fn function_tail_call<P: Profiler>(
+    function: sys::FunctionIDOrClientID,
+    _: sys::COR_PRF_ELT_INFO,
+) {
+    // SAFETY: both members of the union are an integer of the size of a pointer.
+    let id = unsafe { function.clientID };
+    hooked::<P>(|user| user.function_tail_call(id));
+}
+/// `FunctionIDMapper2`. The runtime calls it while it compiles `function`, with the
+/// callback object that was registered with it, and uses the function itself as the
+/// value of the hooks when the answer is zero.
+unsafe extern "system" fn map_function<P: Profiler>(
+    function: sys::FunctionID,
+    object: *const c_void,
+    hook: *mut sys::BOOL,
+) -> sys::UINT_PTR {
+    // SAFETY: the runtime passes the object that `Object::<P>::start` registered,
+    // which it holds a reference to while it calls the profiler.
+    let mapped =
+        unsafe { object.cast::<Object<P>>().as_ref() }.and_then(|object| {
+            match catch_unwind(AssertUnwindSafe(|| object.map(function))) {
+                Ok(mapped) => mapped,
+                Err(payload) => {
+                    std::mem::forget(payload);
+                    None
+                }
+            }
+        });
+    // SAFETY: the runtime passes writable storage for the answer, or nothing.
+    if let Some(hook) = unsafe { hook.as_mut() } {
+        *hook = sys::BOOL::from(mapped.is_some());
+    }
+    mapped.unwrap_or(function)
+}
 fn guarded(f: impl FnOnce() -> i32) -> i32 {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(hr) => hr,
@@ -138,6 +205,34 @@ impl<P: Profiler> Object<P> {
             }
         }
     }
+    /// Call the profiler from a hook of compiled code, which has no way to report a
+    /// failure: an inactive or disabled profiler is not called, and a panic disables it.
+    fn hook(&self, f: impl FnOnce(&P)) {
+        if !self.active.load(Ordering::Acquire) || self.disabled.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(user) = self.user.get() else { return };
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| f(user))) {
+            self.disabled.store(true, Ordering::Release);
+            std::mem::forget(payload);
+        }
+    }
+    /// Ask the profiler whether the function that the runtime is about to compile
+    /// calls the hooks, and with which value. A failure leaves the function alone.
+    fn map(&self, function: usize) -> Option<usize> {
+        let mut mapping = FunctionMapping::Skip;
+        self.invoke(false, || {
+            let function = FunctionId::from_raw(function);
+            let context = FunctionContext::new(self.runtime()?, function);
+            mapping = self.user()?.map_function(&context, function)?;
+            Ok(())
+        });
+        match mapping {
+            FunctionMapping::Skip => None,
+            FunctionMapping::Hook => Some(function),
+            FunctionMapping::HookAs(value) => Some(value.get()),
+        }
+    }
     fn user(&self) -> Result<&P> {
         self.user.get().ok_or(NOT_INITIALIZED)
     }
@@ -175,8 +270,15 @@ impl<P: Profiler> Object<P> {
         raw: <sys::IUnknown as AbiTransferable>::Abi,
         attach: Option<&[u8]>,
     ) -> Result {
+        let hooks = HookEntries {
+            object: NonNull::from(self).cast(),
+            enter: function_enter::<P>,
+            leave: function_leave::<P>,
+            tail_call: function_tail_call::<P>,
+            mapper: map_function::<P>,
+        };
         // SAFETY: the caller supplies a live borrowed IUnknown for this synchronous callback.
-        let runtime = unsafe { Runtime::initialize(raw, attach.is_some()) }?;
+        let runtime = unsafe { Runtime::initialize(raw, attach.is_some(), Some(hooks)) }?;
         self.runtime.set(runtime).map_err(|_| ALREADY_INITIALIZED)?;
         let context = ProfilerContext {
             runtime: self.runtime()?,
@@ -438,6 +540,8 @@ unsafe extern "system" fn object_release<P: Profiler>(
     let previous = unsafe { (*pointer).refs.fetch_sub(1, Ordering::Release) };
     if previous == 1 {
         fence(Ordering::Acquire);
+        // The hooks of compiled code find the object through a static.
+        release_hooks(pointer.cast());
         guarded(|| {
             // SAFETY: the final Release uniquely reclaims the allocation created by Box::into_raw.
             unsafe {

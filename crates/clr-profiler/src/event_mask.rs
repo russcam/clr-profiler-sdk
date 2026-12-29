@@ -75,8 +75,9 @@ bitflags::bitflags! {
         const THREADS = low(COR_PRF_MONITOR::COR_PRF_MONITOR_THREADS);
         /// Receive managed-to-unmanaged and unmanaged-to-managed transition notifications.
         const CODE_TRANSITIONS = low(COR_PRF_MONITOR::COR_PRF_MONITOR_CODE_TRANSITIONS);
-        /// Enable the function enter, leave and tail call hooks installed through the raw
-        /// profiler-info interfaces.
+        /// Have compiled code call the function enter, leave and tail call hooks that
+        /// [`ProfilerContext::set_enter_leave_hooks`](crate::ProfilerContext::set_enter_leave_hooks)
+        /// sets, at startup.
         const ENTERLEAVE = low(COR_PRF_MONITOR::COR_PRF_MONITOR_ENTERLEAVE);
         /// Receive `COMClassicVTable*` notifications for COM callable wrappers.
         const CCW = low(COR_PRF_MONITOR::COR_PRF_MONITOR_CCW);

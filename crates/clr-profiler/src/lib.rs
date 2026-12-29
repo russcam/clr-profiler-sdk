@@ -29,11 +29,12 @@ pub use raw_callbacks::Profiler;
 pub use runtime::{
     AllocationKind, AllocationSample, AllocationSampleSource, AllocationSampling, AssemblyMetadata,
     AssemblyReference, AssemblyReferenceKey, AssemblyVersion, Capabilities, ClassInfo,
-    DetachRequester, EventDefinition, EventField, EventPayload, EventPipeContext, EventPipeEvent,
-    EventPipeProvider, EventPipeProviderConfig, EventPipeSession, EventType, EventValue,
-    HandleKind, JitContext, MetadataScopeInfo, MethodInfo, ModuleContext, ModuleInfo,
-    ModuleMetadata, ObjectContext, ObjectHandle, ProfilerContext, RejitContext, RejitRequester,
-    RuntimeInfo, StackFrame, StackSnapshotSummary, TypeInfo,
+    DetachRequester, EnterLeaveHooks, EventDefinition, EventField, EventPayload, EventPipeContext,
+    EventPipeEvent, EventPipeProvider, EventPipeProviderConfig, EventPipeSession, EventType,
+    EventValue, FunctionContext, FunctionMapping, HandleKind, JitContext, MetadataScopeInfo,
+    MethodInfo, ModuleContext, ModuleInfo, ModuleMetadata, ObjectContext, ObjectHandle,
+    ProfilerContext, RejitContext, RejitRequester, RuntimeInfo, StackFrame, StackSnapshotSummary,
+    TypeInfo,
 };
 #[cfg(feature = "il")]
 pub use runtime::{AssemblyLoader, AssemblyLoaderOptions};
@@ -113,8 +114,9 @@ macro_rules! export_profiler {
 pub mod prelude {
     pub use crate::{
         EventMask, EventPipeContext, EventPipeEventDelivered, EventPipeProviderCreated,
-        ExceptionThrown, GarbageCollectionStarted, JitCompilationFinished, JitCompilationStarted,
-        JitContext, ModuleContext, ModuleLoadFinished, ObjectAllocated, ObjectContext, Profiler,
-        ProfilerContext, RejitCompilationFinished, RejitContext, export_profiler,
+        ExceptionThrown, FunctionContext, FunctionId, FunctionMapping, GarbageCollectionStarted,
+        JitCompilationFinished, JitCompilationStarted, JitContext, ModuleContext,
+        ModuleLoadFinished, ObjectAllocated, ObjectContext, Profiler, ProfilerContext,
+        RejitCompilationFinished, RejitContext, export_profiler,
     };
 }

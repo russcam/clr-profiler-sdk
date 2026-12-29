@@ -18,6 +18,7 @@ mod event_session;
 pub(crate) mod fake;
 mod gate;
 mod handles;
+mod hooks;
 #[cfg(feature = "il")]
 mod il_listing;
 mod modules;
@@ -37,6 +38,8 @@ pub use event_session::{EventPipeContext, EventPipeProviderConfig, EventPipeSess
 pub(crate) use gate::as_inside_operation;
 pub(crate) use gate::inside_operation;
 pub use handles::{HandleKind, ObjectHandle};
+pub use hooks::{EnterLeaveHooks, FunctionContext, FunctionMapping};
+pub(crate) use hooks::{HOOKED, HookEntries, release as release_hooks};
 pub use modules::{MetadataScopeInfo, ModuleInfo, TypeInfo};
 
 /// Metadata table identifier of TypeDef tokens.
@@ -101,12 +104,17 @@ pub(crate) struct Runtime {
     /// Whether the runtime loaded the profiler into a process that was already
     /// running, which limits the events that it may ask for.
     pub attached: bool,
+    /// The enter and leave hooks of the profiler type that the callback object
+    /// dispatches to, which only the dispatch knows.
+    hooks: Option<HookEntries>,
 }
 
 // SAFETY: ICorProfilerInfo is documented as free-threaded. Interface fields are
 // immutable after Initialize; ownership lasts until the last COM reference is
 // released. The atomic operation gate drains native use before Shutdown returns.
 // Public operations require callback-scoped contexts; raw access is unsafe.
+// The hook entries are functions and the address of the callback object that owns
+// this value, which is only ever handed to the runtime and compared.
 unsafe impl Send for Runtime {}
 // SAFETY: interfaces are free-threaded and shared mutable gate state is atomic.
 unsafe impl Sync for Runtime {}
@@ -137,6 +145,7 @@ impl Runtime {
     pub unsafe fn initialize(
         raw: <sys::IUnknown as AbiTransferable>::Abi,
         attached: bool,
+        hooks: Option<HookEntries>,
     ) -> Result<Self> {
         // SAFETY: CLR lends a live IUnknown; ManuallyDrop prevents releasing the borrowed reference.
         let unknown = ManuallyDrop::new(unsafe { sys::IUnknown::from_abi(raw) });
@@ -228,6 +237,7 @@ impl Runtime {
                 kind: RuntimeKind::from(kind),
             },
             attached,
+            hooks,
         })
     }
 }

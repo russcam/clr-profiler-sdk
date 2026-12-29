@@ -93,6 +93,24 @@ pub trait Profiler: Send + Sync + Sized + 'static {
     fn detach_succeeded(&self) -> Result {
         Ok(())
     }
+    /// Decide whether the code of a function calls the enter and leave hooks, and with which value. The runtime asks while it compiles the function, once [`ProfilerContext::set_enter_leave_hooks`](crate::ProfilerContext::set_enter_leave_hooks) has set hooks.
+    ///
+    /// It can ask again when it compiles the function another time: answer the same each time. For a generic function, `function` is the one identifier that all its instantiations share. An error leaves the function without hooks, as [`FunctionMapping::Skip`](crate::FunctionMapping::Skip) does.
+    fn map_function(
+        &self,
+        context: &crate::FunctionContext<'_>,
+        function: crate::FunctionId,
+    ) -> Result<crate::FunctionMapping> {
+        Ok(crate::FunctionMapping::Hook)
+    }
+    /// A function was entered. `id` is the value that [`Profiler::map_function`] chose for it, which by default is its identifier, [`FunctionId::as_raw`](crate::FunctionId::as_raw).
+    ///
+    /// The compiled code of the function makes this call itself, on the thread that runs it, before the body of the function. The thread is in the middle of managed code, where the runtime cannot suspend it: return quickly, and never wait for a lock that another thread can hold while it calls the runtime, because a collection waits for this thread. No context is given, so the only operations of the SDK that are in reach are those of values that outlive a callback, such as writing an EventPipe event. Nothing can be reported from here, so there is no result, and a panic disables the profiler.
+    fn function_enter(&self, id: usize) {}
+    /// A function returned to its caller. It is not called for a function that an exception leaves, nor for one that leaves by a tail call. See [`Profiler::function_enter`] for `id` and for what a hook may do.
+    fn function_leave(&self, id: usize) {}
+    /// A function is about to leave by a tail call, after which the function that it calls returns to its caller in its place. See [`Profiler::function_enter`] for `id` and for what a hook may do.
+    fn function_tail_call(&self, id: usize) {}
     /// Release profiler-owned resources after SDK native operations have drained. Other user callbacks may still overlap; do not call CLR APIs here.
     fn shutdown(&self) -> Result {
         Ok(())

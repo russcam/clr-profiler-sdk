@@ -141,6 +141,7 @@ impl Object {
                 description: RuntimeInfo::default(),
                 capabilities: Capabilities::default(),
                 attached: false,
+                hooks: None,
             }
         }
     }

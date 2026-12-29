@@ -559,6 +559,67 @@ struct Loading {
     masks: std::sync::Mutex<Vec<(u32, u32)>>,
     /// The waits of the requests to detach, which the fake accepts.
     detaches: std::sync::Mutex<Vec<u32>>,
+    /// The hooks and the function mapper that it was given last.
+    hooks: std::sync::Mutex<Option<Hooks>>,
+    mapper: std::sync::Mutex<Option<(sys::FunctionIDMapper2, usize)>>,
+    /// What it answers the next requests to set hooks with, before it accepts.
+    refusals: std::sync::Mutex<Vec<i32>>,
+}
+
+type Hooks = (
+    Option<sys::FunctionEnter3WithInfo>,
+    Option<sys::FunctionLeave3WithInfo>,
+    Option<sys::FunctionTailcall3WithInfo>,
+);
+
+unsafe extern "system" fn get_event_mask(
+    this: NonNull<NonNull<sys::ICorProfilerInfoVTable>>,
+    events: *mut u32,
+) -> i32 {
+    // SAFETY: the test keeps the fake alive while a reference to it exists, and the
+    // SDK supplies writable storage.
+    unsafe {
+        let fake: &Loading = crate::runtime::fake::fake(this);
+        *events = fake.masks.lock().unwrap().last().map_or(0, |mask| mask.0);
+    }
+    0
+}
+
+/// The fake knows of no function.
+unsafe extern "system" fn get_function_info(
+    _: NonNull<NonNull<sys::ICorProfilerInfoVTable>>,
+    _: usize,
+    _: *mut usize,
+    _: *mut usize,
+    _: *mut u32,
+) -> i32 {
+    E_FAIL
+}
+
+unsafe extern "system" fn set_hooks(
+    this: NonNull<NonNull<sys::ICorProfilerInfo3VTable>>,
+    enter: Option<sys::FunctionEnter3WithInfo>,
+    leave: Option<sys::FunctionLeave3WithInfo>,
+    tail_call: Option<sys::FunctionTailcall3WithInfo>,
+) -> i32 {
+    // SAFETY: the test keeps the fake alive while a reference to it exists.
+    let fake: &Loading = unsafe { crate::runtime::fake::fake(this) };
+    if let Some(refusal) = fake.refusals.lock().unwrap().pop() {
+        return refusal;
+    }
+    *fake.hooks.lock().unwrap() = Some((enter, leave, tail_call));
+    0
+}
+
+unsafe extern "system" fn set_mapper(
+    this: NonNull<NonNull<sys::ICorProfilerInfo3VTable>>,
+    mapper: Option<sys::FunctionIDMapper2>,
+    data: *const c_void,
+) -> i32 {
+    // SAFETY: the test keeps the fake alive while a reference to it exists.
+    let fake: &Loading = unsafe { crate::runtime::fake::fake(this) };
+    *fake.mapper.lock().unwrap() = mapper.map(|mapper| (mapper, data as usize));
+    0
 }
 
 #[allow(
@@ -620,9 +681,14 @@ impl Loading {
         // the table of a newer interface starts with the table of each older one.
         let table = TABLE.get_or_init(|| unsafe {
             fake::table(|table| {
+                let first = table.cast::<sys::ICorProfilerInfoVTable>();
+                (&raw mut (*first).GetEventMask).write(get_event_mask);
+                (&raw mut (*first).GetFunctionInfo).write(get_function_info);
                 let third = table.cast::<sys::ICorProfilerInfo3VTable>();
                 (&raw mut (*third).GetRuntimeInformation).write(runtime_information);
                 (&raw mut (*third).RequestProfilerDetach).write(request_detach);
+                (&raw mut (*third).SetEnterLeaveFunctionHooks3WithInfo).write(set_hooks);
+                (&raw mut (*third).SetFunctionIDMapper2).write(set_mapper);
                 let fifth = table.cast::<sys::ICorProfilerInfo5VTable>();
                 (&raw mut (*fifth).SetEventMask2).write(set_event_mask);
             })
@@ -631,6 +697,9 @@ impl Loading {
             object: fake::Object::new(table),
             masks: std::sync::Mutex::default(),
             detaches: std::sync::Mutex::default(),
+            hooks: std::sync::Mutex::default(),
+            mapper: std::sync::Mutex::default(),
+            refusals: std::sync::Mutex::default(),
         })
     }
 
@@ -875,6 +944,228 @@ fn a_detached_profiler_is_told_once_and_then_neither_called_nor_shut_down() {
         assert_eq!(object_release::<Detaching>(this.cast()), 0);
         assert_eq!(DETACHING_DROPS.load(Ordering::Relaxed), 1);
     }
+    assert_eq!(fake.object.references(), 0);
+    assert_eq!(can_unload(), 0);
+}
+
+const HOOK_MASK: EventMask = EventMask::ENTERLEAVE.union(EventMask::ENABLE_FRAME_INFO);
+
+/// What the last initialization of [`Hooking`] was told when it set its hooks.
+static HOOKS_SET: std::sync::Mutex<Option<Result>> = std::sync::Mutex::new(None);
+
+/// A profiler with enter and tail-call hooks, which keeps what its hooks are given.
+#[derive(Default)]
+struct Hooking {
+    entered: std::sync::Mutex<Vec<usize>>,
+    left: AtomicU32,
+    tail_calls: std::sync::Mutex<Vec<usize>>,
+    mapped: std::sync::Mutex<Vec<usize>>,
+}
+impl Profiler for Hooking {
+    fn initialize(context: &ProfilerContext<'_>) -> Result<Self> {
+        // The hooks need their flags first, and at least one hook.
+        let early = context.set_enter_leave_hooks(EnterLeaveHooks::all());
+        assert!(matches!(early, Err(Error::InvalidInput(_))), "{early:?}");
+        context.set_event_mask(EventMask::ENTERLEAVE)?;
+        let slow_path = context.set_enter_leave_hooks(EnterLeaveHooks::all());
+        assert!(
+            matches!(slow_path, Err(Error::InvalidInput(_))),
+            "{slow_path:?}"
+        );
+        context.set_event_mask(HOOK_MASK)?;
+        let none = context.set_enter_leave_hooks(EnterLeaveHooks::empty());
+        assert!(matches!(none, Err(Error::InvalidInput(_))), "{none:?}");
+        let set =
+            context.set_enter_leave_hooks(EnterLeaveHooks::ENTER | EnterLeaveHooks::TAIL_CALL);
+        *HOOKS_SET.lock().unwrap() = Some(set);
+        set?;
+        Ok(Self::default())
+    }
+    fn initialize_for_attach(context: &ProfilerContext<'_>, _: &[u8]) -> Result<Self> {
+        let attached = context.set_enter_leave_hooks(EnterLeaveHooks::all());
+        assert!(
+            matches!(attached, Err(Error::InvalidState(_))),
+            "{attached:?}"
+        );
+        Ok(Self::default())
+    }
+    fn map_function(
+        &self,
+        context: &FunctionContext<'_>,
+        function: FunctionId,
+    ) -> Result<FunctionMapping> {
+        self.mapped.lock().unwrap().push(function.as_raw());
+        assert!(format!("{context:?}").starts_with("FunctionContext { function: "));
+        assert_eq!(context.runtime_info().major, 11);
+        match function.as_raw() {
+            7 => Ok(FunctionMapping::Skip),
+            8 => Ok(FunctionMapping::HookAs(80.try_into().unwrap())),
+            // The fake has no metadata for the function.
+            9 => context.method().map(|_| FunctionMapping::Hook),
+            10 => panic!("intentional test panic"),
+            _ => Ok(FunctionMapping::Hook),
+        }
+    }
+    fn function_enter(&self, id: usize) {
+        self.entered.lock().unwrap().push(id);
+        assert_ne!(id, 13, "intentional test panic");
+    }
+    fn function_leave(&self, _: usize) {
+        self.left.fetch_add(1, Ordering::Relaxed);
+    }
+    fn function_tail_call(&self, id: usize) {
+        self.tail_calls.lock().unwrap().push(id);
+    }
+}
+
+#[test]
+fn compiled_code_reaches_the_profiler_through_the_hooks_that_it_set() {
+    let _serial = TEST_LOCK.lock().unwrap();
+    let fake = Loading::new();
+    let object = Box::into_raw(Object::<Hooking>::new());
+    let this: NonNull<NonNull<sys::ICorProfilerCallbackVTable>> =
+        NonNull::new(object.cast()).unwrap();
+    let first = &Object::<Hooking>::ICORPROFILERCALLBACK;
+    let id = |value: usize| sys::FunctionIDOrClientID { clientID: value };
+    // SAFETY: the object and the fake are live until the releases at the end, and the
+    // functions that the fake was given are those of the dispatch.
+    unsafe {
+        assert_eq!((first.Initialize)(this, fake.unknown()), 0);
+        assert_eq!(*HOOKS_SET.lock().unwrap(), Some(Ok(())));
+        // The runtime was given the hooks that the profiler selected, and the
+        // callback object with the mapper.
+        let (enter, leave, tail_call) = fake.hooks.lock().unwrap().unwrap();
+        let (enter, tail_call) = (enter.unwrap(), tail_call.unwrap());
+        assert!(leave.is_none());
+        let (mapper, data) = fake.mapper.lock().unwrap().unwrap();
+        assert_eq!(data, object as usize);
+        assert_eq!(HOOKED.load(Ordering::Acquire), object.cast());
+        let user = (*object).user.get().unwrap();
+
+        // The mapper answers for each function that the runtime compiles: whether it
+        // calls the hooks, and with what. An error and a panic leave it alone.
+        let data = data as *const c_void;
+        let map = |function: usize| {
+            let mut hook = -1;
+            let value = mapper(function, data, &mut hook);
+            (value, hook)
+        };
+        assert_eq!(map(5), (5, 1));
+        assert_eq!(map(7), (7, 0));
+        assert_eq!(map(8), (80, 1));
+        assert_eq!(map(9), (9, 0));
+        assert_eq!(mapper(8, data, ptr::null_mut()), 80);
+        assert_eq!(*user.mapped.lock().unwrap(), [5, 7, 8, 9, 8]);
+
+        // The compiled code calls the hooks with those values.
+        enter(id(5), 0);
+        enter(id(80), 0);
+        tail_call(id(80), 0);
+        function_leave::<Hooking>(id(5), 0);
+        assert_eq!(*user.entered.lock().unwrap(), [5, 80]);
+        assert_eq!(*user.tail_calls.lock().unwrap(), [80]);
+        assert_eq!(user.left.load(Ordering::Relaxed), 1);
+
+        // Another object of the library cannot take the hooks over, and an attached
+        // profiler cannot set any.
+        let other = Box::into_raw(Object::<Hooking>::new());
+        let that: NonNull<NonNull<sys::ICorProfilerCallbackVTable>> =
+            NonNull::new(other.cast()).unwrap();
+        fake.masks.lock().unwrap().clear();
+        assert_eq!(
+            (first.Initialize)(that, fake.unknown()),
+            Error::InvalidState("").hresult()
+        );
+        assert!((*other).user.get().is_none());
+        assert!(matches!(
+            *HOOKS_SET.lock().unwrap(),
+            Some(Err(Error::InvalidState(_)))
+        ));
+        assert_eq!(object_release::<Hooking>(that.cast()), 0);
+        assert_eq!(HOOKED.load(Ordering::Acquire), object.cast());
+        let attached = Box::into_raw(Object::<Hooking>::new());
+        let that: NonNull<NonNull<sys::ICorProfilerCallback3VTable>> =
+            NonNull::new(attached.cast()).unwrap();
+        let third = &Object::<Hooking>::ICORPROFILERCALLBACK3;
+        assert_eq!(
+            (third.InitializeForAttach)(that, fake.unknown(), ptr::null(), 0),
+            0
+        );
+        assert_eq!(object_release::<Hooking>(that.cast()), 0);
+        assert_eq!(HOOKED.load(Ordering::Acquire), object.cast());
+
+        // A panic in the mapper leaves the function alone, and one in a hook is
+        // contained. Either disables the profiler, whose hooks then do nothing.
+        assert_eq!(map(10), (10, 0));
+        assert_eq!(map(5), (5, 0));
+        enter(id(5), 0);
+        assert_eq!(*user.entered.lock().unwrap(), [5, 80]);
+        (*object).disabled.store(false, Ordering::Release);
+        enter(id(13), 0);
+        enter(id(5), 0);
+        assert_eq!(*user.entered.lock().unwrap(), [5, 80, 13]);
+        (*object).disabled.store(false, Ordering::Release);
+
+        // Compiled code goes on calling the hooks after shutdown, to no effect.
+        assert_eq!((first.Shutdown)(this), 0);
+        enter(id(5), 0);
+        tail_call(id(5), 0);
+        assert_eq!(map(5), (5, 0));
+        assert_eq!(*user.entered.lock().unwrap(), [5, 80, 13]);
+        assert_eq!(*user.tail_calls.lock().unwrap(), [80]);
+
+        // The object is forgotten before it is freed, and a hook then finds nothing.
+        assert_eq!(object_release::<Hooking>(this.cast()), 0);
+        assert!(HOOKED.load(Ordering::Acquire).is_null());
+        enter(id(5), 0);
+        tail_call(id(5), 0);
+    }
+    assert_eq!(fake.object.references(), 0);
+    assert_eq!(can_unload(), 0);
+}
+
+/// A profiler whose first request for hooks the runtime refuses.
+struct Refused;
+impl Profiler for Refused {
+    fn initialize(context: &ProfilerContext<'_>) -> Result<Self> {
+        context.set_event_mask(HOOK_MASK)?;
+        let refused = context.set_enter_leave_hooks(EnterLeaveHooks::all());
+        assert!(matches!(refused, Err(Error::HResult(_))), "{refused:?}");
+        // Nothing was kept of the request, so it can be made again.
+        assert!(HOOKED.load(Ordering::Acquire).is_null());
+        context.set_enter_leave_hooks(EnterLeaveHooks::LEAVE)?;
+        // Hooks can be set again by the object that has them.
+        context.set_enter_leave_hooks(EnterLeaveHooks::all())?;
+        Ok(Self)
+    }
+}
+
+#[test]
+fn hooks_that_the_runtime_refuses_leave_nothing_behind() {
+    let _serial = TEST_LOCK.lock().unwrap();
+    let fake = Loading::new();
+    // CORPROF_E_INCONSISTENT_WITH_FLAGS.
+    fake.refusals.lock().unwrap().push(0x8013_136F_u32 as i32);
+    let object = Box::into_raw(Object::<Refused>::new());
+    let this: NonNull<NonNull<sys::ICorProfilerCallbackVTable>> =
+        NonNull::new(object.cast()).unwrap();
+    // SAFETY: the object and the fake are live until the release at the end.
+    unsafe {
+        let first = &Object::<Refused>::ICORPROFILERCALLBACK;
+        assert_eq!((first.Initialize)(this, fake.unknown()), 0);
+        let (enter, leave, tail_call) = fake.hooks.lock().unwrap().unwrap();
+        assert!(enter.is_some() && leave.is_some() && tail_call.is_some());
+        assert_eq!(HOOKED.load(Ordering::Acquire), object.cast());
+        // The default mapper hooks every function with its own identifier, and the
+        // default hooks do nothing.
+        let (mapper, data) = fake.mapper.lock().unwrap().unwrap();
+        let mut hook = 0;
+        assert_eq!(mapper(21, data as *const c_void, &mut hook), 21);
+        assert_eq!(hook, 1);
+        enter.unwrap()(sys::FunctionIDOrClientID { clientID: 21 }, 0);
+        assert_eq!(object_release::<Refused>(this.cast()), 0);
+    }
+    assert!(HOOKED.load(Ordering::Acquire).is_null());
     assert_eq!(fake.object.references(), 0);
     assert_eq!(can_unload(), 0);
 }
