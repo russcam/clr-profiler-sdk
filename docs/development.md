@@ -118,6 +118,8 @@ The rewritten copy must give no method a verification error that it did not have
 Only the count of probe calls may differ: it is zero in the original and must be above zero after a transformation that inserts probes.
 The two checks find different defects, because ILVerify does not report every body that the runtime rejects; see [where inserted code is valid](il.md#where-inserted-code-is-valid).
 Detached insertions go only where that section says they are valid, and attached ones go before every instruction that is not the later part of a prefix group or of a delegate construction.
+Edits of branches and switches are built to keep where control ends up: an inverted condition has its two ways out exchanged, a retargeted branch goes to a `nop` in front of its old target, every `ret` becomes a branch to one `ret` at the end, and a new switch case goes where the switch falls through to.
+The inverted conditions are `brtrue`, `brfalse`, `beq` and `bne.un` only, because `.un` means unsigned for integers and unordered for floating-point numbers, so the other comparisons have no inverse that is right for both.
 
 The last two transformations are negative controls, one for each check.
 A `pop` at entry must give every method a verification error, and a changed constant must verify and change the output.

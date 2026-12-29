@@ -10,8 +10,9 @@
 //! a broken body is noticed.
 use crate::{Result, cli::VerifyIlArgs, process as p, support};
 use clr_profiler_il::{
-    ControlFlow, CorExceptionFlag, InsertPolicy, Instruction, Label, Method, MethodEditor, Opcode,
-    OpcodeKind, Operand, Probe, Section, Signature, SingleByte, Token, decode_instructions,
+    ControlFlow, CorExceptionFlag, Incoming, InsertPolicy, Instruction, Label, Method,
+    MethodEditor, Opcode, OpcodeKind, Operand, Probe, RegionMembership, Section, Signature,
+    SingleByte, Token, decode_instructions,
 };
 use serde_json::{Value, json};
 use std::{
@@ -63,7 +64,7 @@ struct Transformation {
 
 /// Rewrites that keep what a method does, then the negative controls, which do not.
 /// Later editor features add their rewrites here.
-const CATALOGUE: [Transformation; 19] = [
+const CATALOGUE: [Transformation; 25] = [
     Transformation {
         name: "identity",
         about: "parse and emit",
@@ -279,6 +280,128 @@ const CATALOGUE: [Transformation; 19] = [
         calls_probe: false,
         expected: Expected::Holds,
     },
+    Transformation {
+        name: "attach-remove",
+        about: "a nop attached before every such instruction, removed again with what went to it",
+        edit: |_, shape, editor| {
+            let original: HashSet<_> = editor.labels().collect();
+            for label in shape.attachable(editor) {
+                editor.insert_before_with(label, InsertPolicy::ATTACHED, [Instruction::nop()])?;
+            }
+            for label in editor.labels().collect::<Vec<_>>() {
+                if !original.contains(&label) {
+                    editor.remove_with(label, Incoming::Redirect)?;
+                }
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    // Edits of where control goes, each of which keeps where it ends up.
+    Transformation {
+        name: "inverted-branches",
+        about: "every brtrue, brfalse, beq and bne.un inverted, with its two ways out exchanged",
+        edit: |_, _, editor| {
+            let labels: Vec<Label> = editor.labels().collect();
+            for (index, label) in labels.iter().enumerate() {
+                let inverse = editor.instruction(*label).and_then(|i| inverse(i.opcode));
+                let (Some(inverse), Some(target), Some(next)) =
+                    (inverse, editor.branch_target(*label), labels.get(index + 1))
+                else {
+                    continue;
+                };
+                editor.set_branch_opcode(*label, inverse)?;
+                editor.set_branch_target(*label, *next)?;
+                editor.insert_branch_after(*label, Opcode::BR_S, target)?;
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "retargeted",
+        about: "a nop before every instruction that branches from its region go to, and the branches sent to the nop",
+        edit: |_, shape, editor| {
+            let labels: Vec<Label> = editor.labels().collect();
+            let position = |label: &Label| labels.iter().position(|other| other == label);
+            for (index, label) in labels.iter().enumerate().skip(1) {
+                let sources = editor.incoming(*label);
+                // The nop joins the regions of the instruction before it, so every
+                // branch has to be allowed to go there.
+                let allowed = |source: &Label| {
+                    position(source).is_some_and(|source| shape.together(source, index - 1))
+                };
+                if shape.gaps[index] && !sources.is_empty() && sources.iter().all(allowed) {
+                    let nop = editor.insert_before(*label, [Instruction::nop()])?[0];
+                    editor.retarget(*label, nop)?;
+                }
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "replaced-returns",
+        about: "every ret replaced by a branch to one ret after the last instruction",
+        edit: |_, _, editor| {
+            let returns = returns(editor);
+            let (Some(last), false) = (editor.labels().last(), returns.is_empty()) else {
+                return Ok(());
+            };
+            // Outside a handler that runs to the end of the body, which a ret cannot be in.
+            let outside = InsertPolicy {
+                incoming: Incoming::Keep,
+                regions: RegionMembership::Following,
+            };
+            let epilogue = editor.insert_after_with(last, outside, [Instruction::ret()])?[0];
+            for label in returns {
+                editor.replace_with_branch(label, Opcode::BR_S, epilogue)?;
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "extended-switches",
+        about: "every switch given one more case, which goes where the switch falls through to",
+        edit: |_, _, editor| {
+            let labels: Vec<Label> = editor.labels().collect();
+            for (index, label) in labels.iter().enumerate() {
+                let (Some(cases), Some(next)) =
+                    (editor.switch_targets(*label), labels.get(index + 1))
+                else {
+                    continue;
+                };
+                // A value past the last case falls through, so the new case changes
+                // nothing. It is set once with the others and once by itself.
+                let mut cases = cases.to_vec();
+                cases.push(cases.first().copied().unwrap_or(*next));
+                let added = cases.len() - 1;
+                editor.set_switch_targets(*label, cases)?;
+                editor.set_switch_target(*label, added, *next)?;
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "switch-over-nothing",
+        about: "ldc.i4.0 and a switch with one case before every third instruction that is fallen into, to that instruction",
+        edit: |_, shape, editor| {
+            for label in shape.fallen_into(editor).into_iter().step_by(3) {
+                editor.insert_before(label, [Instruction::ldc_i4_0()])?;
+                editor.insert_switch_before(label, [label])?;
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
     // No method verifies with a pop where the stack is empty.
     Transformation {
         name: "underflow",
@@ -338,6 +461,27 @@ impl Probes {
     }
 }
 
+/// The branch that goes exactly when `opcode` does not, for the conditions that have one
+/// whatever they compare: `.un` means unsigned for integers and unordered for floating
+/// point numbers, so the other comparisons have no inverse that is right for both.
+fn inverse(opcode: Opcode) -> Option<Opcode> {
+    const PAIRS: [(Opcode, Opcode); 4] = [
+        (Opcode::BRTRUE, Opcode::BRFALSE),
+        (Opcode::BRTRUE_S, Opcode::BRFALSE_S),
+        (Opcode::BEQ, Opcode::BNE_UN),
+        (Opcode::BEQ_S, Opcode::BNE_UN_S),
+    ];
+    PAIRS.iter().find_map(|(one, other)| {
+        if opcode == *one {
+            Some(*other)
+        } else if opcode == *other {
+            Some(*one)
+        } else {
+            None
+        }
+    })
+}
+
 /// Whether control goes from an instruction to the one after it.
 fn falls_through(instruction: &Instruction) -> bool {
     match instruction.opcode.control_flow {
@@ -370,6 +514,8 @@ fn inseparable(before: &Instruction, after: &Instruction) -> bool {
 /// second instruction and is reached by whatever reaches that, so it can go before any
 /// instruction that is not part of a group.
 struct Shape {
+    /// For each instruction, the try blocks, filters and handlers that it is in.
+    blocks: Vec<Vec<usize>>,
     /// For each instruction, whether it and the one before are not a group that has to
     /// stay whole.
     parted: Vec<bool>,
@@ -449,7 +595,9 @@ impl Shape {
             gaps.push(apart && (falls || within(before.offset) == within(after.offset)));
             reached.push(apart && falls);
         }
+        let blocks = decoded.iter().map(|d| within(d.offset)).collect();
         Ok(Self {
+            blocks,
             parted,
             gaps,
             reached,
@@ -461,6 +609,12 @@ impl Shape {
         let labels: Vec<_> = editor.labels().enumerate().collect();
         assert_eq!(labels.len(), self.gaps.len(), "the method was edited");
         labels
+    }
+
+    /// Whether two instructions of the method as it was parsed are in the same try
+    /// blocks, filters and handlers, so that a branch may go from one to the other.
+    fn together(&self, one: usize, other: usize) -> bool {
+        self.blocks[one] == self.blocks[other]
     }
 
     /// The instructions that something can take the place of: all that are not the
@@ -1046,8 +1200,13 @@ mod tests {
             let again = MethodEditor::parse(&emitted).unwrap();
             let same = emitted == original;
             let name = transformation.name;
-            // Only the first two leave the bytes as they were.
-            assert_eq!(same, matches!(name, "identity" | "insert-remove"), "{name}");
+            // These leave the bytes as they were: two that put back what they changed,
+            // and one for which this body has no switch.
+            let untouched = matches!(
+                name,
+                "identity" | "insert-remove" | "attach-remove" | "extended-switches"
+            );
+            assert_eq!(same, untouched, "{name}");
             let calls = again
                 .labels()
                 .filter(|label| again.instruction(*label).map(|i| i.opcode) == Some(Opcode::CALL))
@@ -1056,6 +1215,38 @@ mod tests {
         }
         let editor = MethodEditor::parse(&body()).unwrap();
         assert_eq!(returns(&editor).len(), 1);
+        // ldc.i4.0; switch with one case, to the ret; nop; ret
+        let switched = [0x32, 0x16, 0x45, 1, 0, 0, 0, 1, 0, 0, 0, 0x00, 0x2a];
+        let mut editor = MethodEditor::parse(&switched).unwrap();
+        let extend = CATALOGUE.iter().find(|t| t.name == "extended-switches");
+        let shape = Shape::new(&switched).unwrap();
+        (extend.unwrap().edit)(&probes, &shape, &mut editor).unwrap();
+        let labels: Vec<_> = editor.labels().collect();
+        // The new case goes to the nop, where the switch falls through to.
+        assert_eq!(
+            editor.switch_targets(labels[1]),
+            Some(&[labels[3], labels[2]][..])
+        );
+        // Each condition has the inverse that inverts it back, and no other branch has one.
+        for opcode in [
+            Opcode::BRTRUE,
+            Opcode::BRFALSE_S,
+            Opcode::BEQ,
+            Opcode::BNE_UN_S,
+        ] {
+            let inverted = inverse(opcode).unwrap();
+            assert_ne!(inverted, opcode);
+            assert_eq!(inverse(inverted), Some(opcode));
+        }
+        for opcode in [
+            Opcode::BR,
+            Opcode::BLT_S,
+            Opcode::BGE_UN,
+            Opcode::LEAVE,
+            Opcode::NOP,
+        ] {
+            assert_eq!(inverse(opcode), None, "{}", opcode.name);
+        }
         // The controls come last, one for each way of noticing.
         let expected: Vec<_> = CATALOGUE.iter().map(|t| t.expected).collect();
         let (holding, controls) = expected.split_at(expected.len() - 2);
