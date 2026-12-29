@@ -284,6 +284,92 @@ The fixture allocates two million objects of 80 bytes and 400 arrays of 160 KB, 
 The oracle requires each estimate to be within a fifth of that count, which is eight standard deviations for the randomized samples, and the sizes, the heaps and the classes of the samples to be those of the two types.
 By item 7 the example is also told of the event that describes the process, when the runtime stops its session at exit.
 
+## Thread sample evidence
+
+At pinned runtime revision `db819c2bdb5aa4c2efc4de8d935de245dd100e36`:
+
+1. The runtime's sample profiler is a provider named [Microsoft-DotNETCore-SampleProfiler](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-types.h#L361-L366), which the runtime [creates](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep.c#L585-L586) when the first session of the process starts and deletes when EventPipe shuts down.
+   It has [one event](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-sample-profiler.c#L216-L243): number 0, version 0, at the informational level, with no keywords.
+2. A session that [enables that event](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-sample-profiler.c#L260-L279) makes the runtime [start a sampling thread](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-sample-profiler.c#L185-L214), or start it [once the runtime has started](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-sample-profiler.c#L315-L323) for a session that begins during startup.
+   On Windows the runtime also [asks the system for a timer period](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-sample-profiler.c#L114-L130) equal to its sampling interval, which is a setting of the whole machine.
+3. The sampling thread [samples every thread and then sleeps](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-sample-profiler.c#L88-L111) for the interval, which is [one millisecond](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep.c#L1493-L1499).
+   No function of the profiling interface sets it.
+4. A [round of samples](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eventing/eventpipe/ep-rt-coreclr.cpp#L148-L170) is skipped while another suspension is in progress.
+   Otherwise the thread suspends the runtime, walks the stacks and resumes the runtime.
+   For [each thread of the thread store](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eventing/eventpipe/ep-rt-coreclr.cpp#L106-L146) it [walks the stack](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eventing/eventpipe/ep-rt-coreclr.cpp#L81-L102) and keeps the [instruction pointer of every frame that has one](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eventing/eventpipe/ep-rt-coreclr.cpp#L40-L79), up to [100 frames](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-stack-contents.h#L102-L120).
+   It writes an event for a thread whose stack is not empty, so a thread with no managed frame is not reported.
+5. The [value of the event](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/eventing/eventpipe/ep-rt-coreclr.cpp#L130-L132) is 32 bits: [2 for a thread that the suspension trapped, and 1 otherwise](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-types-forward.h#L131-L135).
+   A thread is trapped when it was running managed code, and is not when it was in native code or waiting.
+6. The sampling thread [writes the event](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep.c#L1657-L1680) itself and names the sampled thread as the thread of the event.
+   The session of a profiler is [called from inside the write](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-session.c#L938-L953), by item 1 of the session evidence.
+   The delivery callback of a sample therefore runs on the sampling thread, between the suspension and the resumption of the runtime, while that thread holds the lock of the thread store.
+7. A session that stops [waits for the sampling thread to end](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/native/eventpipe/ep-sample-profiler.c#L281-L313) under the lock of the EventPipe configuration.
+
+`ThreadSampling::SAMPLES` is the configuration of item 1, and `ThreadSample::parse` reads the value of item 5 with the checked reader and takes any later version of the event to start with it.
+`ThreadSampling::sample` reads only events of the runtime's provider, by name the first time and by identifier afterwards, as `AllocationSampling::sample` does and for the same reason.
+
+By item 6 every managed thread waits for the callback of a sample.
+The callback must not wait for a managed thread, and must not take a lock that a thread holds while it runs managed code or calls the runtime: that thread can be stopped with the lock held, and the suspension does not end until the callback returns.
+It must not ask the runtime to suspend or to collect, which waits for the suspension that it is inside.
+`EventPipeSession::stop` is already unsafe and already documented as an operation of a thread of the profiler; by item 7 it waits for itself here.
+
+These rules are not enforced.
+The callback is the same one that delivers every other event, the SDK cannot tell what a profiler's lock guards, and the operations of the SDK that suspend or collect are unsafe already.
+The rustdoc of `ThreadSampling::sample` states them.
+
+The `cpu-sampling-profiler` example starts a session on the provider, counts the samples by the function that each thread was in, and asks the runtime to report its suspensions.
+Its fixture spends the processor in one function on one thread for 1.2 seconds while a second thread waits.
+On .NET 10 and 11, the example was given about 1750 samples in each run on Windows x64, of two threads, each with a stack of 2 to 7 frames.
+Every sample was delivered by one thread, after the runtime had reported that a suspension finished and before it reported that the resumption started.
+The function that spends the processor was where the most samples found a thread running in every run, its caller was in every one of those stacks, and the samples of the waiting thread had the kind of item 5 that means not running.
+On .NET 10.0.15 on Linux x64 some samples of the spinning thread, between one in forty and one in fifteen, had the runtime's managed poll for a suspension innermost, called from the function; the fixture reads the clock rarely to keep them few.
+An oracle requires all of that.
+
+## Code lookup evidence
+
+At pinned runtime revision `db819c2bdb5aa4c2efc4de8d935de245dd100e36`:
+
+1. [GetFunctionFromIP](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L1980-L2040) is an asynchronous entry point that does not collect, so any thread may call it at any time.
+   It [fails with `E_FAIL`](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L1916-L1978) for an address that the code manager knows no method for and for a method without metadata, and with `CORPROF_E_NOT_YET_AVAILABLE` before the collector is initialized.
+   `GetFunctionFromIP2` and [GetFunctionFromIP3](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L6199-L6241) also give the ReJIT identifier, and the third gives methods without metadata; both are synchronous entry points.
+2. The lookup [finds the range of code that holds the address and asks the code manager of that range](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/jitinterface.cpp#L15216-L15250).
+   What protects it from the removal of that range [depends on the calling thread](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/codeman.cpp#L906-L943).
+   A thread in cooperative mode and the thread that has suspended the runtime take no lock.
+   Any other thread of the runtime takes the reader lock of the code manager.
+   A thread that the runtime has no thread of its own for takes no lock either, and the lookup then [proceeds as if the reader lock were held](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/codeman.cpp#L5133-L5150).
+3. The code of a collectible assembly is [removed while the runtime is suspended](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/loaderallocator.cpp#L632-L656), [under the writer lock](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/codeman.cpp#L5590-L5622), which [waits until there is no reader](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/codeman.cpp#L674-L707).
+   A thread in cooperative mode is stopped before the removal, a thread with the reader lock is waited for, and the thread that suspended the runtime is the only one that can remove anything.
+   A thread that the runtime has no thread for is neither stopped nor waited for.
+4. The address is not checked against the code that is there.
+   For compiled code, the code manager [finds the method header that precedes the address](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/codeman.cpp#L4417-L4470) in the map of the heap and reads it.
+   For a precompiled image, it finds the runtime function that precedes the address and [steps back through the table](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/codeman.cpp#L6683-L6771) until it finds one that starts a method, with no lower bound on the step.
+5. [GetCurrentThreadID](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.cpp#L1857-L1898) fails with `CORPROF_E_NOT_MANAGED_THREAD` on a thread that the runtime has [no thread of its own for](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/vm/proftoeeinterfaceimpl.inl#L119-L123), and on a thread of the collector.
+
+Item 4 was observed.
+Before the SDK read the size of a stack in bytes, the stacks of the samples were eight times too long, and the words after the frames were whatever the sampling thread had left on its stack.
+The example looked each of them up.
+The process ended without a word in 6 of 21 runs on .NET 10.0.16 and 11.0.1 on Windows x64, and in none of the runs that looked up frames only.
+
+`EventPipeContext::function_at` is therefore the only lookup that the SDK offers, and it is narrow in three ways.
+
+- It takes a frame of the stack of the delivered event, by index, and not an address.
+  Only the SDK makes an `EventStack`, from what the runtime delivered, and the stack cannot outlive its callback, so the runtime is asked only about an address that it found on a stack that it had just walked.
+- It checks that the calling thread is a thread of the runtime with the function of item 5, and returns `Error::InvalidState` if not, because of items 2 and 3.
+  The check refuses a thread of the collector that would have been safe.
+- It exists on the context of a delivered event and nowhere else.
+  A lookup from a thread of the profiler would be the case that item 3 leaves unprotected, and an address that was kept from an earlier callback is no longer known to be in code.
+
+It holds the operation gate for both native calls, which take no lock on the sampling thread and call nothing of the profiler.
+It uses the first function of item 1, so it gives no function for a dynamic method.
+
+A lookup lengthens the suspension by the time that it takes, so the example keeps the answer for each address.
+An answer that is kept outlives the code that it is of.
+That is wrong only for code that is unloaded and whose memory is used again, and then it names the wrong function and reads nothing.
+
+The names of the functions cannot be asked for from the callback of a sample: reading metadata takes locks that a stopped thread can hold.
+The example records the name of each function when it is compiled, in `jit_compilation_started`, and joins the two by identifier at shutdown.
+A function that was never compiled in view of the profiler, such as precompiled framework code, has an identifier and no name.
+
 ## Dynamic attach evidence
 
 At pinned runtime revision `db819c2bdb5aa4c2efc4de8d935de245dd100e36`:

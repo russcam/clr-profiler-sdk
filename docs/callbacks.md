@@ -25,7 +25,7 @@ Event masks themselves can incur substantial runtime overhead.
 | ModuleContext | Method metadata within the delivered loaded module | Successful ModuleLoadFinished |
 | ObjectContext | Delivered object's size/class snapshot, stack snapshot, handle creation, the object of a handle | ObjectAllocated or ExceptionThrown only |
 | RejitContext | Current method metadata and replacement IL | GetReJITParameters only |
-| EventPipeContext | Name of the delivered or created provider | EventPipeEventDelivered or EventPipeProviderCreated only |
+| EventPipeContext | Name of the delivered or created provider, the function of a frame of the stack of the delivered event | EventPipeEventDelivered or EventPipeProviderCreated only |
 | FunctionContext | Metadata of the function that is being compiled and of its module | `map_function` only |
 
 Contexts cannot be sent to other threads or retained.
@@ -82,6 +82,7 @@ The session is started in `initialize`, for the reason that a provider is create
 The runtime calls `Profiler::event_pipe_event_delivered` for each event, on the thread that writes the event and before the write returns.
 The `EventPipeEventDelivered` value borrows what the event carries: the provider, the number and version of the event, its description, its values, its activities, the thread that it is about and a stack, if the writer gave one.
 The runtime does not walk the stack of the writing thread for the session of a profiler, as it does for a session that keeps a buffer: the stack is empty unless the writer supplies one, which only the runtime's sample profiler does.
+The stack is an `EventStack`, which only the SDK makes, and `frames()` gives its instruction pointers; see [thread sampling](#thread-sampling).
 `payload()` gives an `EventPayload`, a cursor that reads the values in the layout of the table above and checks every read against the bytes that are left; `description()` gives one over the description, which starts with the number and the name of the event.
 The reader of an event has to know its fields: nothing in the values says what they are.
 
@@ -152,6 +153,57 @@ A sample has no stack.
 The runtime walks the stack for the sessions of tools such as `dotnet-trace` and not for the session of a profiler.
 
 The runtime stops the session when the process exits, before it calls `shutdown`.
+
+## Thread sampling
+
+The runtime has a sampler of its own, which a session switches on.
+About once a millisecond a thread of the runtime suspends the runtime, walks the stack of every managed thread, and reports each thread that has a managed frame.
+`ThreadSampling` holds what a session asks for and reads the samples, in the way that `AllocationSampling` does.
+
+```rust,ignore
+fn initialize(context: &ProfilerContext<'_>) -> Result<Self> {
+    context.start_event_pipe_session(&[ThreadSampling::SAMPLES])?;
+    Ok(Self { sampling: ThreadSampling::new(), counts: Mutex::default() })
+}
+
+fn event_pipe_event_delivered(
+    &self,
+    context: &EventPipeContext<'_>,
+    event: EventPipeEventDelivered<'_>,
+) -> Result {
+    let Some(sample) = self.sampling.sample(context, &event)? else {
+        return Ok(());
+    };
+    if sample.kind == ThreadSampleKind::MANAGED
+        && let Some(function) = context.function_at(sample.stack, 0)?
+    {
+        // Only this thread and the thread that shuts down take the lock.
+        *self.counts.lock().unwrap().entry(function).or_default() += 1;
+    }
+    Ok(())
+}
+```
+
+A `ThreadSample` has the sampled thread, its stack and what the thread was doing: `ThreadSampleKind::MANAGED` for a thread that was running managed code, and `EXTERNAL` for one that was in native code or waiting.
+A thread is sampled whether it runs or waits, so the samples say where threads are.
+The samples of the first kind are the ones to count when the question is where the processor went.
+
+The stack is the instruction pointers of the managed frames, innermost first, up to 100 of them.
+`EventPipeContext::function_at` gives the function of a frame as a `FunctionId`, or `None` for a frame of a dynamic method or of a stub of the runtime.
+It takes a frame of the delivered stack and not an address, and it works only inside the callback and on a thread of the runtime.
+The runtime protects the lookup from the unloading of code only there, and it does not check an address before it reads the code around it; see the [safety model](safety.md#code-lookup-evidence).
+A lookup lengthens the suspension, so keep the answer for each address.
+
+The callback of a sample runs on the sampling thread, inside the suspension, and every managed thread waits for it.
+Count, and write to memory of the profiler's own.
+Do not wait for a managed thread, do not take a lock that a thread can hold while it runs managed code or calls the runtime, do not read metadata, and do not ask the runtime for anything that suspends it or collects.
+
+A function has no name there.
+Record the names when functions are compiled, in `jit_compilation_started`, and join them to the samples by identifier, as the [cpu-sampling example](../examples/cpu-sampling-profiler/src/lib.rs) does.
+A function that was never compiled in view of the profiler, such as precompiled framework code, has an identifier and no name.
+
+The interval is the runtime's and cannot be set, and the runtime stops the session when the process exits, before it calls `shutdown`.
+[Decision 0007](decisions/0007-cpu-sampling.md) compares this with sampling by `DoStackSnapshot` and with sampling outside the process.
 
 ## Dynamic attach
 
@@ -347,4 +399,4 @@ This handshake is part of that example's safety contract; do not transplant it u
 A production implementation needs a module-lifetime and shutdown strategy, with separate handling of ReJITError callbacks.
 A successful request does not prove every method was recompiled.
 
-Asynchronous stack walking is currently a low-level research area, not a safe high-level capability.
+Walking the stack of another thread is not a safe capability of the SDK; see [stack snapshots and CPU profiling](cpu-sampling.md).

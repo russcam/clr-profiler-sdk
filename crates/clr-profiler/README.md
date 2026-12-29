@@ -93,6 +93,7 @@ An `ObjectHandle`, made by `ObjectContext::create_handle`, is the value to keep 
 An `EventPipeEvent`, defined during `initialize`, is kept in the same way and writes an event of the profiler's own EventPipe provider from any callback or thread.
 An EventPipe session, started during `initialize`, delivers the events of the providers that it names to `event_pipe_event_delivered`.
 `AllocationSampling` reads the allocation samples of the runtime from such a session, with an estimate of the bytes that each sample stands for.
+`ThreadSampling` reads the stacks that the runtime's own sampler takes of every managed thread, and `EventPipeContext::function_at` gives the function of a frame.
 A profiler that implements `initialize_for_attach` can also be loaded into a process that is already running, where it may ask for the events of `EventMask::ALLOWED_AFTER_ATTACH`.
 A `DetachRequester`, taken during initialization, asks the runtime to unload the profiler while the process runs on, which ends with `detach_succeeded`.
 `ProfilerContext::set_enter_leave_hooks` has compiled code call `function_enter`, `function_leave` and `function_tail_call`, for the functions that `map_function` selects.
