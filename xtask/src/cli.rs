@@ -11,7 +11,7 @@ use std::path::PathBuf;
     bin_name = "cargo xtask",
     version,
     about = "CLR profiler SDK maintainer workflows",
-    after_help = "CLR tasks build prerequisites unless --skip-build is given. Reports stay in artifacts/.\nSafety tools and git-cliff must be installed separately. SDK consumers do not require xtask."
+    after_help = "CLR tasks build prerequisites unless --skip-build is given. Reports stay in artifacts/.\nSafety and coverage tools and git-cliff must be installed separately. SDK consumers do not require xtask."
 )]
 pub(crate) struct Cli {
     #[command(subcommand)]
@@ -60,6 +60,8 @@ pub(crate) enum Task {
     Fuzz(FuzzArgs),
     /// Run dependency auditing, Miri and fuzzing with explicitly installed tools.
     Safety(SafetyArgs),
+    /// Report line and branch coverage of the IL crate tests and the SDK unit tests.
+    Coverage,
     /// Set the SDK version, refresh Cargo.lock and regenerate CHANGELOG.md with git-cliff.
     PrepareRelease(ReleaseArgs),
 }

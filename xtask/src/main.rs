@@ -8,6 +8,7 @@ mod bindings;
 mod cli;
 mod clr;
 mod comparator;
+mod coverage;
 mod generate;
 mod headers;
 mod native;
@@ -62,6 +63,7 @@ fn dispatch(cli: Cli) -> Result<()> {
         Task::Bench(args) => bench::run(root, &args),
         Task::Fuzz(args) => safety::fuzz(root, &args),
         Task::Safety(args) => safety::check(root, &args),
+        Task::Coverage => coverage::run(root),
         Task::PrepareRelease(args) => release::prepare(root, &args),
     }
 }

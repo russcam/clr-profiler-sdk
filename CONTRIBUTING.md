@@ -27,6 +27,7 @@ Optional tools for specific checks:
 
 - Windows x64 or ARM64 with MSVC for the native ABI probes (`cargo xtask test-abi`) and export checks (`cargo xtask test-exports`).
 - A nightly toolchain with Miri, [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) and [cargo-audit](https://github.com/rustsec/rustsec/tree/main/cargo-audit) for `cargo xtask safety` and `cargo xtask fuzz`.
+- A nightly toolchain with the `llvm-tools` component and [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) for `cargo xtask coverage`.
 
 All maintainer workflows are Rust programs run through `cargo xtask`; no Python, PowerShell or shell scripts are required.
 Run `cargo xtask --help` to list them, and see the [development guide](docs/development.md) for details.

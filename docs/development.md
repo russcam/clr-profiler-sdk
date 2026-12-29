@@ -65,6 +65,7 @@ Help and version exit with code 0, usage errors with code 2, and workflow failur
 | `bench` | Run randomized process-level benchmarks |
 | `fuzz` | Seed the corpus and run libFuzzer |
 | `safety` | Run cargo-audit, Miri and fuzzing with explicitly installed tools |
+| `coverage` | Report line and branch coverage of the IL crate tests and the SDK unit tests |
 | `prepare-release <VERSION>` | Bump versions and regenerate the changelog for a release |
 
 Reports and child-process output are written under `artifacts/`, including when a step fails.
@@ -182,6 +183,29 @@ cargo install cargo-audit --locked
   The Miri runs take a few minutes in total.
 
 Fuzz and Miri builds use `artifacts/safety-target`.
+
+## Coverage
+
+`cargo xtask coverage` measures which lines and branches of the SDK crates the IL crate tests and the SDK unit tests run.
+It needs [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) and the nightly toolchain with the `llvm-tools` component, because branch coverage is not available on stable Rust.
+Install them explicitly; the task never installs software, and says what is missing when it cannot run:
+
+```sh
+rustup toolchain install nightly --profile minimal --component llvm-tools
+cargo install cargo-llvm-cov --locked
+```
+
+The task prints one row per source file and a total, and writes its reports to `artifacts/coverage`:
+
+- `summary.json` is the `llvm-cov` summary, with line and branch counts and percentages for every file.
+- `summary.md` is the printed table as Markdown, which CI adds to the job summary.
+- `lcov.info` has the line and branch data for editors and other tools.
+
+Generated source files, which carry an `@generated` marker in their header, are left out of the reports.
+The CLR integration tests are not measured: they run the SDK inside a CLR process, which the task does not instrument.
+Coverage is reported and never gated on a percentage.
+A threshold on shared CI runners adds noise, and the number does not say which missed branches matter; read the report for the file you are changing.
+Coverage builds use `artifacts/coverage-target`.
 
 ## Managed test fixtures
 

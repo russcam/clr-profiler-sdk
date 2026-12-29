@@ -215,6 +215,39 @@ jobs:
             artifacts/safety/*.json
           if-no-files-found: ignore
 
+  coverage:
+    name: Coverage report
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.MSRV }}
+      # The coverage task builds with the pinned toolchain and measures with `cargo +nightly`.
+      - name: Install nightly with llvm-tools
+        run: rustup toolchain install nightly --profile minimal --component llvm-tools
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        with:
+          tool: cargo-llvm-cov
+      # Reported, not gated: the task fails only when the tests or the tools do.
+      - name: Line and branch coverage
+        run: cargo xtask coverage
+      - name: Add the table to the job summary
+        run: cat artifacts/coverage/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: coverage-reports
+          path: |
+            artifacts/coverage/summary.json
+            artifacts/coverage/summary.md
+            artifacts/coverage/lcov.info
+            artifacts/coverage/*.log
+          if-no-files-found: ignore
+
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest

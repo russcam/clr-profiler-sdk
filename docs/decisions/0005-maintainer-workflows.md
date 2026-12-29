@@ -18,7 +18,7 @@ All maintainer workflows are subcommands of the `xtask` crate, run with `cargo x
   `--check` compares staged output without writing source files, so CI can detect drift.
 - CLR integration assertions are Rust code that compares profiler output with independent managed oracles (reflection and `System.Reflection.Metadata`).
 - External processes run with bounded timeouts and their output is saved under `artifacts/`, even on failure.
-- Optional tools such as Miri, cargo-fuzz and cargo-audit are installed explicitly by the maintainer; tasks never install software.
+- Optional tools such as Miri, cargo-fuzz, cargo-audit and cargo-llvm-cov are installed explicitly by the maintainer; tasks never install software.
 
 `xtask` is not published, and its dependencies never enter the SDK crates' dependency graphs.
 Normal SDK consumers do not build it.

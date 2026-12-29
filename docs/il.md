@@ -89,4 +89,5 @@ The relocation tests apply each edit to the editor and to the model, which must 
 They cover chains of short branches in which widening one pushes the next out of range, forward and backward, for every short branch form at its exact limit; switches with no cases, with cases before, after and at the switch, and with a large table; insertion at every boundary of catch, filter, finally and fault regions, nested and adjacent regions, and small clause fields that outgrow their width; and every insertion point, removal, replacement and inserted branch in the 15 compiler-produced bodies.
 Fuzzing exercises malformed bodies and signatures, and edits every body the editor accepts with a script taken from the input, compared with the same model after each step.
 These tests validate structure; they do not prove that a transformation preserves program meaning.
-Branch coverage, automatic max-stack inference and ILVerify-based differential testing are not implemented.
+`cargo xtask coverage` reports the line and branch coverage of these tests; see the [development guide](development.md#coverage).
+Automatic max-stack inference and ILVerify-based differential testing are not implemented.

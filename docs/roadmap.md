@@ -28,7 +28,7 @@ Discuss larger items in an issue before starting.
 
 - Checked block insertion, branch retargeting, switch and exception-region editing with explicit policies for incoming targets and region membership.
 - A checked stack budget for inserted probes, before general signature-aware stack analysis.
-- Branch coverage and ILVerify-based differential testing.
+- ILVerify-based differential testing.
 
 ## Managed assembly loading
 
