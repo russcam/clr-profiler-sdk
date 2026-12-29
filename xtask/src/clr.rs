@@ -172,23 +172,34 @@ impl Config {
         if name != ATTACHED {
             return p::checked(cmd, log, seconds);
         }
-        let request = |library: PathBuf| attach::Request {
+        let request = |library: &Path, data: &[u8]| attach::Request {
             clsid: CLSID.into(),
-            library,
-            data: attach::CLIENT_DATA.to_vec(),
+            library: library.to_owned(),
+            data: data.to_vec(),
             timeout: Duration::from_secs(10),
         };
-        let request = match mode {
-            "unattached" => None,
-            // A profiler that was written only for startup.
-            "refused" => Some(request(self::library(&self.target, STARTUP_ONLY))),
-            _ => Some(request(library.to_owned())),
+        // The fixture is ready for a profiler twice.
+        let requests = match mode {
+            "unattached" => Vec::new(),
+            // A profiler that was written only for startup, both times.
+            "refused" => {
+                let startup_only = self::library(&self.target, STARTUP_ONLY);
+                vec![request(&startup_only, attach::STAY_DATA); 2]
+            }
+            // The first profiler detaches and the second stays.
+            _ => vec![
+                request(library, attach::DETACH_DATA),
+                request(library, attach::STAY_DATA),
+            ],
         };
-        let (status, output, answer) = p::run_attached(cmd, log, seconds, request)?;
-        if let Some(answer) = answer.filter(|answer| *answer != 0 && mode == "success") {
+        let (status, output, answers) = p::run_attached(cmd, log, seconds, requests)?;
+        if let Some(answer) = answers
+            .iter()
+            .find(|answer| **answer != 0 && mode == "success")
+        {
             return Err(format!(
                 "the runtime did not attach {name}: {answer:#010x}, {}; see {}",
-                attach::describe(answer),
+                attach::describe(*answer),
                 log.display()
             )
             .into());

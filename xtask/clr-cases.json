@@ -110,11 +110,17 @@
     "AttachFixture",
     [],
     [
-      "ATTACH_READY pid=[1-9]\\d*",
-      "SDK_INITIALIZED runtime=\\S+ attached=true data=\"attach-profiler fixture\" startup_only_refused=true session=true",
+      "ATTACH_READY pid=[1-9]\\d* round=2",
+      "SDK_INITIALIZED runtime=\\S+ attached=true detach_after=Some\\(5\\) startup_only_refused=true session=true",
+      "SDK_INITIALIZED runtime=\\S+ attached=true detach_after=None startup_only_refused=true session=true",
       "SDK_ATTACH_COMPLETE",
       "ATTACH_RESPONSE hresult=0x00000000",
-      "ATTACH_FIXTURE before=3 after=5 allocated=20000000 profiler_libraries=1",
+      "SDK_DETACH_REQUESTED stopped=Some\\(Ok\\(\\(\\)\\)\\) requested=Ok\\(\\(\\)\\)",
+      "SDK_DETACHED exceptions=[1-9]\\d* markers=5 attach_completions=1 samples=[1-9]\\d*",
+      "SDK_RELEASED",
+      "ATTACH_UNLOADED profiler_libraries=\\d",
+      "ATTACH_ROUND round=2 after=5 allocated=20000000 profiler_libraries=1",
+      "ATTACH_FIXTURE before=3 rounds=2",
       "SDK_SHUTDOWN exceptions=[1-9]\\d* markers=5 attach_completions=1 samples=[1-9]\\d*"
     ]
   ],

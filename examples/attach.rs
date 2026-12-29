@@ -17,13 +17,25 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// What the fixture of the attach example prints, followed by its process id, when
-/// it is ready for a profiler; it then waits for a line on its standard input.
+/// What the fixture of the attach example prints, followed by its process id, each
+/// time that it is ready for a profiler; it then waits to be told to go on.
 pub(crate) const READY: &str = "ATTACH_READY pid=";
 /// What the driver prints after the runtime has answered, followed by the status.
 pub(crate) const RESPONSE: &str = "ATTACH_RESPONSE hresult=";
-/// What the launcher and the harness send to the profiler with the request.
-pub(crate) const CLIENT_DATA: &[u8] = b"attach-profiler fixture";
+/// What the attach example prints when the runtime has released it after a detach,
+/// which the runtime follows by unloading its library.
+pub(crate) const RELEASED: &str = "SDK_RELEASED";
+/// What the fixture prints when it has waited, on request, for the library of a
+/// released profiler to be unloaded.
+pub(crate) const UNLOADED: &str = "ATTACH_UNLOADED";
+/// What the fixture is told: to wait for an unload and say so, and to go on.
+const WAIT_FOR_UNLOAD: &[u8] = b"unloaded\n";
+const GO: &[u8] = b"go\n";
+/// The data of a request that the attach example answers by asking to be detached
+/// when it has seen the marker exceptions of one round of its fixture.
+pub(crate) const DETACH_DATA: &[u8] = b"detach-after-markers=5";
+/// The data of a request that leaves the attach example loaded until the process exits.
+pub(crate) const STAY_DATA: &[u8] = b"";
 
 const MAGIC: &[u8; 14] = b"DOTNET_IPC_V1\0";
 /// Magic, the size of the whole message in 16 bits, the command set, the command
@@ -214,61 +226,103 @@ pub(crate) fn describe(status: u32) -> &'static str {
     }
 }
 
-/// Copy what `child` prints to `output`, and when it says that it is ready, attach
-/// `request` (if there is one) and let the child go on.
+/// Copy what `child` prints to `output`, and each time that it says that it is
+/// ready, attach the next of `requests`, if one is left, and let the child go on.
+///
+/// A profiler that an earlier request attached has to be gone first: the driver
+/// waits until the profiler says that the runtime has released it, and has the
+/// child wait for its library to be unloaded, before it asks again. A request
+/// whose profiler stays is therefore the last one.
 ///
 /// The child must have been started with its standard input and output piped. The
 /// thread ends when the child closes its output, and returns the status that the
-/// runtime answered with, if a request was made. When the request cannot be made
-/// the child is not let go: it sees the end of its input.
+/// runtime answered each request with. When a request cannot be made the child is
+/// not let go: it sees the end of its input.
 ///
-/// The answer is printed where the copy had got to when it came, so what the
+/// An answer is printed where the copy had got to when it came, so what the
 /// profiler printed while it was attached can follow it. What the child prints
 /// after it is let go always follows both.
+///
+/// `attach` makes a request of process `pid`; it is [`attach`] outside tests.
 pub(crate) fn drive(
     child: &mut Child,
-    request: Option<Request>,
+    requests: Vec<Request>,
     mut output: impl Write + Send + 'static,
-) -> io::Result<JoinHandle<io::Result<Option<u32>>>> {
+    attach: impl Fn(u32, &Request) -> io::Result<u32> + Send + 'static,
+) -> io::Result<JoinHandle<io::Result<Vec<u32>>>> {
+    /// Where the child is: at work, ready and waiting, or asked about an unload.
+    enum Child {
+        Working,
+        Ready(u32),
+        Unloading(u32),
+    }
     let missing = || io::Error::other("the child was not started with piped input and output");
     let stdout = child.stdout.take().ok_or_else(missing)?;
     let mut stdin = Some(child.stdin.take().ok_or_else(missing)?);
     Ok(thread::spawn(move || {
-        let mut status = None;
+        let mut requests = requests.into_iter();
+        let mut answers = Vec::new();
         let mut failure = None;
+        let mut state = Child::Working;
+        // Whether a profiler that the driver attached is loaded, and whether one has
+        // been released since the child was last let go.
+        let (mut loaded, mut released) = (false, false);
         for line in BufReader::new(stdout).split(b'\n') {
             let mut line = line?;
             line.push(b'\n');
             output.write_all(&line)?;
             output.flush()?;
             let text = String::from_utf8_lossy(&line);
-            let Some(pid) = text.strip_prefix(READY) else {
+            if text.starts_with(RELEASED) {
+                released = loaded;
+                loaded = false;
+            } else if let Some(pid) = text.strip_prefix(READY) {
+                match pid.split_whitespace().next().unwrap_or("").parse() {
+                    Ok(pid) => state = Child::Ready(pid),
+                    Err(error) => {
+                        failure = Some(invalid(format!("unreadable process id: {error}")));
+                        stdin = None;
+                    }
+                }
+            } else if let (true, Child::Unloading(pid)) = (text.starts_with(UNLOADED), &state) {
+                state = Child::Ready(*pid);
+            }
+            let (Child::Ready(pid), false, Some(tell)) = (&state, loaded, stdin.as_mut()) else {
                 continue;
             };
-            let Some(mut release) = stdin.take() else {
+            let pid = *pid;
+            if released {
+                released = false;
+                state = Child::Unloading(pid);
+                tell.write_all(WAIT_FOR_UNLOAD)?;
+                tell.flush()?;
                 continue;
-            };
-            let attached = pid
-                .trim()
-                .parse::<u32>()
-                .map_err(|error| invalid(format!("unreadable process id: {error}")))
-                .and_then(|pid| request.as_ref().map(|r| attach(pid, r)).transpose());
-            match attached {
+            }
+            state = Child::Working;
+            match requests
+                .next()
+                .map(|request| attach(pid, &request))
+                .transpose()
+            {
                 Ok(answer) => {
                     if let Some(answer) = answer {
                         writeln!(output, "{RESPONSE}0x{answer:08X}")?;
                         output.flush()?;
+                        answers.push(answer);
+                        loaded = answer == 0;
                     }
-                    status = answer;
-                    release.write_all(b"go\n")?;
-                    release.flush()?;
+                    tell.write_all(GO)?;
+                    tell.flush()?;
                 }
                 // Dropping the input ends the child's wait; keep copying what it
                 // prints so that it is not blocked on a full pipe.
-                Err(error) => failure = Some(error),
+                Err(error) => {
+                    failure = Some(error);
+                    stdin = None;
+                }
             }
         }
-        failure.map_or(Ok(status), Err)
+        failure.map_or(Ok(answers), Err)
     }))
 }
 

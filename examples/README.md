@@ -13,6 +13,7 @@ The launcher builds that package's native shared library, builds the appropriate
 It streams build and profiler/application output and returns the managed process's exit code.
 No manual environment-variable setup is needed.
 For `attach-profiler` the launcher starts the fixture without a profiler, waits until it says that it is ready, and asks its runtime over the diagnostics port to load the library, as `dotnet-trace` would.
+It does so twice: the first profiler detaches when it has seen the exceptions of a round, and the second is attached once the first has been unloaded.
 Building a profiler on its own with `cargo build -p <name> --release` also works.
 
 Requirements: the pinned Rust toolchain, the platform's native linker, a .NET SDK able to build `net10.0`, and a CoreCLR runtime of matching architecture on `PATH`.
@@ -27,7 +28,7 @@ See [compatibility](../docs/compatibility.md) for tested platforms.
 | `allocation-profiler` | Allocation count and byte aggregation |
 | `handle-profiler` | Objects held by weak, strong and pinned handles across collections, then released from a profiler thread |
 | `allocation-sampling-profiler` | Bytes allocated by two marker types, estimated from the runtime's randomized allocation samples or, with `CLR_ALLOCATION_SAMPLING_TICKS=1`, from its allocation ticks |
-| `attach-profiler` | A profiler loaded into a fixture that is already running: the exceptions thrown and the allocations sampled after the attach, and none of what came before |
+| `attach-profiler` | A profiler loaded into a fixture that is already running: the exceptions thrown and the allocations sampled after the attach, and none of what came before; a detach on request, and a second attach to the same process |
 | `eventpipe-profiler` | Events of an application event source read through an EventPipe session, and events of the profiler's own provider read back by the fixture as a tool would |
 | `gc-profiler` | GC generations, collection counts and timing |
 | `exception-profiler` | Exception callbacks and type resolution |

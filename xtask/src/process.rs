@@ -58,17 +58,29 @@ fn wait(child: &mut Child, description: &str, log: &Path, seconds: u64) -> Resul
     }
 }
 
-/// Run a fixture that waits for a profiler: when it says that it is ready, ask its
-/// runtime to attach `request`, if there is one, and let it go on.
+/// Run a fixture that waits for a profiler: each time that it says that it is
+/// ready, ask its runtime to attach the next of `requests`, if one is left, and let
+/// it go on; see [`attach::drive`].
 ///
-/// The log holds what the fixture and the profiler print, and the answer of the
-/// runtime, which is also returned. A fixture that is never ready has no answer.
+/// The log holds what the fixture and the profilers print, and the answers of the
+/// runtime, which are also returned. A fixture that is never ready has none.
 pub(crate) fn run_attached(
     cmd: &mut Command,
     log: &Path,
     seconds: u64,
-    request: Option<attach::Request>,
-) -> Result<(ExitStatus, String, Option<u32>)> {
+    requests: Vec<attach::Request>,
+) -> Result<(ExitStatus, String, Vec<u32>)> {
+    drive(cmd, log, seconds, requests, attach::attach)
+}
+
+/// [`run_attached`] with the function that makes a request, which a test replaces.
+fn drive(
+    cmd: &mut Command,
+    log: &Path,
+    seconds: u64,
+    requests: Vec<attach::Request>,
+    attach: impl Fn(u32, &attach::Request) -> std::io::Result<u32> + Send + 'static,
+) -> Result<(ExitStatus, String, Vec<u32>)> {
     fs::create_dir_all(log.parent().ok_or("log needs a parent")?)?;
     let file = File::create(log)?;
     cmd.stdin(Stdio::piped())
@@ -83,16 +95,16 @@ pub(crate) fn run_attached(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("cannot start {description}: {e}"))?;
-    let driver = attach::drive(&mut child, request, file)?;
+    let driver = attach::drive(&mut child, requests, file, attach)?;
     // Ending the child closes its output, which ends the driver.
     let status = wait(&mut child, &description, log, seconds);
     let answer = driver
         .join()
         .map_err(|_| "the attach driver panicked")?
         .map_err(|error| format!("cannot attach to {description}: {error}"));
-    let (status, answer) = (status?, answer?);
+    let (status, answers) = (status?, answer?);
     let output = String::from_utf8_lossy(&fs::read(log)?).replace("\r\n", "\n");
-    Ok((status, output, answer))
+    Ok((status, output, answers))
 }
 
 /// Start the child as a process-group leader so `kill_tree` reaches descendants.
@@ -238,55 +250,131 @@ pub(crate) mod tests {
                 std::process::exit(7);
             }
             Ok("sleep") => thread::sleep(Duration::from_secs(30)),
-            // A fixture that waits to be let go, as the fixture of the attach example
-            // does. No runtime is in this process, so no request can be answered.
-            Ok("ready") => {
+            // A fixture that is ready twice and waits to be let go each time, as the
+            // fixture of the attach example does, with what a profiler that detaches
+            // in between prints. No runtime is in this process.
+            Ok("rounds") => {
+                let told = |round: u32| {
+                    let mut line = String::new();
+                    if std::io::stdin().read_line(&mut line).unwrap() == 0 {
+                        println!("round={round} abandoned");
+                        std::process::exit(3);
+                    }
+                    println!("round={round} told={}", line.trim());
+                    line.trim().to_owned()
+                };
                 println!("before");
-                println!("{}{}", attach::READY, std::process::id());
-                let mut line = String::new();
-                let read = std::io::stdin().read_line(&mut line).unwrap();
-                println!("released={} line={}", read != 0, line.trim());
-                std::process::exit(if read == 0 { 3 } else { 0 });
+                println!("{}{} round=1", attach::READY, std::process::id());
+                told(1);
+                // The fixture is ready again before the first profiler is gone.
+                println!("{}{} round=2", attach::READY, std::process::id());
+                println!("{}", attach::RELEASED);
+                while told(2) == "unloaded" {
+                    println!("{} profiler_libraries=0", attach::UNLOADED);
+                }
+                std::process::exit(0);
             }
             _ => {}
         }
     }
 
+    fn request(data: &[u8]) -> attach::Request {
+        attach::Request {
+            clsid: "{B74E3B42-182D-4E43-89C0-37E954B81820}".into(),
+            library: "profiler.dll".into(),
+            data: data.to_vec(),
+            timeout: Duration::from_secs(1),
+        }
+    }
+
+    /// Where each of `needles` is in `output`, which has them in this order.
+    fn in_order(output: &str, needles: &[&str]) {
+        let mut from = 0;
+        for needle in needles {
+            let found = output[from..].find(needle);
+            from += found.unwrap_or_else(|| panic!("{needle:?} is not after the rest:\n{output}"));
+        }
+    }
+
     #[test]
-    fn a_waiting_fixture_is_let_go_only_when_its_request_was_made() {
+    fn a_fixture_is_let_go_when_each_request_was_made_and_the_last_profiler_is_gone() {
+        use std::sync::{Arc, Mutex};
         let scratch = Scratch::new(&std::env::temp_dir()).unwrap();
         let log = scratch.path().join("attach.log");
-        // Without a request the fixture is let go as soon as it is ready.
-        let (status, output, answer) = run_attached(&mut child("ready"), &log, 10, None).unwrap();
+        let requests = || vec![request(attach::DETACH_DATA), request(attach::STAY_DATA)];
+
+        // The runtime attaches both. The second request waits until the first
+        // profiler has been released and the fixture has seen its library go.
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&asked);
+        let attached = move |pid: u32, request: &attach::Request| {
+            record.lock().unwrap().push((pid, request.data.clone()));
+            Ok(0)
+        };
+        let (status, output, answers) =
+            drive(&mut child("rounds"), &log, 10, requests(), attached).unwrap();
         assert_eq!(status.code(), Some(0), "{output}");
-        assert_eq!(answer, None);
-        let ready = output.find(attach::READY).unwrap();
-        assert!(output.find("before").unwrap() < ready, "{output}");
-        assert!(
-            output.find("released=true line=go").unwrap() > ready,
-            "{output}"
+        assert_eq!(answers, [0, 0]);
+        let ok = format!("{}0x00000000", attach::RESPONSE);
+        in_order(
+            &output,
+            &[
+                "before",
+                "round=1\n",
+                &ok,
+                "round=1 told=go",
+                "round=2\n",
+                attach::RELEASED,
+                "round=2 told=unloaded",
+                attach::UNLOADED,
+                &ok,
+                "round=2 told=go",
+            ],
         );
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[0].0, asked[1].0);
+        assert_eq!(asked[0].1, attach::DETACH_DATA);
+        assert_eq!(asked[1].1, attach::STAY_DATA);
+
+        // A profiler that the runtime turns away is not waited for.
+        let refused = |_: u32, _: &attach::Request| Ok(0x8013_1368);
+        let (status, output, answers) =
+            drive(&mut child("rounds"), &log, 10, requests(), refused).unwrap();
+        assert_eq!(status.code(), Some(0), "{output}");
+        assert_eq!(answers, [0x8013_1368, 0x8013_1368]);
+        let no = format!("{}0x80131368", attach::RESPONSE);
+        in_order(&output, &[&no, "round=1 told=go", &no, "round=2 told=go"]);
+        assert!(!output.contains("told=unloaded"), "{output}");
+
+        // Without a request the fixture is let go as soon as it is ready.
+        let (status, output, answers) =
+            run_attached(&mut child("rounds"), &log, 10, Vec::new()).unwrap();
+        assert_eq!(status.code(), Some(0), "{output}");
+        assert!(answers.is_empty());
+        in_order(&output, &["round=1 told=go", "round=2 told=go"]);
         assert!(!output.contains(attach::RESPONSE), "{output}");
+        assert!(!output.contains("told=unloaded"), "{output}");
 
         // A request that cannot be made is an error, and the fixture is not let go:
         // it sees the end of its input instead.
-        let request = attach::Request {
+        let unreadable = attach::Request {
             clsid: "not a class id".into(),
-            library: "profiler.dll".into(),
-            data: attach::CLIENT_DATA.to_vec(),
-            timeout: Duration::from_secs(1),
+            ..request(attach::STAY_DATA)
         };
-        let error = run_attached(&mut child("ready"), &log, 10, Some(request)).unwrap_err();
+        let error = run_attached(&mut child("rounds"), &log, 10, vec![unreadable]).unwrap_err();
         assert!(error.to_string().contains("is not a class id"), "{error}");
         let output = fs::read_to_string(&log).unwrap();
-        assert!(output.contains("released=false"), "{output}");
+        assert!(output.contains("round=1 abandoned"), "{output}");
 
         // A fixture that never gets ready has no answer, and one that never ends is
         // ended with its driver.
-        let (status, _, answer) = run_attached(&mut child("output"), &log, 10, None).unwrap();
-        assert_eq!((status.code(), answer), (Some(7), None));
+        let (status, _, answers) =
+            run_attached(&mut child("output"), &log, 10, requests()).unwrap();
+        assert_eq!(status.code(), Some(7));
+        assert!(answers.is_empty());
         let started = Instant::now();
-        let error = run_attached(&mut child("sleep"), &log, 1, None).unwrap_err();
+        let error = run_attached(&mut child("sleep"), &log, 1, requests()).unwrap_err();
         assert!(error.to_string().contains("timed out"));
         assert!(started.elapsed() < Duration::from_secs(10));
     }

@@ -938,35 +938,50 @@ fn counts(line: &str, name: &str, separator: char) -> Check<Vec<u64>> {
 /// What the runtime of the attach fixture was asked for.
 #[derive(Clone, Copy, PartialEq)]
 enum Attach {
-    /// The attach example, which the runtime loads.
+    /// The attach example twice: one that detaches, then one that stays.
     Loaded,
     /// Nothing: the fixture runs without a profiler.
     NotAsked,
-    /// A profiler that does not attach, which the runtime turns away.
+    /// A profiler that does not attach, which the runtime turns away each time.
     Refused,
 }
 
-/// Dynamic attach: the fixture throws some marker exceptions, says that it is ready,
-/// waits, throws some more and allocates. The driver asks the runtime for a profiler
-/// in between and prints the answer. An attached profiler sees exactly the exceptions
-/// that were thrown after it was attached, and samples of what was allocated after;
-/// a fixture without one runs as it does alone. The fixture counts the profiler
-/// libraries in its process at its end: one that is attached, and none that the
-/// runtime turned away, whose library Windows unloads.
+/// Dynamic attach and detach: the fixture throws some marker exceptions, and then
+/// twice says that it is ready, waits, allocates and throws some more. The driver
+/// asks the runtime for a profiler each time that the fixture is ready, and prints
+/// the answer.
 ///
-/// The fixture allocates 20 MB after the attach and the runtime samples once in
-/// every 100 KB on average, so some 200 samples are expected and none is not a
-/// matter of chance.
+/// The first profiler is asked to detach when it has seen the exceptions of a round.
+/// It sees exactly those, and samples of what was allocated before them, stops its
+/// session, asks to be detached, is told that it is, and is released. The fixture
+/// then waits for its library to be unloaded, which Windows does at once. The second
+/// profiler is attached to the same process after that, sees exactly the exceptions
+/// of the second round and stays until the fixture exits.
+///
+/// A fixture without a profiler, and one whose runtime turns the profiler away, run
+/// as the fixture does alone.
+///
+/// The fixture allocates 20 MB in each round and the runtime samples once in every
+/// 100 KB on average, so some 200 samples are expected and none is not a matter of
+/// chance.
 fn attach(output: &str, mode: Attach) -> Check {
-    let line = |prefix: &str| -> Check<(usize, &str)> {
-        let mut found = output
+    const ROUNDS: usize = 2;
+    let all = |prefix: &str| -> Vec<(usize, &str)> {
+        output
             .lines()
             .enumerate()
-            .filter(|(_, line)| line.starts_with(prefix));
-        match (found.next(), found.next()) {
-            (Some(line), None) => Ok(line),
-            _ => Err(format!("expected exactly one {prefix} line")),
-        }
+            .filter(|(_, line)| line.starts_with(prefix))
+            .collect()
+    };
+    let exactly = |prefix: &str, count: usize| -> Check<Vec<(usize, &str)>> {
+        let found = all(prefix);
+        ensure(found.len() == count, || {
+            format!(
+                "expected exactly {count} {prefix} lines, not {}",
+                found.len()
+            )
+        })?;
+        Ok(found)
     };
     let number = |line: &str, name: &str| -> Check<u64> {
         match counts(line, name, ',')?[..] {
@@ -975,93 +990,175 @@ fn attach(output: &str, mode: Attach) -> Check {
         }
     };
     let says = |line: &str, field: &str| line.split(' ').any(|part| part == field);
-    let (ready, _) = line(crate::attach::READY)?;
-    let (finished, fixture) = line("ATTACH_FIXTURE ")?;
-    let (before, after) = (number(fixture, "before")?, number(fixture, "after")?);
-    ensure(before > 0 && after > 0 && ready < finished, || {
-        format!("the fixture did not throw before and after it was ready: {fixture:?}")
-    })?;
-    let (allocated, libraries) = (
-        number(fixture, "allocated")?,
-        number(fixture, "profiler_libraries")?,
-    );
-    ensure(allocated >= 10_000_000, || {
-        format!("the fixture allocated too little to be sampled: {fixture:?}")
-    })?;
-    if mode == Attach::NotAsked {
-        absent(output, crate::attach::RESPONSE)?;
-        absent(output, "SDK_")?;
-        return ensure(libraries == 0, || {
-            format!("a profiler library is loaded without a request: {fixture:?}")
-        });
-    }
+    let ascending = |lines: &[usize]| lines.windows(2).all(|pair| pair[0] < pair[1]);
 
-    // The runtime answers while the fixture waits.
-    let (answered, answer) = line(crate::attach::RESPONSE)?;
-    ensure(ready < answered && answered < finished, || {
-        "the runtime did not answer while the fixture waited".into()
-    })?;
-    if mode == Attach::Refused {
-        // CORPROF_E_PROFILER_NOT_ATTACHABLE, and nothing of the profiler ran.
-        ensure(says(answer, "hresult=0x80131368"), || {
-            format!("the runtime did not turn the profiler away as not attachable: {answer:?}")
-        })?;
+    // The fixture: ready, then at work, twice.
+    let ready = exactly(crate::attach::READY, ROUNDS)?;
+    let rounds = exactly("ATTACH_ROUND ", ROUNDS)?;
+    let (finished, fixture) = exactly("ATTACH_FIXTURE ", 1)?[0];
+    ensure(
+        number(fixture, "before")? > 0 && number(fixture, "rounds")? == ROUNDS as u64,
+        || format!("the fixture did not throw first and then run its rounds: {fixture:?}"),
+    )?;
+    ensure(
+        ascending(&[ready[0].0, rounds[0].0, ready[1].0, rounds[1].0, finished]),
+        || "the fixture was not ready before each of its rounds".into(),
+    )?;
+    let mut after = 0;
+    let mut libraries = Vec::new();
+    for (index, (_, round)) in rounds.iter().enumerate() {
+        ensure(
+            says(ready[index].1, &format!("round={}", index + 1))
+                && says(round, &format!("round={}", index + 1)),
+            || format!("the rounds of the fixture are out of order: {round:?}"),
+        )?;
+        after = number(round, "after")?;
+        ensure(
+            after > 0 && number(round, "allocated")? >= 10_000_000,
+            || format!("the fixture threw or allocated too little in a round: {round:?}"),
+        )?;
+        libraries.push(number(round, "profiler_libraries")?);
+    }
+    let answers = all(crate::attach::RESPONSE);
+    if mode != Attach::Loaded {
+        // Nothing of a profiler ran, and the fixture never waited for an unload.
         absent(output, "SDK_")?;
+        absent(output, crate::attach::UNLOADED)?;
+        if mode == Attach::NotAsked {
+            ensure(answers.is_empty(), || {
+                "the runtime answered a request that was not made".to_owned()
+            })?;
+            return ensure(libraries == [0, 0], || {
+                format!("a profiler library is loaded without a request: {libraries:?}")
+            });
+        }
+        // CORPROF_E_PROFILER_NOT_ATTACHABLE, each time while the fixture waited.
+        ensure(
+            answers.len() == ROUNDS
+                && answers
+                    .iter()
+                    .all(|(_, answer)| says(answer, "hresult=0x80131368")),
+            || format!("the runtime did not turn the profiler away as not attachable: {answers:?}"),
+        )?;
+        ensure(
+            ascending(&[
+                ready[0].0,
+                answers[0].0,
+                rounds[0].0,
+                ready[1].0,
+                answers[1].0,
+                rounds[1].0,
+            ]),
+            || "the runtime did not answer while the fixture waited".into(),
+        )?;
         // Windows unloads the library at once; elsewhere it may stay mapped.
-        return ensure(libraries == 0 || (!cfg!(windows) && libraries == 1), || {
-            format!("the library of the profiler that was turned away stayed: {fixture:?}")
-        });
+        return ensure(
+            libraries
+                .iter()
+                .all(|count| *count == 0 || (!cfg!(windows) && *count == 1)),
+            || format!("the library of the profiler that was turned away stayed: {libraries:?}"),
+        );
     }
-    ensure(says(answer, "hresult=0x00000000"), || {
-        format!("the runtime did not attach the profiler: {answer:?}")
+
+    // The runtime attached both profilers while the fixture waited.
+    ensure(
+        answers.len() == ROUNDS
+            && answers
+                .iter()
+                .all(|(_, answer)| says(answer, "hresult=0x00000000")),
+        || format!("the runtime did not attach both profilers: {answers:?}"),
+    )?;
+    ensure(
+        ascending(&[
+            ready[0].0,
+            answers[0].0,
+            rounds[0].0,
+            ready[1].0,
+            answers[1].0,
+            rounds[1].0,
+        ]),
+        || "the runtime did not answer while the fixture waited".into(),
+    )?;
+
+    // Each profiler was created for attach and told that the attach was complete
+    // before the fixture went on. The fixture is let go only after the runtime has
+    // answered, so the runtime answered after it told the profiler. The line of an
+    // answer is where the driver had read to when the answer came, which can be
+    // before what the profiler had printed by then.
+    let initialized = exactly("SDK_INITIALIZED ", ROUNDS)?;
+    let completed = exactly("SDK_ATTACH_COMPLETE", ROUNDS)?;
+    let (requested, request) = exactly("SDK_DETACH_REQUESTED ", 1)?[0];
+    let (detached, first) = exactly("SDK_DETACHED ", 1)?[0];
+    let (released, _) = exactly(crate::attach::RELEASED, 1)?[0];
+    let (unloaded, unload) = exactly(crate::attach::UNLOADED, 1)?[0];
+    let (stopped, second) = exactly("SDK_SHUTDOWN ", 1)?[0];
+    for ((_, profiler), detach_after) in initialized.iter().zip([
+        format!("detach_after=Some({after})"),
+        "detach_after=None".to_owned(),
+    ]) {
+        ensure(
+            says(profiler, "attached=true")
+                && says(profiler, &detach_after)
+                && says(profiler, "startup_only_refused=true")
+                && says(profiler, "session=true"),
+            || format!("a profiler was not initialized for attach as asked: {profiler:?}"),
+        )?;
+    }
+    ensure(
+        ascending(&[ready[0].0, initialized[0].0, completed[0].0, rounds[0].0]),
+        || "the first profiler was not attached while the fixture waited".into(),
+    )?;
+
+    // The first profiler stopped its session and asked to be detached after the
+    // attach, the runtime told it and released it, and the fixture waited for the
+    // library to go, all before the second profiler was attached.
+    ensure(
+        says(request, "stopped=Some(Ok(()))") && says(request, "requested=Ok(())"),
+        || format!("the first profiler could not ask to be detached: {request:?}"),
+    )?;
+    ensure(
+        ascending(&[
+            completed[0].0,
+            requested,
+            detached,
+            released,
+            unloaded,
+            initialized[1].0,
+            completed[1].0,
+            rounds[1].0,
+            finished,
+            stopped,
+        ]) && ready[1].0 < unloaded,
+        || "the first profiler was not gone before the second was attached".into(),
+    )?;
+    let gone = number(unload, "profiler_libraries")?;
+    ensure(gone == 0 || (!cfg!(windows) && gone == 1), || {
+        format!("the library of the detached profiler stayed: {unload:?}")
+    })?;
+    ensure(libraries[1] == 1, || {
+        format!(
+            "the library of the second profiler is not loaded: {:?}",
+            rounds[1].1
+        )
     })?;
 
-    // The profiler was created for attach, with the data of the request, and was
-    // told that the attach was complete before the fixture went on. The fixture is
-    // let go only after the runtime has answered, so the runtime answered after it
-    // told the profiler. The line of the answer is where the driver had read to when
-    // the answer came, which can be before what the profiler had printed by then.
-    let (initialized, profiler) = line("SDK_INITIALIZED ")?;
-    let (completed, _) = line("SDK_ATTACH_COMPLETE")?;
-    let (stopped, shutdown) = line("SDK_SHUTDOWN ")?;
-    ensure(
-        ready < initialized
-            && initialized < completed
-            && completed < finished
-            && finished < stopped,
-        || "the profiler was not attached while the fixture waited".into(),
-    )?;
-    let data = format!(
-        "data={:?}",
-        String::from_utf8_lossy(crate::attach::CLIENT_DATA)
-    );
-    ensure(
-        says(profiler, "attached=true")
-            && profiler.contains(&data)
-            && says(profiler, "startup_only_refused=true")
-            && says(profiler, "session=true"),
-        || format!("the profiler was not initialized for attach: {profiler:?}"),
-    )?;
-    ensure(libraries == 1, || {
-        format!("the library of the attached profiler is not loaded: {fixture:?}")
-    })?;
-    // It saw what was thrown after it was attached and nothing of what came before.
-    let (markers, exceptions) = (
-        number(shutdown, "markers")?,
-        number(shutdown, "exceptions")?,
-    );
-    ensure(markers == after && exceptions >= markers, || {
-        format!("the profiler saw {markers} of the {after} exceptions thrown after attach")
-    })?;
-    ensure(number(shutdown, "attach_completions")? == 1, || {
-        format!("the attach was not completed exactly once: {shutdown:?}")
-    })?;
-    // The session that it started while it was attached delivered samples of what
-    // the fixture allocated afterwards: at most one for each 80 bytes.
-    let samples = number(shutdown, "samples")?;
-    ensure(samples > 0 && samples <= allocated / 80, || {
-        format!("the session of the attached profiler delivered {samples} samples")
-    })
+    // Each profiler saw the exceptions of its own round and nothing of what came
+    // before it was attached, completed its attach once, and was delivered samples
+    // of what its round allocated: at most one for each 80 bytes.
+    for (name, counts) in [("first", first), ("second", second)] {
+        let (markers, exceptions) = (number(counts, "markers")?, number(counts, "exceptions")?);
+        ensure(markers == after && exceptions >= markers, || {
+            format!("the {name} profiler saw {markers} of the {after} exceptions of its round")
+        })?;
+        ensure(number(counts, "attach_completions")? == 1, || {
+            format!("the attach of the {name} profiler was not completed exactly once")
+        })?;
+        let samples = number(counts, "samples")?;
+        ensure(samples > 0 && samples <= 20_000_000 / 80, || {
+            format!("the session of the {name} profiler delivered {samples} samples")
+        })?;
+    }
+    Ok(())
 }
 
 /// Allocation sampling: the fixture allocates a known number of objects of two types,
@@ -2552,125 +2649,209 @@ HANDLE_FIXTURE_RELEASED strong=0/4 pinned=0/4
 
     #[test]
     fn attach_sees_only_what_is_thrown_after_the_runtime_loaded_the_profiler() {
-        const FIXTURE: &str = "ATTACH_FIXTURE before=3 after=5 allocated=20000000";
         const ANSWER: &str = "ATTACH_RESPONSE hresult=0x00000000\n";
+        const INITIALIZED: &str = "SDK_INITIALIZED runtime=10.0.16 attached=true";
+        const WORK: &str = "after=5 allocated=20000000";
         let success = format!(
-            "ATTACH_READY pid=4242\n\
-             SDK_INITIALIZED runtime=10.0.16 attached=true data=\"attach-profiler fixture\" \
-             startup_only_refused=true session=true\n\
+            "ATTACH_READY pid=4242 round=1\n\
+             {INITIALIZED} detach_after=Some(5) startup_only_refused=true session=true\n\
              SDK_ATTACH_COMPLETE\n\
              {ANSWER}\
-             {FIXTURE} profiler_libraries=1\n\
-             SDK_SHUTDOWN exceptions=5 markers=5 attach_completions=1 samples=190\n"
+             SDK_DETACH_REQUESTED stopped=Some(Ok(())) requested=Ok(())\n\
+             ATTACH_ROUND round=1 {WORK} profiler_libraries=1\n\
+             ATTACH_READY pid=4242 round=2\n\
+             SDK_DETACHED exceptions=5 markers=5 attach_completions=1 samples=190\n\
+             SDK_RELEASED\n\
+             ATTACH_UNLOADED profiler_libraries=0\n\
+             {INITIALIZED} detach_after=None startup_only_refused=true session=true\n\
+             SDK_ATTACH_COMPLETE\n\
+             {ANSWER}\
+             ATTACH_ROUND round=2 {WORK} profiler_libraries=1\n\
+             ATTACH_FIXTURE before=3 rounds=2\n\
+             SDK_SHUTDOWN exceptions=6 markers=5 attach_completions=1 samples=201\n"
         );
         verify("attach-profiler", "success", &success).unwrap();
-        // The driver can print the answer before it has read what the profiler
-        // printed while the runtime attached it.
-        let early = success
-            .replace(ANSWER, "")
-            .replace("SDK_INITIALIZED", &format!("{ANSWER}SDK_INITIALIZED"));
+        // The driver can print an answer before it has read what the profiler printed
+        // while the runtime attached it, and the first profiler can ask to be detached
+        // after the fixture has said that its round is over.
+        let early = success.replacen(
+            &format!("SDK_ATTACH_COMPLETE\n{ANSWER}"),
+            &format!("{ANSWER}SDK_ATTACH_COMPLETE\n"),
+            1,
+        );
         assert_ne!(early, success);
         verify("attach-profiler", "success", &early).unwrap();
-        // Other exceptions than the markers of the fixture may be thrown.
-        let more = success.replace("exceptions=5", "exceptions=7");
-        verify("attach-profiler", "success", &more).unwrap();
+        let request = "SDK_DETACH_REQUESTED stopped=Some(Ok(())) requested=Ok(())\n";
+        let ready = "ATTACH_READY pid=4242 round=2\n";
+        let late = success
+            .replace(request, "")
+            .replace(ready, &format!("{ready}{request}"));
+        assert_ne!(late, success);
+        verify("attach-profiler", "success", &late).unwrap();
 
-        let late = format!("{FIXTURE} profiler_libraries=1\n{ANSWER}");
-        let unfinished = format!("{FIXTURE} profiler_libraries=1\nSDK_ATTACH_COMPLETE\n");
-        for (from, to, needle) in [
-            ("markers=5", "markers=8", "saw 8 of the 5"),
-            ("markers=5", "markers=4", "saw 4 of the 5"),
-            ("exceptions=5", "exceptions=4", "saw 5 of the 5"),
+        let unfinished = success
+            .replacen("SDK_ATTACH_COMPLETE\n", "", 1)
+            .replace("SDK_DETACHED", "SDK_ATTACH_COMPLETE\nSDK_DETACHED");
+        let not_gone = success
+            .replace("SDK_RELEASED\n", "")
+            .replace("ATTACH_FIXTURE", "SDK_RELEASED\nATTACH_FIXTURE");
+        for (changed, needle) in [
+            // What each profiler saw.
             (
-                "attach_completions=1",
-                "attach_completions=2",
-                "exactly once",
-            ),
-            ("samples=190", "samples=0", "delivered 0 samples"),
-            ("samples=190", "samples=900000", "delivered 900000 samples"),
-            (
-                "attached=true",
-                "attached=false",
-                "not initialized for attach",
+                success.replacen("markers=5", "markers=8", 1),
+                "first profiler saw 8 of the 5",
             ),
             (
-                "fixture\" startup",
-                "fixtures\" startup",
-                "not initialized for attach",
+                success.replace("exceptions=6 markers=5", "exceptions=6 markers=4"),
+                "second profiler saw 4",
             ),
             (
-                "refused=true",
-                "refused=false",
-                "not initialized for attach",
+                success.replace("exceptions=5", "exceptions=4"),
+                "first profiler saw 5 of the 5",
             ),
             (
-                "session=true",
-                "session=false",
-                "not initialized for attach",
+                success.replace("samples=190", "samples=0"),
+                "first profiler delivered 0 samples",
             ),
             (
-                "profiler_libraries=1",
-                "profiler_libraries=0",
-                "is not loaded",
+                success.replace("samples=201", "samples=900000"),
+                "second profiler delivered 900000",
             ),
             (
-                "allocated=20000000",
-                "allocated=2000",
-                "too little to be sampled",
+                success.replacen("attach_completions=1", "attach_completions=0", 1),
+                "first profiler was not completed",
             ),
-            ("0x00000000", "0x80131368", "did not attach"),
+            // How each profiler was loaded.
             (
-                "SDK_ATTACH_COMPLETE\n",
-                "",
-                "exactly one SDK_ATTACH_COMPLETE",
-            ),
-            (ANSWER, "", "exactly one ATTACH_RESPONSE"),
-            ("before=3", "before=0", "did not throw before and after"),
-            ("ATTACH_READY pid=4242\n", "", "exactly one ATTACH_READY"),
-            // The profiler has to be attached while the fixture waits.
-            (
-                &format!("{ANSWER}{FIXTURE} profiler_libraries=1\n"),
-                &late,
-                "did not answer while the fixture waited",
+                success.replacen("attached=true", "attached=false", 1),
+                "not initialized for attach as asked",
             ),
             (
-                &format!("SDK_ATTACH_COMPLETE\n{ANSWER}{FIXTURE} profiler_libraries=1\n"),
-                &format!("{ANSWER}{unfinished}"),
-                "not attached while the fixture waited",
+                success.replace("detach_after=Some(5)", "detach_after=None"),
+                "not initialized for attach as asked",
+            ),
+            (
+                success.replace("detach_after=None", "detach_after=Some(5)"),
+                "not initialized for attach as asked",
+            ),
+            (
+                success.replacen("refused=true", "refused=false", 1),
+                "not initialized for attach as asked",
+            ),
+            (
+                success.replace(
+                    "=None startup_only_refused=true session=true",
+                    "=None startup_only_refused=true session=false",
+                ),
+                "not initialized for attach as asked",
+            ),
+            (
+                success.replacen("0x00000000", "0x80131368", 1),
+                "did not attach both",
+            ),
+            (success.replacen(ANSWER, "", 1), "did not attach both"),
+            (
+                unfinished,
+                "first profiler was not attached while the fixture waited",
+            ),
+            // The detach.
+            (
+                success.replace("stopped=Some(Ok(()))", "stopped=Some(Err(Shutdown))"),
+                "could not ask to be detached",
+            ),
+            (
+                success.replace("requested=Ok(())", "requested=Err(Shutdown)"),
+                "could not ask to be detached",
+            ),
+            (
+                success.replace("SDK_DETACHED", "SDK_NOT_DETACHED"),
+                "exactly 1 SDK_DETACHED",
+            ),
+            (
+                success.replace("SDK_RELEASED\n", ""),
+                "exactly 1 SDK_RELEASED",
+            ),
+            (
+                success.replace("ATTACH_UNLOADED profiler_libraries=0\n", ""),
+                "exactly 1 ATTACH_UNLOADED",
+            ),
+            (
+                success.replace(
+                    "UNLOADED profiler_libraries=0",
+                    "UNLOADED profiler_libraries=2",
+                ),
+                "detached profiler stayed",
+            ),
+            (not_gone, "not gone before the second was attached"),
+            (
+                success.replace(
+                    "round=2 after=5 allocated=20000000 profiler_libraries=1",
+                    "round=2 after=5 allocated=20000000 profiler_libraries=0",
+                ),
+                "second profiler is not loaded",
+            ),
+            // The fixture.
+            (
+                success.replace("before=3", "before=0"),
+                "did not throw first",
+            ),
+            (
+                success.replace("rounds=2", "rounds=1"),
+                "did not throw first",
+            ),
+            (
+                success.replace("ATTACH_READY pid=4242 round=2\n", ""),
+                "exactly 2 ATTACH_READY",
+            ),
+            (
+                success.replace(
+                    "round=2 after=5 allocated=20000000",
+                    "round=2 after=5 allocated=2000",
+                ),
+                "too little in a round",
+            ),
+            (
+                success.replace("ATTACH_ROUND round=2", "ATTACH_ROUND round=3"),
+                "out of order",
             ),
         ] {
-            assert!(success.contains(from), "{from}");
-            let error =
-                verify("attach-profiler", "success", &success.replace(from, to)).expect_err(to);
-            assert!(error.contains(needle), "{to}: {error}");
+            assert_ne!(changed, success, "{needle}");
+            let error = verify("attach-profiler", "success", &changed).expect_err(needle);
+            assert!(error.contains(needle), "{needle}: {error}");
         }
 
         // Without a request there is no profiler, no library and no answer.
-        let alone = format!("ATTACH_READY pid=4242\n{FIXTURE} profiler_libraries=0\n");
+        let alone = format!(
+            "ATTACH_READY pid=4242 round=1\n\
+             ATTACH_ROUND round=1 {WORK} profiler_libraries=0\n\
+             ATTACH_READY pid=4242 round=2\n\
+             ATTACH_ROUND round=2 {WORK} profiler_libraries=0\n\
+             ATTACH_FIXTURE before=3 rounds=2\n"
+        );
         verify("attach-profiler", "unattached", &alone).unwrap();
         assert!(verify("attach-profiler", "unattached", &success).is_err());
         assert!(verify("attach-profiler", "success", &alone).is_err());
-        let loaded = alone.replace("libraries=0", "libraries=1");
+        let loaded = alone.replacen("libraries=0", "libraries=1", 1);
         assert!(verify("attach-profiler", "unattached", &loaded).is_err());
 
-        // A profiler that does not attach is turned away, and none of it runs.
-        let refused = format!(
-            "ATTACH_READY pid=4242\n\
-             ATTACH_RESPONSE hresult=0x80131368\n\
-             {FIXTURE} profiler_libraries=0\n"
-        );
+        // A profiler that does not attach is turned away each time, and none of it runs.
+        let no = "ATTACH_RESPONSE hresult=0x80131368\n";
+        let refused = alone.replace("ATTACH_ROUND", &format!("{no}ATTACH_ROUND"));
         verify("attach-profiler", "refused", &refused).unwrap();
         assert!(verify("attach-profiler", "refused", &alone).is_err());
         assert!(verify("attach-profiler", "refused", &success).is_err());
-        let failed = refused.replace("0x80131368", "0x80004005");
+        assert!(verify("attach-profiler", "unattached", &refused).is_err());
+        let failed = refused.replacen("0x80131368", "0x80004005", 1);
         assert!(
             verify("attach-profiler", "refused", &failed)
                 .unwrap_err()
                 .contains("not attachable")
         );
+        let once = refused.replacen(no, "", 1);
+        assert!(verify("attach-profiler", "refused", &once).is_err());
         let ran = refused.replace("ATTACH_FIXTURE", "SDK_INITIALIZED\nATTACH_FIXTURE");
         assert!(verify("attach-profiler", "refused", &ran).is_err());
-        let kept = refused.replace("libraries=0", "libraries=2");
+        let kept = refused.replacen("libraries=0", "libraries=2", 1);
         assert!(verify("attach-profiler", "refused", &kept).is_err());
     }
 

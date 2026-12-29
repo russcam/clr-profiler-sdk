@@ -128,7 +128,7 @@ fn run() -> Result<i32> {
             Builds the native DLL and required managed projects, then streams their output.\n\
             Profiler settings apply only to the managed child. Requires a .NET SDK and runtime.\n\
             attach-profiler starts its fixture without a profiler and asks the runtime to\n\
-            load the DLL once the fixture is running."
+            load the DLL once the fixture is running, twice: the first profiler detaches."
         );
         return Ok(0);
     };
@@ -248,23 +248,28 @@ fn run() -> Result<i32> {
     );
     if attaching {
         let mut child = child.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-        let request = attach::Request {
+        // The fixture is ready twice. The first profiler detaches when it has seen
+        // the exceptions of a round, and the second stays until the fixture exits.
+        let requests = [attach::DETACH_DATA, attach::STAY_DATA].map(|data| attach::Request {
             clsid: CLSID.into(),
-            library,
-            data: attach::CLIENT_DATA.to_vec(),
+            library: library.clone(),
+            data: data.to_vec(),
             timeout: Duration::from_secs(10),
-        };
-        let driver = attach::drive(&mut child, Some(request), io::stdout())?;
+        });
+        let driver = attach::drive(&mut child, requests.into(), io::stdout(), attach::attach)?;
         let status = child.wait()?;
-        return match driver.join().map_err(|_| "the attach driver panicked")?? {
-            Some(0) => Ok(status.code().unwrap_or(1)),
-            Some(answer) => Err(format!(
+        let answers = driver.join().map_err(|_| "the attach driver panicked")??;
+        if let Some(answer) = answers.iter().find(|answer| **answer != 0) {
+            return Err(format!(
                 "the runtime did not attach the profiler: {answer:#010x}, {}",
-                attach::describe(answer)
+                attach::describe(*answer)
             )
-            .into()),
-            None => Err("the fixture ended before it was ready for a profiler".into()),
-        };
+            .into());
+        }
+        if answers.len() != 2 {
+            return Err("the fixture ended before it was ready for each profiler".into());
+        }
+        return Ok(status.code().unwrap_or(1));
     }
     // Preserve the application's exit code, including deliberately failing fixtures.
     Ok(child.status()?.code().unwrap_or(1))
