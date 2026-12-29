@@ -21,6 +21,7 @@ mod safety;
 mod scaffold;
 #[path = "../../examples/support.rs"]
 mod support;
+mod verify_il;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 use clap::{CommandFactory, Parser};
@@ -58,6 +59,7 @@ fn dispatch(cli: Cli) -> Result<()> {
         Task::TestClr(args) => clr::test(root, &args),
         Task::TestExamples(args) => clr::examples(root, &args),
         Task::InspectIl(args) => clr::inspect(root, &args),
+        Task::VerifyIl(args) => verify_il::run(root, &args),
         Task::VerifyPackages(args) => packages::verify(root, &args),
         Task::NewProfiler(args) => scaffold::create(root, &args),
         Task::Bench(args) => bench::run(root, &args),

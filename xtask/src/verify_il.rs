@@ -1,0 +1,1116 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Russ Cam and contributors.
+
+//! ILVerify differential testing of rewritten method bodies.
+//!
+//! Every method body of a compiled fixture is rewritten with `MethodEditor`, patched
+//! into a copy of the assembly, verified with ILVerify and run. A method that verified
+//! before has to verify after, and the program has to print what it printed before.
+//! Two transformations are broken on purpose, one for each of those checks, to show that
+//! a broken body is noticed.
+use crate::{Result, cli::VerifyIlArgs, process as p, support};
+use clr_profiler_il::{
+    ControlFlow, CorExceptionFlag, Instruction, Label, Method, MethodEditor, Opcode, OpcodeKind,
+    Operand, Probe, Section, Signature, SingleByte, Token, decode_instructions,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+const FIXTURE: &str = "IlVerifyFixture";
+const TOOL: &str = "IlVerifyTool";
+/// The method that inserted probes call, and the line of output that counts its calls.
+const PROBE: &str = "IlVerifyFixture.Probes::Hit";
+const HITS: &str = "HITS=";
+
+type Edit =
+    fn(&Probes, &Shape, &mut MethodEditor) -> std::result::Result<(), clr_profiler_il::Error>;
+
+/// What a transformation has to do to the fixture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Expected {
+    /// Every method verifies as it did, and the program prints what it printed.
+    Holds,
+    /// A negative control for ILVerify: every method gains a verification error.
+    Unverifiable,
+    /// A negative control for the run: every method verifies as it did, and the program
+    /// does not print what it printed.
+    Misbehaves,
+}
+
+impl Expected {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Holds => "holds",
+            Self::Unverifiable => "unverifiable",
+            Self::Misbehaves => "misbehaves",
+        }
+    }
+}
+
+/// One way of rewriting a method body.
+struct Transformation {
+    name: &'static str,
+    about: &'static str,
+    edit: Edit,
+    /// Whether the rewritten bodies call the probe, which changes the count it prints.
+    calls_probe: bool,
+    expected: Expected,
+}
+
+/// Rewrites that keep what a method does, then the negative controls, which do not.
+/// Later editor features add their rewrites here.
+const CATALOGUE: [Transformation; 13] = [
+    Transformation {
+        name: "identity",
+        about: "parse and emit",
+        edit: |_, _, _| Ok(()),
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "nop-before",
+        about: "a nop before every instruction that it can go before",
+        edit: |_, shape, editor| {
+            for label in shape.insertable(editor) {
+                editor.insert_before(label, [Instruction::nop()])?;
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "nop-after",
+        about: "a nop after every instruction that it can go after",
+        edit: |_, shape, editor| {
+            for label in shape.appendable(editor) {
+                editor.insert_after(label, [Instruction::nop()])?;
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "padding",
+        about: "300 nops before every tenth such instruction, which widens short branches",
+        edit: |_, shape, editor| {
+            for label in shape.insertable(editor).into_iter().step_by(10) {
+                editor.insert_before(label, vec![Instruction::nop(); 300])?;
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "insert-remove",
+        about: "a nop before every such instruction, removed again",
+        edit: |_, shape, editor| {
+            let original: HashSet<_> = editor.labels().collect();
+            for label in shape.insertable(editor) {
+                editor.insert_before(label, [Instruction::nop()])?;
+            }
+            for label in editor.labels().collect::<Vec<_>>() {
+                if !original.contains(&label) {
+                    editor.remove(label)?;
+                }
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "pushes",
+        about: "ldnull; pop before every such instruction, as plain insertions",
+        edit: |_, shape, editor| {
+            for label in shape.insertable(editor) {
+                editor.insert_before(label, [Instruction::ldnull(), Instruction::pop()])?;
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "long-constants",
+        about: "every short int32 constant replaced by its four-byte form",
+        edit: |_, _, editor| {
+            for label in editor.labels().collect::<Vec<_>>() {
+                if let Some(value) = editor.instruction(label).and_then(short_constant) {
+                    editor.replace(label, Instruction::ldc_i4(value))?;
+                }
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "branches",
+        about: "a branch over nothing before every third instruction that is fallen into",
+        edit: |_, shape, editor| {
+            for label in shape.fallen_into(editor).into_iter().step_by(3) {
+                editor.insert_branch_before(label, Opcode::BR_S, label)?;
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "entry-probe",
+        about: "a call of the probe at entry",
+        edit: |probes, _, editor| {
+            let first = editor.labels().next().expect("a method has an instruction");
+            editor.insert_probe_before(first, &probes.call)
+        },
+        calls_probe: true,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "return-probe",
+        about: "a call of the probe before every ret",
+        edit: |probes, _, editor| {
+            for label in returns(editor) {
+                editor.insert_probe_before(label, &probes.call)?;
+            }
+            Ok(())
+        },
+        calls_probe: true,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "deep-probe",
+        about: "a probe three values deep at entry and before every ret",
+        edit: |probes, _, editor| {
+            let first = editor.labels().next().expect("a method has an instruction");
+            editor.insert_probe_before(first, &probes.deep)?;
+            for label in returns(editor) {
+                editor.insert_probe_before(label, &probes.deep)?;
+            }
+            Ok(())
+        },
+        calls_probe: true,
+        expected: Expected::Holds,
+    },
+    // No method verifies with a pop where the stack is empty.
+    Transformation {
+        name: "underflow",
+        about: "a pop at entry, where the stack is empty",
+        edit: |_, _, editor| {
+            let first = editor.labels().next().expect("a method has an instruction");
+            editor.insert_before(first, [Instruction::pop()])
+        },
+        calls_probe: false,
+        expected: Expected::Unverifiable,
+    },
+    // Another constant of the same type verifies and computes something else.
+    Transformation {
+        name: "wrong-constants",
+        about: "every short int32 constant replaced by the four-byte form of the next one",
+        edit: |_, _, editor| {
+            for label in editor.labels().collect::<Vec<_>>() {
+                if let Some(value) = editor.instruction(label).and_then(short_constant) {
+                    editor.replace(label, Instruction::ldc_i4(value + 1))?;
+                }
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Misbehaves,
+    },
+];
+
+/// The probes that the catalogue inserts.
+struct Probes {
+    call: Probe,
+    deep: Probe,
+}
+
+impl Probes {
+    /// Build the probes for the method `token` with the signature blob `signature`.
+    fn new(token: Token, signature: &[u8]) -> Result<Self> {
+        let Signature::Method(signature) = Signature::parse(signature)? else {
+            return Err("the probe has no method signature".into());
+        };
+        let call = Instruction::call(token);
+        Ok(Self {
+            call: Probe::builder().call(call.clone(), &signature)?.build()?,
+            deep: Probe::builder()
+                .instructions([
+                    Instruction::ldc_i4_1(),
+                    Instruction::ldc_i4_2(),
+                    Instruction::ldc_i4_3(),
+                    Instruction::add(),
+                    Instruction::add(),
+                    Instruction::pop(),
+                ])?
+                .call(call, &signature)?
+                .build()?,
+        })
+    }
+}
+
+/// Whether control goes from an instruction to the one after it.
+fn falls_through(instruction: &Instruction) -> bool {
+    match instruction.opcode.control_flow {
+        ControlFlow::Next | ControlFlow::Break | ControlFlow::CondBranch => true,
+        // `jmp` is a call in the opcode table and leaves the method.
+        ControlFlow::Call => instruction.opcode != Opcode::JMP,
+        ControlFlow::Return | ControlFlow::Branch | ControlFlow::Throw | ControlFlow::Meta => false,
+    }
+}
+
+/// Whether nothing can go between two adjacent instructions and leave the method as
+/// verifiable as it was.
+fn inseparable(before: &Instruction, after: &Instruction) -> bool {
+    let (before, after) = (before.opcode, after.opcode);
+    // A prefix qualifies the instruction after it, and the editor refuses to part them.
+    before.opcode_kind == OpcodeKind::Prefix
+        // A delegate is verifiable only when `ldftn; newobj` or `dup; ldvirtftn; newobj`
+        // makes it, with nothing in between.
+        || ((before == Opcode::LDFTN || before == Opcode::LDVIRTFTN) && after == Opcode::NEWOBJ)
+        || (before == Opcode::DUP && after == Opcode::LDVIRTFTN)
+}
+
+/// Where in a method body something can be inserted and leave it as valid as it was.
+///
+/// What is inserted between two instructions joins the exception regions of the first
+/// one. Where the first one does not fall through, nothing reaches what is inserted, and
+/// the JIT still refuses a body in which it falls out of a `try` block, a filter or a
+/// handler into what follows. ILVerify does not look at code that nothing reaches.
+struct Shape {
+    /// For each instruction, whether something can go between it and the one before.
+    gaps: Vec<bool>,
+    /// For each instruction, whether what is inserted before it runs when it does.
+    reached: Vec<bool>,
+}
+
+impl Shape {
+    /// Read the instructions and the exception regions of a method body.
+    fn new(body: &[u8]) -> Result<Self> {
+        let decoded = decode_instructions(body)?;
+        // The blocks of every clause: the protected block, the handler, and the filter,
+        // which ends where its handler starts.
+        let mut blocks = Vec::new();
+        let mut clause = |flag: CorExceptionFlag, offsets: [u32; 5]| {
+            let [
+                try_offset,
+                try_length,
+                handler_offset,
+                handler_length,
+                filter_offset,
+            ] = offsets;
+            blocks.push(try_offset..try_offset + try_length);
+            blocks.push(handler_offset..handler_offset + handler_length);
+            if flag.contains(CorExceptionFlag::COR_ILEXCEPTION_CLAUSE_FILTER) {
+                blocks.push(filter_offset..handler_offset);
+            }
+        };
+        for section in Method::parse(body)?.sections {
+            match section {
+                Section::FatSection(_, clauses) => {
+                    for c in clauses {
+                        clause(
+                            c.flag,
+                            [
+                                c.try_offset,
+                                c.try_length,
+                                c.handler_offset,
+                                c.handler_length,
+                                c.class_token_or_filter_offset,
+                            ],
+                        );
+                    }
+                }
+                Section::SmallSection(_, clauses) => {
+                    for c in clauses {
+                        clause(
+                            c.flag,
+                            [
+                                c.try_offset.into(),
+                                c.try_length.into(),
+                                c.handler_offset.into(),
+                                c.handler_length.into(),
+                                c.class_token_or_filter_offset,
+                            ],
+                        );
+                    }
+                }
+            }
+        }
+        let within = |offset: u32| -> Vec<usize> {
+            (0..blocks.len())
+                .filter(|&block| blocks[block].contains(&offset))
+                .collect()
+        };
+        let mut gaps = vec![true];
+        let mut reached = vec![true];
+        for pair in decoded.windows(2) {
+            let (before, after) = (&pair[0], &pair[1]);
+            let falls = falls_through(&before.instruction);
+            let parted = !inseparable(&before.instruction, &after.instruction);
+            gaps.push(parted && (falls || within(before.offset) == within(after.offset)));
+            reached.push(parted && falls);
+        }
+        Ok(Self { gaps, reached })
+    }
+
+    /// The labels of the instructions of a method as it was parsed, with their positions.
+    fn labels(&self, editor: &MethodEditor) -> Vec<(usize, Label)> {
+        let labels: Vec<_> = editor.labels().enumerate().collect();
+        assert_eq!(labels.len(), self.gaps.len(), "the method was edited");
+        labels
+    }
+
+    /// The instructions that something can be inserted before.
+    fn insertable(&self, editor: &MethodEditor) -> Vec<Label> {
+        let labels = self.labels(editor);
+        let kept = labels.iter().filter(|(index, _)| self.gaps[*index]);
+        kept.map(|(_, label)| *label).collect()
+    }
+
+    /// The instructions that something can be inserted after. Nothing can follow the
+    /// last one, which would then fall off the end of the method.
+    fn appendable(&self, editor: &MethodEditor) -> Vec<Label> {
+        let labels = self.labels(editor);
+        let kept = labels
+            .iter()
+            .filter(|(index, _)| self.gaps.get(index + 1) == Some(&true));
+        kept.map(|(_, label)| *label).collect()
+    }
+
+    /// The instructions that something can be inserted before and that control reaches
+    /// from the instruction before them, so that what is inserted there runs.
+    fn fallen_into(&self, editor: &MethodEditor) -> Vec<Label> {
+        let labels = self.labels(editor);
+        let kept = labels.iter().filter(|(index, _)| self.reached[*index]);
+        kept.map(|(_, label)| *label).collect()
+    }
+}
+
+fn returns(editor: &MethodEditor) -> Vec<Label> {
+    editor
+        .labels()
+        .filter(|label| editor.instruction(*label).map(|i| i.opcode) == Some(Opcode::RET))
+        .collect()
+}
+
+/// The value of `ldc.i4.m1` to `ldc.i4.8` and `ldc.i4.s`.
+fn short_constant(instruction: &Instruction) -> Option<i32> {
+    let opcode = instruction.opcode;
+    if opcode == Opcode::LDC_I4_S {
+        return match instruction.operand {
+            Operand::ShortInlineI(SingleByte::Signed(value)) => Some(i32::from(value)),
+            _ => None,
+        };
+    }
+    (-1..=8).find(|value| Instruction::load_int32(*value).opcode == opcode)
+}
+
+/// One method of the fixture, as the tool exported it.
+struct Exported {
+    token: String,
+    name: String,
+    signature: Vec<u8>,
+    body: Vec<u8>,
+}
+
+/// Read the tool's `methods.txt` (token, signature in hexadecimal, name) and the body
+/// that it wrote beside it for each method.
+fn exported(directory: &Path) -> Result<Vec<Exported>> {
+    let listing = fs::read_to_string(directory.join("methods.txt"))?;
+    listing
+        .lines()
+        .map(|line| {
+            let mut fields = line.splitn(3, ' ');
+            let (Some(token), Some(signature), Some(name)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                return Err(format!("malformed method line: {line}").into());
+            };
+            let signature = (0..signature.len())
+                .step_by(2)
+                .map(|at| {
+                    signature
+                        .get(at..at + 2)
+                        .and_then(|byte| u8::from_str_radix(byte, 16).ok())
+                        .ok_or_else(|| format!("malformed signature: {line}"))
+                })
+                .collect::<std::result::Result<_, _>>()?;
+            Ok(Exported {
+                token: token.into(),
+                name: name.into(),
+                signature,
+                body: fs::read(directory.join(format!("{token}.bin")))?,
+            })
+        })
+        .collect()
+}
+
+/// Read the tool's verification output: one JSON object a method, with its token and the
+/// codes of its verification errors.
+fn verified(output: &str) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    let mut results = BTreeMap::new();
+    for line in output.lines().filter(|line| line.starts_with('{')) {
+        let value: Value = serde_json::from_str(line)?;
+        let (Some(token), Some(errors)) = (value["token"].as_str(), value["errors"].as_array())
+        else {
+            return Err(format!("malformed verification line: {line}").into());
+        };
+        let errors = errors
+            .iter()
+            .filter_map(|code| code.as_str().map(String::from))
+            .collect();
+        results.insert(token.to_owned(), errors);
+    }
+    Ok(results)
+}
+
+/// The verification errors that each method has now and did not have before, by token.
+fn regressions(
+    baseline: &BTreeMap<String, BTreeSet<String>>,
+    current: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut found = BTreeMap::new();
+    for (token, before) in baseline {
+        let new: Vec<String> = match current.get(token) {
+            Some(after) => after.difference(before).cloned().collect(),
+            None => vec!["Missing".into()],
+        };
+        if !new.is_empty() {
+            found.insert(token.clone(), new);
+        }
+    }
+    found
+}
+
+/// What differs between the output of the fixture and of a rewritten copy, if anything.
+///
+/// The count of probe calls is the one line that may differ, and has to when the
+/// rewritten bodies call the probe.
+fn output_difference(before: &str, after: &str, calls_probe: bool) -> Option<String> {
+    let hits = |output: &str| {
+        output
+            .lines()
+            .find_map(|line| line.strip_prefix(HITS))
+            .and_then(|count| count.trim().parse::<u64>().ok())
+    };
+    let rest = |output: &str| -> Vec<String> {
+        output
+            .lines()
+            .filter(|line| !line.starts_with(HITS))
+            .map(String::from)
+            .collect()
+    };
+    let (expected, actual) = (rest(before), rest(after));
+    if let Some(line) =
+        (0..expected.len().max(actual.len())).find(|&line| expected.get(line) != actual.get(line))
+    {
+        return Some(format!(
+            "line {} is {:?}, not {:?}",
+            line + 1,
+            actual.get(line).map_or("missing", String::as_str),
+            expected.get(line).map_or("missing", String::as_str),
+        ));
+    }
+    match (hits(before), hits(after)) {
+        (Some(0), Some(count)) if (count > 0) == calls_probe => None,
+        (before, after) => Some(format!(
+            "the probe was called {after:?} times, from {before:?} in the original"
+        )),
+    }
+}
+
+/// The fixture, the tool and the runtime that they run on.
+struct Session<'a> {
+    root: &'a Path,
+    dotnet: &'a Path,
+    version: String,
+    out: PathBuf,
+}
+
+impl Session<'_> {
+    fn managed(&self, project: &str) -> PathBuf {
+        self.root.join(format!(
+            "tests/managed/{project}/bin/Release/net10.0/{project}.dll"
+        ))
+    }
+
+    /// Run the tool with `arguments`, and return what it printed.
+    fn tool(&self, log: &str, arguments: &[&Path]) -> Result<String> {
+        let mut command = p::command(self.dotnet, self.root);
+        command
+            .args(["--fx-version", &self.version])
+            .arg(self.managed(TOOL))
+            .args(arguments);
+        p::checked(&mut command, &self.out.join(log), 120)
+    }
+
+    /// Run a copy of the fixture, and return what it printed.
+    fn fixture(&self, log: &str, assembly: &Path) -> Result<String> {
+        let mut command = p::command(self.dotnet, self.root);
+        command.args(["--fx-version", &self.version]).arg(assembly);
+        p::checked(&mut command, &self.out.join(log), 120)
+    }
+}
+
+/// What one transformation did to the fixture.
+struct Outcome {
+    /// Methods that the editor refused to rewrite, with the error.
+    rejected: BTreeMap<String, String>,
+    /// Verification errors that each method gained.
+    regressions: BTreeMap<String, Vec<String>>,
+    /// How the output of the rewritten fixture differs, or why it did not run.
+    output: Option<String>,
+    /// How many bodies came out different from the originals.
+    changed: usize,
+}
+
+/// Rewrite every method with `transformation`, patch the bodies into a copy of the
+/// fixture, verify the copy and run it.
+fn apply(
+    session: &Session<'_>,
+    transformation: &Transformation,
+    methods: &[Exported],
+    probes: &Probes,
+    baseline: &BTreeMap<String, BTreeSet<String>>,
+    baseline_output: &str,
+) -> Result<Outcome> {
+    let name = transformation.name;
+    let bodies = session.out.join(name).join("bodies");
+    let application = session.out.join(name).join("app");
+    fs::create_dir_all(&bodies)?;
+    let fixture = session.managed(FIXTURE);
+    p::copy_tree(
+        fixture.parent().ok_or("fixture has no parent")?,
+        &application,
+    )?;
+
+    let mut rejected = BTreeMap::new();
+    let mut changed = 0;
+    for method in methods {
+        // A probe inside the method that probes call would call itself.
+        if transformation.calls_probe && method.name == PROBE {
+            continue;
+        }
+        let shape = Shape::new(&method.body)?;
+        let rewritten = MethodEditor::parse(&method.body).and_then(|mut editor| {
+            (transformation.edit)(probes, &shape, &mut editor)?;
+            editor.emit()
+        });
+        match rewritten {
+            Ok(body) => {
+                changed += usize::from(body != method.body);
+                fs::write(bodies.join(format!("{}.bin", method.token)), body)?;
+            }
+            Err(error) => {
+                rejected.insert(method.token.clone(), error.to_string());
+            }
+        }
+    }
+    let patched = application.join(format!("{FIXTURE}.dll"));
+    session.tool(
+        &format!("{name}-patch.log"),
+        &[Path::new("patch"), &fixture, &bodies, &patched],
+    )?;
+    let current = verified(&session.tool(
+        &format!("{name}-verify.log"),
+        &[Path::new("verify"), &patched],
+    )?)?;
+    // A body that does not verify may not run at all, which is not a second finding.
+    let regressions = regressions(baseline, &current);
+    let output = if regressions.is_empty() {
+        match session.fixture(&format!("{name}-run.log"), &patched) {
+            Ok(output) => output_difference(baseline_output, &output, transformation.calls_probe),
+            Err(error) => Some(format!("the rewritten fixture failed: {error}")),
+        }
+    } else {
+        None
+    };
+    Ok(Outcome {
+        rejected,
+        regressions,
+        output,
+        changed,
+    })
+}
+
+pub(crate) fn run(root: &Path, args: &VerifyIlArgs) -> Result<()> {
+    let dotnet = args.dotnet.as_path();
+    let installed = p::checked(
+        p::command(dotnet, root).arg("--list-runtimes"),
+        &root.join("artifacts/xtask/runtimes.log"),
+        30,
+    )?;
+    let version = support::select_runtime(&installed, &args.runtime)?;
+    let out = root.join(format!(
+        "artifacts/il-verify/{}-{version}",
+        std::env::consts::OS
+    ));
+    // Bodies and patched copies from an earlier run must not be mistaken for this one's.
+    if out.exists() {
+        fs::remove_dir_all(&out)?;
+    }
+    fs::create_dir_all(&out)?;
+    let session = Session {
+        root,
+        dotnet,
+        version,
+        out,
+    };
+    if !args.skip_build {
+        for project in [FIXTURE, TOOL] {
+            p::checked(
+                p::command(dotnet, root).args([
+                    "build",
+                    &format!("tests/managed/{project}"),
+                    "-c",
+                    "Release",
+                    "--nologo",
+                ]),
+                &session.out.join(format!("build-{project}.log")),
+                600,
+            )?;
+        }
+    }
+    let fixture = session.managed(FIXTURE);
+    for path in [&fixture, &session.managed(TOOL)] {
+        if !path.is_file() {
+            return Err(format!("missing {}; run without --skip-build", path.display()).into());
+        }
+    }
+
+    let original = session.out.join("original");
+    session.tool("export.log", &[Path::new("export"), &fixture, &original])?;
+    let methods = exported(&original)?;
+    let probe = methods
+        .iter()
+        .find(|method| method.name == PROBE)
+        .ok_or_else(|| format!("the fixture has no {PROBE}"))?;
+    let probes = Probes::new(
+        Token::from_raw(u32::from_str_radix(&probe.token, 16)?),
+        &probe.signature,
+    )?;
+    let baseline =
+        verified(&session.tool("original-verify.log", &[Path::new("verify"), &fixture])?)?;
+    if baseline.len() != methods.len() {
+        return Err(format!(
+            "{} methods were exported and {} verified",
+            methods.len(),
+            baseline.len()
+        )
+        .into());
+    }
+    let baseline_output = session.fixture("original-run.log", &fixture)?;
+    let verifiable = baseline.values().filter(|errors| errors.is_empty()).count();
+    println!(
+        "{FIXTURE} on .NET {}: {} methods, {verifiable} verifiable",
+        session.version,
+        methods.len()
+    );
+
+    let names: BTreeMap<&str, &str> = methods
+        .iter()
+        .map(|method| (method.token.as_str(), method.name.as_str()))
+        .collect();
+    let mut failures = Vec::new();
+    let mut report = Vec::new();
+    for transformation in &CATALOGUE {
+        let outcome = apply(
+            &session,
+            transformation,
+            &methods,
+            &probes,
+            &baseline,
+            &baseline_output,
+        )?;
+        let name = transformation.name;
+        let mut findings = Vec::new();
+        for (token, error) in &outcome.rejected {
+            let method = names[token.as_str()];
+            findings.push(format!("{name}: {method} was not rewritten: {error}"));
+        }
+        for (token, errors) in &outcome.regressions {
+            let method = names[token.as_str()];
+            findings.push(format!(
+                "{name}: {method} no longer verifies: {}",
+                errors.join(", ")
+            ));
+        }
+        if let Some(difference) = &outcome.output {
+            findings.push(format!("{name}: the output changed: {difference}"));
+        }
+        // With the flag, a control is held to the standard of the others, and fails.
+        let expected = if args.negative_control {
+            Expected::Holds
+        } else {
+            transformation.expected
+        };
+        let missed = match expected {
+            Expected::Holds => findings,
+            Expected::Unverifiable if outcome.regressions.len() == methods.len() => Vec::new(),
+            Expected::Unverifiable => vec![format!(
+                "{name}: ILVerify noticed {} of {} broken methods",
+                outcome.regressions.len(),
+                methods.len()
+            )],
+            Expected::Misbehaves if outcome.output.is_some() && findings.len() == 1 => Vec::new(),
+            Expected::Misbehaves => {
+                findings.push(format!("{name}: the run did not notice a changed program"));
+                findings
+            }
+        };
+        let passed = missed.is_empty();
+        failures.extend(missed);
+        println!(
+            "{} {name}{}: {} ({} of {} bodies changed)",
+            if passed { "PASS" } else { "FAIL" },
+            match transformation.expected {
+                Expected::Holds => "",
+                Expected::Unverifiable => " (negative control for ILVerify)",
+                Expected::Misbehaves => " (negative control for the run)",
+            },
+            transformation.about,
+            outcome.changed,
+            methods.len()
+        );
+        report.push(json!({
+            "name": name,
+            "about": transformation.about,
+            "expected": transformation.expected.name(),
+            "passed": passed,
+            "changed_bodies": outcome.changed,
+            "rejected": outcome.rejected,
+            "regressions": outcome.regressions,
+            "output": outcome.output,
+        }));
+    }
+    let methods_report: Vec<Value> = methods
+        .iter()
+        .map(|method| {
+            let changes: BTreeMap<&str, Value> = report
+                .iter()
+                .filter(|entry| entry["expected"] == Expected::Holds.name())
+                .map(|entry| {
+                    let name = entry["name"].as_str().unwrap_or_default();
+                    let gained = &entry["regressions"][&method.token];
+                    let rejected = &entry["rejected"][&method.token];
+                    let state = if !rejected.is_null() {
+                        json!({ "rejected": rejected })
+                    } else if !gained.is_null() {
+                        json!({ "gained": gained })
+                    } else {
+                        json!("unchanged")
+                    };
+                    (name, state)
+                })
+                .collect();
+            json!({
+                "token": method.token,
+                "name": method.name,
+                "errors": baseline[&method.token],
+                "verifiability": changes,
+            })
+        })
+        .collect();
+    let path = session.out.join("report.json");
+    fs::write(
+        &path,
+        serde_json::to_string_pretty(&json!({
+            "runtime": session.version,
+            "fixture": FIXTURE,
+            "methods": methods_report,
+            "transformations": report,
+        }))?,
+    )?;
+    println!("Report: {}", path.display());
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n").into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn results(entries: &[(&str, &[&str])]) -> BTreeMap<String, BTreeSet<String>> {
+        entries
+            .iter()
+            .map(|(token, errors)| {
+                (
+                    (*token).to_owned(),
+                    errors.iter().map(|code| (*code).to_owned()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn verification_lines_are_read_by_token() {
+        let output = "noise\n\
+            {\"token\":\"06000001\",\"name\":\"A::B\",\"errors\":[]}\n\
+            {\"token\":\"06000002\",\"name\":\"A::C\",\"errors\":[\"StackOverflow\",\"ReturnVoid\"]}\n";
+        assert_eq!(
+            verified(output).unwrap(),
+            results(&[
+                ("06000001", &[]),
+                ("06000002", &["ReturnVoid", "StackOverflow"])
+            ])
+        );
+        assert!(verified("{\"token\":1,\"errors\":[]}").is_err());
+        assert!(verified("{\"token\":\"06000001\"}").is_err());
+        assert!(verified("{not json").is_err());
+    }
+
+    #[test]
+    fn a_method_regresses_by_gaining_an_error_or_by_disappearing() {
+        let baseline = results(&[
+            ("06000001", &[]),
+            ("06000002", &["Unverifiable"]),
+            ("06000003", &[]),
+            ("06000004", &[]),
+        ]);
+        // The second method keeps the error it had and the third gains one.
+        let current = results(&[
+            ("06000001", &[]),
+            ("06000002", &["Unverifiable"]),
+            ("06000003", &["StackOverflow"]),
+        ]);
+        let found = regressions(&baseline, &current);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found["06000003"], ["StackOverflow"]);
+        assert_eq!(found["06000004"], ["Missing"]);
+        // An error that goes away is not a regression.
+        assert!(
+            regressions(
+                &baseline,
+                &results(&[
+                    ("06000001", &[]),
+                    ("06000002", &[]),
+                    ("06000003", &[]),
+                    ("06000004", &[]),
+                ])
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn output_may_differ_only_in_the_probe_count() {
+        let before = "A=1\nB=2\nHITS=0\n";
+        assert_eq!(output_difference(before, before, false), None);
+        assert_eq!(output_difference(before, "A=1\nB=2\nHITS=7\n", true), None);
+        // A probe that was never called, and one that was called when none was inserted.
+        assert!(output_difference(before, before, true).is_some());
+        assert!(output_difference(before, "A=1\nB=2\nHITS=7\n", false).is_some());
+        // A changed line, a missing line and a missing count.
+        let changed = output_difference(before, "A=1\nB=3\nHITS=0\n", false).unwrap();
+        assert!(
+            changed.contains("line 2") && changed.contains("B=3"),
+            "{changed}"
+        );
+        assert!(output_difference(before, "A=1\nHITS=0\n", false).is_some());
+        assert!(output_difference(before, "A=1\nB=2\n", false).is_some());
+    }
+
+    /// ldc.i4.1; ldc.i4.s 9; add; brtrue.s to the ret; volatile. ldsfld; pop; ret
+    fn body() -> Vec<u8> {
+        let code = [
+            0x17, 0x1f, 9, 0x58, 0x2d, 7, 0xfe, 0x13, 0x7e, 1, 0, 0, 4, 0x26, 0x2a,
+        ];
+        let mut body = vec![(u8::try_from(code.len()).unwrap() << 2) | 2];
+        body.extend(code);
+        body
+    }
+
+    #[test]
+    fn every_transformation_rewrites_a_body_that_parses_again() {
+        let probes = Probes::new(Token::from_raw(0x0600_0001), &[0, 0, 1]).unwrap();
+        let shape = Shape::new(&body()).unwrap();
+        let original = MethodEditor::parse(&body()).unwrap().emit().unwrap();
+        for transformation in &CATALOGUE {
+            let mut editor = MethodEditor::parse(&body()).unwrap();
+            (transformation.edit)(&probes, &shape, &mut editor).unwrap();
+            let emitted = editor.emit().unwrap();
+            let again = MethodEditor::parse(&emitted).unwrap();
+            let same = emitted == original;
+            let name = transformation.name;
+            // Only the first two leave the bytes as they were.
+            assert_eq!(same, matches!(name, "identity" | "insert-remove"), "{name}");
+            let calls = again
+                .labels()
+                .filter(|label| again.instruction(*label).map(|i| i.opcode) == Some(Opcode::CALL))
+                .count();
+            assert_eq!(calls > 0, transformation.calls_probe, "{name}");
+        }
+        let editor = MethodEditor::parse(&body()).unwrap();
+        assert_eq!(returns(&editor).len(), 1);
+        // The controls come last, one for each way of noticing.
+        let expected: Vec<_> = CATALOGUE.iter().map(|t| t.expected).collect();
+        let (holding, controls) = expected.split_at(expected.len() - 2);
+        assert!(holding.iter().all(|expected| *expected == Expected::Holds));
+        assert_eq!(controls, [Expected::Unverifiable, Expected::Misbehaves]);
+        let mut names: Vec<_> = CATALOGUE.iter().map(|t| t.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), CATALOGUE.len());
+    }
+
+    /// A tiny body of these instructions and a ret.
+    fn tiny(instructions: &[Instruction]) -> Vec<u8> {
+        let mut editor = MethodEditor::parse(&[(1 << 2) | 2, 0x2a]).unwrap();
+        let ret = editor.labels().next().unwrap();
+        editor
+            .insert_before(ret, instructions.iter().cloned())
+            .unwrap();
+        editor.emit().unwrap()
+    }
+
+    /// A fat body of this code and one small exception clause.
+    fn guarded(code: &[u8], clause: [u8; 12]) -> Vec<u8> {
+        let mut body = vec![0x0b, 0x30, 2, 0];
+        body.extend(u32::try_from(code.len()).unwrap().to_le_bytes());
+        body.extend([0; 4]);
+        body.extend(code);
+        body.resize(body.len().next_multiple_of(4), 0);
+        body.extend([1, 16, 0, 0]);
+        body.extend(clause);
+        body
+    }
+
+    /// The positions of the instructions that something can be inserted before, of those
+    /// that something can be inserted after, and of those where what is inserted runs.
+    fn places(body: &[u8]) -> [Vec<usize>; 3] {
+        let shape = Shape::new(body).unwrap();
+        let editor = MethodEditor::parse(body).unwrap();
+        let all: Vec<_> = editor.labels().collect();
+        [
+            shape.insertable(&editor),
+            shape.appendable(&editor),
+            shape.fallen_into(&editor),
+        ]
+        .map(|labels| {
+            labels
+                .iter()
+                .map(|label| all.iter().position(|other| other == label).unwrap())
+                .collect()
+        })
+    }
+
+    #[test]
+    fn nothing_is_inserted_where_it_would_change_what_verifies() {
+        let method = Token::from_raw(0x0600_0001);
+        // 0 ldnull, 1 ldftn, 2 newobj, 3 dup, 4 ldvirtftn, 5 newobj, 6 pop, 7 pop, 8 ret:
+        // the two ways of making a delegate stay whole.
+        let [before, after, reached] = places(&tiny(&[
+            Instruction::ldnull(),
+            Instruction::ldftn(method),
+            Instruction::newobj(method),
+            Instruction::dup(),
+            Instruction::ldvirtftn(method),
+            Instruction::newobj(method),
+            Instruction::pop(),
+            Instruction::pop(),
+        ]));
+        assert_eq!(before, [0, 1, 3, 6, 7, 8]);
+        assert_eq!(after, [0, 2, 5, 6, 7]);
+        assert_eq!(reached, before);
+
+        // 0 ldftn, 1 pop, 2 ldnull, 3 dup, 4 pop, 5 pop, 6 ret: a function pointer that
+        // makes no delegate and a dup that is not of a delegate's target can be parted
+        // from what follows them.
+        let [before, after, _] = places(&tiny(&[
+            Instruction::ldftn(method),
+            Instruction::pop(),
+            Instruction::ldnull(),
+            Instruction::dup(),
+            Instruction::pop(),
+            Instruction::pop(),
+        ]));
+        assert_eq!(before, [0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(after, [0, 1, 2, 3, 4, 5]);
+
+        // The body with a prefix: 4 is `volatile.` and 5 the `ldsfld` that it qualifies.
+        // 3 is a conditional branch, which falls through, and nothing follows the ret.
+        let [before, after, reached] = places(&body());
+        assert_eq!(before, [0, 1, 2, 3, 4, 6, 7]);
+        assert_eq!(after, [0, 1, 2, 3, 5, 6]);
+        assert_eq!(reached, before);
+    }
+
+    #[test]
+    fn nothing_is_inserted_where_it_would_fall_into_another_region() {
+        // 0 br.s to the ret, 1 ldnull, 2 throw, 3 ret, with no exception regions: what
+        // nothing reaches can still be inserted, and runs only where the instruction
+        // before falls through.
+        let mut jumps =
+            MethodEditor::parse(&tiny(&[Instruction::ldnull(), Instruction::throw()])).unwrap();
+        let labels: Vec<_> = jumps.labels().collect();
+        jumps
+            .insert_branch_before(labels[0], Opcode::BR_S, labels[2])
+            .unwrap();
+        let [before, after, reached] = places(&jumps.emit().unwrap());
+        assert_eq!(before, [0, 1, 2, 3]);
+        assert_eq!(after, [0, 1, 2]);
+        assert_eq!(reached, [0, 2]);
+
+        // try { 0 nop, 1 leave.s } catch { 2 pop, 3 leave.s } 4 ret
+        // Before the handler is the end of the protected block, and before the ret is the
+        // end of the handler: what is inserted there would fall out of them.
+        let caught = guarded(
+            &[0x00, 0xde, 3, 0x26, 0xde, 0, 0x2a],
+            [0, 0, 0, 0, 3, 3, 0, 3, 1, 0, 0, 1],
+        );
+        let [before, after, reached] = places(&caught);
+        assert_eq!(before, [0, 1, 3]);
+        assert_eq!(after, [0, 2]);
+        assert_eq!(reached, before);
+
+        // try { 0 nop, 1 leave.s } filter { 2 pop, 3 ldc.i4.0, 4 endfilter }
+        // { 5 pop, 6 leave.s } 7 ret
+        // The filter ends where its handler starts, so nothing goes after `endfilter`.
+        let filtered = guarded(
+            &[0x00, 0xde, 7, 0x26, 0x16, 0xfe, 0x11, 0x26, 0xde, 0, 0x2a],
+            [1, 0, 0, 0, 3, 7, 0, 3, 3, 0, 0, 0],
+        );
+        let [before, after, reached] = places(&filtered);
+        assert_eq!(before, [0, 1, 3, 4, 6]);
+        assert_eq!(after, [0, 2, 3, 5]);
+        assert_eq!(reached, before);
+
+        // The same clause in a fat section.
+        let mut fat = filtered[..24].to_vec();
+        fat.extend([0x41, 28, 0, 0]);
+        for field in [1u32, 0, 3, 7, 3, 3] {
+            fat.extend(field.to_le_bytes());
+        }
+        assert_eq!(places(&fat), places(&filtered));
+    }
+
+    #[test]
+    fn short_constants_have_their_values() {
+        for value in -1..=8 {
+            assert_eq!(short_constant(&Instruction::load_int32(value)), Some(value));
+        }
+        assert_eq!(short_constant(&Instruction::ldc_i4_s(-128)), Some(-128));
+        assert_eq!(short_constant(&Instruction::ldc_i4_s(127)), Some(127));
+        assert_eq!(short_constant(&Instruction::ldc_i4(5)), None);
+        assert_eq!(short_constant(&Instruction::nop()), None);
+    }
+
+    #[test]
+    fn a_probe_needs_a_method_signature() {
+        // A field signature, and a method that takes an argument the probe does not push.
+        assert!(Probes::new(Token::from_raw(0x0600_0001), &[6, 8]).is_err());
+        assert!(Probes::new(Token::from_raw(0x0600_0001), &[0, 1, 1, 8]).is_err());
+    }
+}

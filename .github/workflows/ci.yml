@@ -134,6 +134,13 @@ jobs:
         run: cargo xtask test-examples --runtime 11 --skip-build
       - name: Packaged crates in an independent consumer
         run: cargo xtask verify-packages --skip-build
+      # Verification of IL does not depend on the host, so one host runs it.
+      - name: ILVerify differential testing (.NET 10)
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo xtask verify-il --runtime 10
+      - name: ILVerify differential testing (.NET 11)
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo xtask verify-il --runtime 11 --skip-build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -146,6 +153,8 @@ jobs:
             artifacts/xtask/*.log
             artifacts/abi
             artifacts/linker-exports
+            artifacts/il-verify/*/report.json
+            artifacts/il-verify/*/*.log
           if-no-files-found: ignore
 
   docs-rs:

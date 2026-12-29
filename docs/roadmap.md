@@ -32,7 +32,6 @@ Discuss larger items in an issue before starting.
   The editor writes every clause in a fat section, which is valid and twelve bytes longer for each clause.
 - Signature-aware stack analysis, so that the stack bound is exact and covers edits that change control flow.
   The editor's bound is checked for probes and conservative for other edits, and the caller states it after an inserted branch or a removed `ret`.
-- ILVerify-based differential testing.
 
 ## Managed assembly loading
 

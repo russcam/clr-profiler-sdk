@@ -7,6 +7,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+# The IL transformations that `verify-il` applies to compiled method bodies.
+clr-profiler-il.workspace = true
 # Maintainer-only parsing, reports and scaffold identifiers; never SDK dependencies.
 regex = "1.13.2"
 serde_json = "1.0.154"

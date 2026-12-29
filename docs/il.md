@@ -161,4 +161,6 @@ Every instruction constructor is checked against the opcode table: it builds the
 Fuzzing exercises malformed bodies and signatures, and edits every body the editor accepts with a script taken from the input, compared with the same model after each step.
 These tests validate structure; they do not prove that a transformation preserves program meaning.
 `cargo xtask coverage` reports the line and branch coverage of these tests; see the [development guide](development.md#coverage).
-Exact max-stack inference from signatures and ILVerify-based differential testing are not implemented.
+`cargo xtask verify-il` goes further for a compiled program: it rewrites every method body with a catalogue of transformations, and requires ILVerify to accept every method that it accepted before and the program to print what it printed before; see the [development guide](development.md#ilverify-differential-testing).
+That is how the limits on [where inserted code is valid](#where-inserted-code-is-valid) were found.
+Exact max-stack inference from signatures is not implemented.

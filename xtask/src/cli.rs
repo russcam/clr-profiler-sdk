@@ -50,6 +50,8 @@ pub(crate) enum Task {
     TestExamples(ExampleArgs),
     /// Build, validate and display readable IL rewriting diagnostics.
     InspectIl(InspectArgs),
+    /// Rewrite a compiled fixture's method bodies, then verify them with ILVerify and run them.
+    VerifyIl(VerifyIlArgs),
     /// Build, test and load packaged SDK archives in an independent consumer workspace.
     VerifyPackages(LaunchArgs),
     /// Create an independent profiler project; preserves existing destinations.
@@ -159,6 +161,23 @@ pub(crate) struct InspectArgs {
     /// Print the full trace instead of only the readable IL listings.
     #[arg(long)]
     pub(crate) full_output: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct VerifyIlArgs {
+    /// Installed CoreCLR major or exact stable version (for example 10 or 11.0.1).
+    #[arg(long, default_value = "10", value_parser = runtime, value_name = "VERSION")]
+    pub(crate) runtime: String,
+    /// dotnet executable that builds the fixture and the tool and runs them.
+    #[arg(long, default_value = "dotnet", value_name = "PATH")]
+    pub(crate) dotnet: PathBuf,
+    /// Reuse the existing builds of the fixture and the tool.
+    #[arg(long)]
+    pub(crate) skip_build: bool,
+    /// Hold the two deliberately broken transformations to the standard of the others,
+    /// which must make the task fail and name what they broke.
+    #[arg(long)]
+    pub(crate) negative_control: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -360,6 +379,31 @@ mod tests {
         };
         assert_eq!(args.example, IlExample::AssemblyLoader);
         assert_eq!(args.launch.runtime.runtime, "10");
+
+        let cli = Cli::try_parse_from(["xtask", "verify-il"]).unwrap();
+        let Some(Task::VerifyIl(args)) = cli.task else {
+            panic!("expected verification task");
+        };
+        assert_eq!(
+            (args.runtime.as_str(), args.dotnet.to_str()),
+            ("10", Some("dotnet"))
+        );
+        assert!(!args.skip_build && !args.negative_control);
+        let cli = Cli::try_parse_from([
+            "xtask",
+            "verify-il",
+            "--runtime=11",
+            "--dotnet=tools with spaces/dotnet",
+            "--skip-build",
+            "--negative-control",
+        ])
+        .unwrap();
+        let Some(Task::VerifyIl(args)) = cli.task else {
+            panic!("expected verification task");
+        };
+        assert_eq!(args.runtime, "11");
+        assert_eq!(args.dotnet, PathBuf::from("tools with spaces/dotnet"));
+        assert!(args.skip_build && args.negative_control);
 
         let cli = Cli::try_parse_from([
             "xtask",

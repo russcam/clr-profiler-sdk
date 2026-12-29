@@ -60,6 +60,7 @@ Help and version exit with code 0, usage errors with code 2, and workflow failur
 | `test-clr` | Build and run the CLR integration suites |
 | `test-examples` | Run every `cargo run --example` launcher and its error handling |
 | `inspect-il` | Run an IL rewriting example with assertions and print its listings |
+| `verify-il` | Rewrite a compiled fixture's method bodies, then verify them with ILVerify and run them |
 | `verify-packages` | Package the SDK crates and test them from an independent consumer |
 | `new-profiler <DIR>` | Create a standalone profiler project |
 | `bench` | Run randomized process-level benchmarks |
@@ -99,6 +100,36 @@ Reports go to `artifacts/cargo-examples`.
 
 `cargo xtask inspect-il --example entry-exit` (or `assembly-loader`) builds and runs an IL rewriting example with its full assertions, then prints the before and after listings.
 `--full-output` prints the whole trace; logs are saved under `artifacts/il-codes`.
+
+## ILVerify differential testing
+
+```sh
+cargo xtask verify-il --runtime 10
+cargo xtask verify-il --runtime 11 --skip-build
+```
+
+The task checks that rewriting a method body with `MethodEditor` leaves the method as verifiable as it was and leaves the program doing what it did.
+It builds two managed projects.
+`tests/managed/IlVerifyFixture` is a program whose methods cover the control flow and exception handling that the C# compiler produces, and which prints a deterministic result for each.
+`tests/managed/IlVerifyTool` exports the method bodies of an assembly, writes replacement bodies into a copy of it, and verifies an assembly with [ILVerify](https://www.nuget.org/packages/Microsoft.ILVerification) against the selected runtime's libraries.
+
+Each transformation in the catalogue in `xtask/src/verify_il.rs` rewrites every method body of the fixture.
+The rewritten copy must give no method a verification error that it did not have before, and must print what the original printed.
+Only the count of probe calls may differ: it is zero in the original and must be above zero after a transformation that inserts probes.
+The two checks find different defects, because ILVerify does not report every body that the runtime rejects; see [where inserted code is valid](il.md#where-inserted-code-is-valid).
+
+The last two transformations are negative controls, one for each check.
+A `pop` at entry must give every method a verification error, and a changed constant must verify and change the output.
+`--negative-control` holds the controls to the standard of the others, so the task then exits with code 1 and names what they broke.
+
+- `--runtime`, `--dotnet` and `--skip-build` mean what they mean for `test-clr`.
+- The tool is the only project in the repository with a NuGet dependency.
+  It is pinned to an exact version with a lock file, and the first build restores it from nuget.org.
+  The SDK crates and their consumers never build the tool.
+- `artifacts/il-verify/<os>-<runtime>/report.json` lists, for each method, its verification errors and what each transformation did to them, and for each transformation the methods it broke and how the output changed.
+  The logs, the exported and rewritten bodies and the patched copies of the fixture are beside it.
+
+A new editor operation adds a transformation that uses it to the catalogue.
 
 ## Package validation
 
