@@ -140,6 +140,7 @@ Running the examples requires a .NET SDK that can build `net10.0` projects.
 | [modules](examples/module-profiler/README.md) | Module, metadata scope, assembly and reference snapshots |
 | [allocation](examples/allocation-profiler/src/lib.rs) | Lock-free allocation counts and sizes |
 | [handles](examples/handle-profiler/src/lib.rs) | Weak, strong and pinned object handles, read again in a later callback and destroyed from a profiler thread |
+| [allocation sampling](examples/allocation-sampling-profiler/src/lib.rs) | The bytes that each type allocates, estimated from the allocation samples of the runtime at a cost that does not grow with the number of objects |
 | [EventPipe](examples/eventpipe-profiler/src/lib.rs) | An EventPipe session on an event source of the application, and events of the profiler's own provider for `dotnet-trace` and other readers |
 | [GC](examples/gc-profiler/src/lib.rs) | Collection generations, counts and durations |
 | [exception](examples/exception-profiler/src/lib.rs) | Exception type resolution |

@@ -21,6 +21,7 @@ pub(crate) fn covers(profiler: &str) -> bool {
             | "coverage-profiler"
             | "handle-profiler"
             | "eventpipe-profiler"
+            | "allocation-sampling-profiler"
     )
 }
 
@@ -53,6 +54,8 @@ pub(crate) fn verify(profiler: &str, mode: &str, output: &str) -> Check {
         ("handle-profiler", "unprofiled") => handles(output, false),
         ("eventpipe-profiler", "success") => event_pipe(output, true),
         ("eventpipe-profiler", "unprofiled") => event_pipe(output, false),
+        ("allocation-sampling-profiler", "success") => allocation_sampling(output, false),
+        ("allocation-sampling-profiler", "ticks") => allocation_sampling(output, true),
         _ => Err(format!("no {mode:?} oracle for {profiler}")),
     }
 }
@@ -926,6 +929,96 @@ fn counts(line: &str, name: &str, separator: char) -> Check<Vec<u64>> {
                 .map_err(|_| format!("{name} of {line:?} is not a list of counts"))
         })
         .collect()
+}
+
+/// Allocation sampling: the fixture allocates a known number of objects of two types,
+/// one on the small object heap and one on the large, and says how many bytes the
+/// runtime counted for each, which does not come from events. The profiler says what
+/// the samples that name each type add up to.
+///
+/// A randomized sample is a matter of chance. With some 1500 samples of the small type
+/// and some 300 of the large, the estimate is within 3 percent of the truth two times
+/// in three, and a fifth away from it is eight standard deviations: a bound that a
+/// correct reader does not fail and that a wrong field or a wrong weight does not meet.
+/// The ticks are not chance, and get the same bound.
+fn allocation_sampling(output: &str, ticks: bool) -> Check {
+    let line = |prefix: &str| -> Check<&str> {
+        let mut found = output.lines().filter(|line| line.starts_with(prefix));
+        match (found.next(), found.next()) {
+            (Some(line), None) => Ok(line),
+            _ => Err(format!("expected exactly one {prefix} line")),
+        }
+    };
+    let number = |line: &str, name: &str| -> Check<u64> {
+        match counts(line, name, ',')?[..] {
+            [count] => Ok(count),
+            _ => Err(format!("{name} of {line:?} is not one count")),
+        }
+    };
+    let says = |line: &str, field: &str| line.split(' ').any(|part| part == field);
+    present(output, "SDK_INITIALIZED")?;
+    present(output, "event_pipe=true")?;
+    present(
+        output,
+        if ticks {
+            "sampling=ticks"
+        } else {
+            "sampling=randomized"
+        },
+    )?;
+    let fixture = line("ALLOCATION_FIXTURE ")?;
+    for (name, kind) in [("small", "kinds=SMALL"), ("large", "kinds=LARGE")] {
+        let objects = number(fixture, name)?;
+        let bytes = number(fixture, &format!("{name}_bytes"))?;
+        ensure(objects > 0 && bytes >= objects, || {
+            format!("the fixture allocated nothing of the {name} type: {fixture:?}")
+        })?;
+        let samples = line(&format!("SDK_ALLOCATION_SAMPLES type={name} "))?;
+        // Every sample of a type is on the heap of the type and names one class.
+        ensure(
+            number(samples, "samples")? > 0
+                && says(samples, kind)
+                && number(samples, "other_classes")? == 0,
+            || format!("{samples:?} is not samples of one {name} type"),
+        )?;
+        // The objects of a type have one size, which the collector may pad by a few
+        // bytes on the large object heap: the size times the number of objects is
+        // what the runtime counted, to one part in a thousand.
+        let (smallest, largest) = (number(samples, "smallest")?, number(samples, "largest")?);
+        ensure(
+            smallest <= largest
+                && (smallest * objects) as f64 >= bytes as f64 * 0.999
+                && (largest * objects) as f64 <= bytes as f64 * 1.001,
+            || format!("the sizes of {samples:?} are not those of {fixture:?}"),
+        )?;
+        let estimated = number(samples, "estimated")? as f64;
+        ensure(
+            estimated >= bytes as f64 * 0.8 && estimated <= bytes as f64 * 1.2,
+            || format!("{samples:?} does not estimate the {bytes} bytes of {fixture:?}"),
+        )?;
+    }
+    // The runtime writes one kind of sample or the other, and each was read.
+    let total = line("SDK_SHUTDOWN ")?;
+    let (randomized, ticked) = (number(total, "randomized")?, number(total, "ticks")?);
+    ensure(
+        number(total, "errors")? == 0
+            && if ticks {
+                randomized == 0 && ticked > 0
+            } else {
+                randomized > 0 && ticked == 0
+            },
+        || format!("{total:?} is not the samples that were asked for"),
+    )?;
+    let counted: u64 = ["small", "large", "other"]
+        .iter()
+        .map(|name| {
+            line(&format!("SDK_ALLOCATION_SAMPLES type={name} "))
+                .and_then(|samples| number(samples, "samples"))
+        })
+        .sum::<Check<u64>>()?;
+    ensure(counted == randomized + ticked, || {
+        format!("the samples by type do not add up to {total:?}")
+    })
 }
 
 /// Branch coverage: the profiler says which instructions it gave edge probes and how it
@@ -2322,6 +2415,105 @@ HANDLE_FIXTURE_RELEASED strong=0/4 pinned=0/4
         );
         rejects("handle-profiler", "unprofiled", success, "SDK_");
         rejects("handle-profiler", "success", unprofiled, "did not hold");
+    }
+
+    #[test]
+    fn allocation_sampling_compares_the_estimates_with_what_the_runtime_counted() {
+        let success = "\
+SDK_INITIALIZED runtime=10.0.16 event_pipe=true sampling=randomized
+ALLOCATION_FIXTURE small=2000000 small_bytes=160000000 large=400 large_bytes=64009600
+SDK_ALLOCATION_SAMPLES type=small samples=1539 estimated=157655160 smallest=80 largest=80 kinds=SMALL stacks=0 other_classes=0
+SDK_ALLOCATION_SAMPLES type=large samples=316 estimated=63973884 smallest=160024 largest=160024 kinds=LARGE stacks=0 other_classes=0
+SDK_ALLOCATION_SAMPLES type=other samples=9 estimated=924226 smallest=32 largest=4752 kinds=SMALL stacks=0 other_classes=4
+SDK_SHUTDOWN randomized=1864 ticks=0 passed_over=1 errors=0
+";
+        verify("allocation-sampling-profiler", "success", success).unwrap();
+        // Ticks are written for every object of the large object heap, with the
+        // padding of the collector in the size.
+        let ticks = "\
+SDK_INITIALIZED runtime=11.0.1 event_pipe=true sampling=ticks
+ALLOCATION_FIXTURE small=2000000 small_bytes=160000000 large=400 large_bytes=64009600
+SDK_ALLOCATION_SAMPLES type=small samples=1502 estimated=160039584 smallest=80 largest=80 kinds=SMALL stacks=0 other_classes=0
+SDK_ALLOCATION_SAMPLES type=large samples=401 estimated=64169624 smallest=160032 largest=160056 kinds=LARGE stacks=0 other_classes=0
+SDK_ALLOCATION_SAMPLES type=other samples=5 estimated=534984 smallest=32 largest=96 kinds=SMALL stacks=0 other_classes=4
+SDK_SHUTDOWN randomized=0 ticks=1908 passed_over=597 errors=0
+";
+        verify("allocation-sampling-profiler", "ticks", ticks).unwrap();
+        // Each mode is the samples that it asks for and not the others.
+        for (mode, log) in [("ticks", success), ("success", ticks)] {
+            let error = verify("allocation-sampling-profiler", mode, log).unwrap_err();
+            assert!(error.contains("missing marker"), "{error}");
+        }
+
+        for (from, to, needle) in [
+            // An estimate that is a fifth away from what was allocated, either way.
+            (
+                "estimated=157655160",
+                "estimated=127999999",
+                "does not estimate",
+            ),
+            (
+                "estimated=157655160",
+                "estimated=192000001",
+                "does not estimate",
+            ),
+            ("estimated=63973884", "estimated=0", "does not estimate"),
+            // A size that is not the size of the objects of the fixture.
+            ("smallest=80 largest=80", "smallest=72 largest=80", "sizes"),
+            ("smallest=80 largest=80", "smallest=80 largest=88", "sizes"),
+            (
+                "smallest=160024 largest=160024",
+                "smallest=160024 largest=170024",
+                "sizes",
+            ),
+            // Samples on another heap, of two classes, or none at all.
+            (
+                "kinds=LARGE",
+                "kinds=SMALL,LARGE",
+                "not samples of one large type",
+            ),
+            (
+                "largest=80 kinds=SMALL",
+                "largest=80 kinds=LARGE",
+                "not samples of one small type",
+            ),
+            (
+                "stacks=0 other_classes=0\nSDK_ALLOCATION_SAMPLES type=large",
+                "stacks=0 other_classes=1\nSDK_ALLOCATION_SAMPLES type=large",
+                "not samples of one small type",
+            ),
+            ("samples=316", "samples=0", "not samples of one large type"),
+            // A fixture that allocated nothing proves nothing.
+            ("small=2000000", "small=0", "allocated nothing"),
+            // Samples of the other kind, samples that could not be read, and samples
+            // that were read and not counted.
+            (
+                "randomized=1864 ticks=0",
+                "randomized=1863 ticks=1",
+                "not the samples that were asked for",
+            ),
+            (
+                "errors=0",
+                "errors=1",
+                "not the samples that were asked for",
+            ),
+            ("samples=9", "samples=8", "do not add up"),
+            ("event_pipe=true", "event_pipe=false", "event_pipe=true"),
+            (
+                "SDK_SHUTDOWN randomized",
+                "SDK_SHUTDOWNS randomized",
+                "exactly one SDK_SHUTDOWN",
+            ),
+        ] {
+            assert!(success.contains(from), "{from:?} is not in the log");
+            let error = verify(
+                "allocation-sampling-profiler",
+                "success",
+                &success.replace(from, to),
+            )
+            .unwrap_err();
+            assert!(error.contains(needle), "{from:?} to {to:?}: {error}");
+        }
     }
 
     #[test]

@@ -181,6 +181,7 @@ impl Config {
                 "module-profiler" => &["summary"],
                 "entry-exit-profiler" => &["hook-only", "no-hook"],
                 "handle-profiler" | "eventpipe-profiler" => &["unprofiled"],
+                "allocation-sampling-profiler" => &["ticks"],
                 "assembly-loader-profiler" => {
                     &["missing", "missing-type", "throw", "race", "unprofiled"]
                 }
@@ -212,6 +213,9 @@ impl Config {
                     }
                     "throw" => {
                         cmd.env("CLR_LOADER_TEST_THROW", "1");
+                    }
+                    "ticks" => {
+                        cmd.env("CLR_ALLOCATION_SAMPLING_TICKS", "1");
                     }
                     "race" => {
                         cmd.env("CLR_LOADER_TEST_RACE", "1").arg("--race-loader");

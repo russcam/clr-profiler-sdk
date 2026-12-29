@@ -93,6 +93,19 @@
     ]
   ],
   [
+    "allocation_sampling_profiler",
+    "AllocationSamplingFixture",
+    [],
+    [
+      "SDK_INITIALIZED runtime=\\S+ event_pipe=true sampling=randomized",
+      "ALLOCATION_FIXTURE small=2000000 small_bytes=[1-9]\\d* large=400 large_bytes=[1-9]\\d*",
+      "SDK_ALLOCATION_SAMPLES type=small samples=[1-9]\\d* estimated=[1-9]\\d* smallest=80 largest=80 kinds=SMALL stacks=\\d+ other_classes=0",
+      "SDK_ALLOCATION_SAMPLES type=large samples=[1-9]\\d* estimated=[1-9]\\d* smallest=160024 largest=160024 kinds=LARGE stacks=\\d+ other_classes=0",
+      "SDK_ALLOCATION_SAMPLES type=other samples=\\d+ ",
+      "SDK_SHUTDOWN randomized=[1-9]\\d* ticks=0 passed_over=\\d+ errors=0"
+    ]
+  ],
+  [
     "gc_profiler",
     "RuntimeFixture",
     [],

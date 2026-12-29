@@ -25,6 +25,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocation-sampling-profiler"
+version = "0.1.0"
+dependencies = [
+ "clr-profiler",
+]
+
+[[package]]
 name = "anstream"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
