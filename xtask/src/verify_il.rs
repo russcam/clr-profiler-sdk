@@ -10,9 +10,9 @@
 //! a broken body is noticed.
 use crate::{Result, cli::VerifyIlArgs, process as p, support};
 use clr_profiler_il::{
-    ControlFlow, CorExceptionFlag, Incoming, InsertPolicy, Instruction, Label, Method,
-    MethodEditor, Opcode, OpcodeKind, Operand, Probe, RegionMembership, Section, Signature,
-    SingleByte, Token, decode_instructions,
+    ControlFlow, CorExceptionFlag, ExceptionRegion, Incoming, InsertPolicy, Instruction, Label,
+    Method, MethodEditor, Opcode, OpcodeKind, Operand, Probe, RegionKind, RegionMembership,
+    Section, Signature, SingleByte, Token, decode_instructions,
 };
 use serde_json::{Value, json};
 use std::{
@@ -64,7 +64,7 @@ struct Transformation {
 
 /// Rewrites that keep what a method does, then the negative controls, which do not.
 /// Later editor features add their rewrites here.
-const CATALOGUE: [Transformation; 25] = [
+const CATALOGUE: [Transformation; 29] = [
     Transformation {
         name: "identity",
         about: "parse and emit",
@@ -396,6 +396,103 @@ const CATALOGUE: [Transformation; 25] = [
             for label in shape.fallen_into(editor).into_iter().step_by(3) {
                 editor.insert_before(label, [Instruction::ldc_i4_0()])?;
                 editor.insert_switch_before(label, [label])?;
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    // Edits of exception regions. A new region protects code that throws nothing, so
+    // its handler never runs.
+    Transformation {
+        name: "re-added-regions",
+        about: "every exception region removed, and added again from what the editor said of it",
+        edit: |_, _, editor| {
+            let regions: Vec<ExceptionRegion> = editor.regions().collect();
+            for region in &regions {
+                editor.remove_region(region.id)?;
+            }
+            for region in regions {
+                editor.add_region(region.kind, region.try_block, region.handler)?;
+            }
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "guarded-entry",
+        about: "a try block of two nops with a finally in front of the first instruction",
+        edit: |_, _, editor| {
+            let Some(first) = editor.labels().next() else {
+                return Ok(());
+            };
+            let nops = [Instruction::nop(), Instruction::nop()];
+            let code = editor.insert_before(first, nops)?;
+            let leave = editor.insert_branch_after(code[1], Opcode::LEAVE_S, first)?;
+            let handler = editor.insert_after(leave, [Instruction::endfinally()])?[0];
+            // A fault for the second nop first, then widened and made a finally.
+            let region =
+                editor.add_region(RegionKind::Fault, code[1]..=leave, handler..=handler)?;
+            editor.set_region_bounds(region, code[0]..=leave, handler..=handler)?;
+            editor.set_region_kind(region, RegionKind::Finally)
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "filtered-entry",
+        about: "a try block of a nop with a filter that declines, in front of the first instruction",
+        edit: |_, _, editor| {
+            let Some(first) = editor.labels().next() else {
+                return Ok(());
+            };
+            // try { nop; leave } filter { pop; ldc.i4.0; endfilter } { pop; leave }
+            let code = editor.insert_before(
+                first,
+                [
+                    Instruction::nop(),
+                    Instruction::pop(),
+                    Instruction::ldc_i4_0(),
+                    Instruction::endfilter(),
+                    Instruction::pop(),
+                ],
+            )?;
+            let left = editor.insert_branch_after(code[0], Opcode::LEAVE_S, first)?;
+            let handled = editor.insert_branch_after(code[4], Opcode::LEAVE_S, first)?;
+            editor.add_region(
+                RegionKind::Filter(code[1]),
+                code[0]..=left,
+                code[4]..=handled,
+            )?;
+            Ok(())
+        },
+        calls_probe: false,
+        expected: Expected::Holds,
+    },
+    Transformation {
+        name: "nested-regions",
+        about: "a try block of a nop with a fault at the start of every try block, finally and fault",
+        edit: |_, _, editor| {
+            // Where a block starts that control enters with nothing on the stack.
+            let mut starts: Vec<Label> = Vec::new();
+            for region in editor.regions() {
+                let unwinding = matches!(region.kind, RegionKind::Finally | RegionKind::Fault);
+                let handler = unwinding.then_some(*region.handler.start());
+                for start in [Some(*region.try_block.start()), handler] {
+                    starts.extend(start.filter(|start| !starts.contains(start)));
+                }
+            }
+            for start in starts {
+                // The code takes the place of the first instruction, inside the blocks
+                // that started there: try { nop; leave } fault { endfault }
+                let code = editor.insert_before_with(
+                    start,
+                    InsertPolicy::ATTACHED,
+                    [Instruction::nop(), Instruction::endfinally()],
+                )?;
+                let leave = editor.insert_branch_after(code[0], Opcode::LEAVE_S, start)?;
+                editor.add_region(RegionKind::Fault, code[0]..=leave, code[1]..=code[1])?;
             }
             Ok(())
         },
@@ -1200,11 +1297,16 @@ mod tests {
             let again = MethodEditor::parse(&emitted).unwrap();
             let same = emitted == original;
             let name = transformation.name;
-            // These leave the bytes as they were: two that put back what they changed,
-            // and one for which this body has no switch.
+            // These leave the bytes as they were: three that put back what they changed,
+            // and three for which this body has no switch and no exception region.
             let untouched = matches!(
                 name,
-                "identity" | "insert-remove" | "attach-remove" | "extended-switches"
+                "identity"
+                    | "insert-remove"
+                    | "attach-remove"
+                    | "extended-switches"
+                    | "re-added-regions"
+                    | "nested-regions"
             );
             assert_eq!(same, untouched, "{name}");
             let calls = again
