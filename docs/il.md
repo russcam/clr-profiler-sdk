@@ -114,7 +114,18 @@ The offset counts bytes from the start of the input: it is the first byte of the
 An exception clause that is malformed, or whose try block, handler or filter does not start and end on an instruction, is reported at the first byte of that clause.
 A prefix separated from the instruction it qualifies, because a branch, a switch or an exception region lands between them or the body ends after it, is reported at the first byte of the prefix.
 When `MethodEditor::parse` fails, only a malformed header is left without a position.
-An edit that names an unknown label, or a size that cannot be encoded, reports no offset because it does not belong to a position in the input.
+A rejected edit, or a size that cannot be encoded, reports no offset because it does not belong to a position in the input.
+A rejected edit changes nothing, and its kind says what was wrong with it:
+
+| Kind | The edit |
+| --- | --- |
+| `ErrorKind::UnknownLabel` | names a label that is not an instruction of the editor, as after its instruction was removed |
+| `ErrorKind::SplitPrefix` | would come between a prefix and the instruction it qualifies, or would replace or remove one of the two |
+| `ErrorKind::ReferencedLabel` | would remove an instruction that a branch, a switch or an exception region refers to |
+| `ErrorKind::InvalidCil` | was given an instruction that it cannot take, such as a branch without a label, a prefix or an operand that the opcode does not take, or would remove the only instruction left |
+| `ErrorKind::InvalidCilOpcode` | was given an internal or reserved opcode |
+
+Labels are numbers, so a label of another editor is only reported when no instruction of this editor has that number.
 `ErrorKind::StackDepth` is a probe that is not balanced, or a stack bound that a header cannot state; it has no offset either.
 `ErrorKind` is `#[non_exhaustive]`, so match it with a wildcard arm.
 The message says both the kind and the offset, as in `unknown or unsupported opcode at byte offset 12`.

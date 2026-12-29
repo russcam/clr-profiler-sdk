@@ -301,11 +301,11 @@ impl MethodEditor {
         self.nodes
             .iter()
             .position(|n| n.label == at)
-            .ok_or(Error::from(ErrorKind::InvalidCil))
+            .ok_or(Error::from(ErrorKind::UnknownLabel))
     }
     fn editable(&self, index: usize) -> Result<(), Error> {
         if index > 0 && self.nodes[index - 1].instruction.opcode.opcode_kind == OpcodeKind::Prefix {
-            Err(ErrorKind::InvalidCil.into())
+            Err(ErrorKind::SplitPrefix.into())
         } else {
             Ok(())
         }
@@ -323,6 +323,17 @@ impl MethodEditor {
     /// The instructions join the exception regions of the instruction before `at`, which
     /// matters when `at` starts a handler or a filter or follows a region; see
     /// [exception regions](Self#exception-regions).
+    ///
+    /// # Errors
+    /// A rejected insertion changes nothing.
+    /// - [`ErrorKind::UnknownLabel`]: `at` is not the label of an instruction of this
+    ///   editor.
+    /// - [`ErrorKind::SplitPrefix`]: `at` follows a prefix.
+    /// - [`ErrorKind::InvalidCil`]: an instruction is a branch, a switch or a prefix, or
+    ///   its operand is not the one its opcode takes.
+    /// - [`ErrorKind::InvalidCilOpcode`]: an instruction has an internal or reserved
+    ///   opcode.
+    /// - [`ErrorKind::StackDepth`]: the stack bound would pass what a header can state.
     pub fn insert_before(
         &mut self,
         at: Label,
@@ -342,6 +353,10 @@ impl MethodEditor {
     /// flow validity remains the caller's concern, in particular after the last
     /// instruction of a region or of the method, where the inserted instructions must
     /// not fall through; see [exception regions](Self#exception-regions).
+    ///
+    /// # Errors
+    /// Those of [`Self::insert_before`], where [`ErrorKind::SplitPrefix`] means that `at`
+    /// is a prefix.
     pub fn insert_after(
         &mut self,
         at: Label,
@@ -392,9 +407,9 @@ impl MethodEditor {
     /// [type documentation](Self#stack-bound).
     ///
     /// # Errors
-    /// [`ErrorKind::InvalidCil`] for a label that is not in this editor or that follows a
-    /// prefix, and [`ErrorKind::StackDepth`] when the bound would pass what a header can
-    /// state.
+    /// [`ErrorKind::UnknownLabel`] for a label that is not in this editor,
+    /// [`ErrorKind::SplitPrefix`] for one that follows a prefix, and
+    /// [`ErrorKind::StackDepth`] when the bound would pass what a header can state.
     pub fn insert_probe_before(&mut self, at: Label, probe: &Probe) -> Result<Vec<Label>, Error> {
         let index = self.position(at)?;
         self.editable(index)?;
@@ -457,12 +472,16 @@ impl MethodEditor {
     }
     /// Insert a branch to `target` immediately before `at`, returning the new label.
     ///
-    /// Both labels must belong to this editor. Rejects nonbranch opcodes and positions
-    /// that split prefix groups. Emission widens short branches when necessary.
+    /// Emission widens short branches when necessary.
     ///
     /// A branch pushes nothing and the stack bound stays as it is, which is right while
     /// the target is reached with the stack depth it had before; see the
     /// [type documentation](Self#stack-bound).
+    ///
+    /// # Errors
+    /// [`ErrorKind::UnknownLabel`] when `at` or `target` is not the label of an
+    /// instruction of this editor, [`ErrorKind::SplitPrefix`] when either follows a
+    /// prefix, and [`ErrorKind::InvalidCil`] when `opcode` is not a branch.
     pub fn insert_branch_before(
         &mut self,
         at: Label,
@@ -496,12 +515,24 @@ impl MethodEditor {
     ///
     /// The stack bound grows by what the old instruction took from the stack and by what
     /// the new one pushes; see the [type documentation](Self#stack-bound).
+    ///
+    /// # Errors
+    /// A rejected replacement changes nothing.
+    /// - [`ErrorKind::UnknownLabel`]: `at` is not the label of an instruction of this
+    ///   editor.
+    /// - [`ErrorKind::SplitPrefix`]: `at` is a prefix or follows one.
+    /// - [`ErrorKind::InvalidCil`]: `instruction` is a branch, a switch or a prefix, or
+    ///   its operand is not the one its opcode takes.
+    /// - [`ErrorKind::InvalidCilOpcode`]: `instruction` has an internal or reserved opcode.
+    /// - [`ErrorKind::StackDepth`]: the stack bound would pass what a header can state.
     pub fn replace(&mut self, at: Label, instruction: Instruction) -> Result<(), Error> {
         let index = self.position(at)?;
         self.editable(index)?;
         validate_instruction(&instruction)?;
-        if self.nodes[index].instruction.opcode.opcode_kind == OpcodeKind::Prefix
-            || instruction.opcode.opcode_kind == OpcodeKind::Prefix
+        if self.nodes[index].instruction.opcode.opcode_kind == OpcodeKind::Prefix {
+            return Err(ErrorKind::SplitPrefix.into());
+        }
+        if instruction.opcode.opcode_kind == OpcodeKind::Prefix
             || matches!(
                 instruction.operand,
                 Operand::InlineBrTarget(_)
@@ -522,19 +553,29 @@ impl MethodEditor {
     }
     /// Remove an instruction whose label is not referenced by branches, switches or EH boundaries.
     ///
-    /// Rejects a missing label, the final remaining instruction, or removal that would
-    /// split a prefix group. Use a label obtained from this editor.
-    ///
     /// The stack bound grows by what the instruction took from the stack; see the
     /// [type documentation](Self#stack-bound).
+    ///
+    /// # Errors
+    /// A rejected removal changes nothing.
+    /// - [`ErrorKind::UnknownLabel`]: `at` is not the label of an instruction of this
+    ///   editor.
+    /// - [`ErrorKind::SplitPrefix`]: `at` is a prefix or follows one.
+    /// - [`ErrorKind::InvalidCil`]: `at` is the only instruction left.
+    /// - [`ErrorKind::ReferencedLabel`]: a branch, a switch or an exception region refers
+    ///   to `at`.
+    /// - [`ErrorKind::StackDepth`]: the stack bound would pass what a header can state.
     pub fn remove(&mut self, at: Label) -> Result<(), Error> {
         let index = self.position(at)?;
         self.editable(index)?;
-        if self.nodes.len() == 1
-            || self.nodes[index].instruction.opcode.opcode_kind == OpcodeKind::Prefix
-            || self.referenced(at)
-        {
+        if self.nodes.len() == 1 {
             return Err(ErrorKind::InvalidCil.into());
+        }
+        if self.nodes[index].instruction.opcode.opcode_kind == OpcodeKind::Prefix {
+            return Err(ErrorKind::SplitPrefix.into());
+        }
+        if self.referenced(at) {
+            return Err(ErrorKind::ReferencedLabel.into());
         }
         self.added = self.raised(self.taken(index), 0)?;
         self.nodes.remove(index);

@@ -386,17 +386,17 @@ fn probes_raise_the_bound_by_the_deepest_of_them() {
     let qualified = other.labels().nth(1).unwrap();
     assert_eq!(
         failure(other.insert_probe_before(qualified, &shallow())),
-        (ErrorKind::InvalidCil, None)
+        (ErrorKind::SplitPrefix, None)
     );
     let prefix = other.labels().next().unwrap();
     assert_eq!(
         failure(other.insert_probe_after(prefix, &shallow())),
-        (ErrorKind::InvalidCil, None)
+        (ErrorKind::SplitPrefix, None)
     );
     let inserted = editor.labels().last().unwrap();
     assert_eq!(
         failure(other.insert_probe_before(inserted, &shallow())),
-        (ErrorKind::InvalidCil, None)
+        (ErrorKind::UnknownLabel, None)
     );
     assert_eq!(other.max_stack(), 8);
 }

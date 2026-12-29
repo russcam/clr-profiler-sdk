@@ -179,16 +179,39 @@ fn edits_that_would_break_a_prefix_group_or_an_encoding_are_rejected() {
     let mut editor = MethodEditor::parse(&body).unwrap();
     let labels: Vec<_> = editor.labels().collect();
     let invalid = (ErrorKind::InvalidCil, None);
+    let split = (ErrorKind::SplitPrefix, None);
     // A prefix cannot be inserted: it would qualify whatever follows it.
     assert_eq!(
         failure(editor.insert_before(labels[2], [Instruction::volatile()])),
         invalid
     );
-    // A prefix cannot be replaced, and nothing can be replaced by a prefix or a branch.
-    assert_eq!(
-        failure(editor.replace(labels[0], Instruction::nop())),
-        invalid
-    );
+    // Nothing can come between the prefix and its instruction, by any kind of insertion.
+    let probe = Probe::builder().build().unwrap();
+    for result in [
+        editor
+            .insert_before(labels[1], [Instruction::nop()])
+            .map(drop),
+        editor
+            .insert_after(labels[0], [Instruction::nop()])
+            .map(drop),
+        editor.insert_probe_before(labels[1], &probe).map(drop),
+        editor.insert_probe_after(labels[0], &probe).map(drop),
+        editor
+            .insert_branch_before(labels[1], Opcode::BR_S, labels[3])
+            .map(drop),
+        // A branch cannot go there either.
+        editor
+            .insert_branch_before(labels[3], Opcode::BR_S, labels[1])
+            .map(drop),
+        // Neither of the two can be replaced or removed.
+        editor.replace(labels[0], Instruction::nop()),
+        editor.replace(labels[1], Instruction::nop()),
+        editor.remove(labels[0]),
+        editor.remove(labels[1]),
+    ] {
+        assert_eq!(failure(result), split);
+    }
+    // Nothing can be replaced by a prefix or a branch.
     assert_eq!(
         failure(editor.replace(labels[2], Instruction::volatile())),
         invalid
@@ -215,6 +238,128 @@ fn edits_that_would_break_a_prefix_group_or_an_encoding_are_rejected() {
     }
     // Nothing changed.
     assert_eq!(editor.emit().unwrap(), body);
+}
+
+/// A fat body of `code` with one small exception clause.
+fn guarded(code: &[u8], clause: [u8; 12]) -> Vec<u8> {
+    let mut body = vec![0x0b, 0x30, 2, 0];
+    body.extend((code.len() as u32).to_le_bytes());
+    body.extend([0; 4]);
+    body.extend(code);
+    body.resize(body.len().next_multiple_of(4), 0);
+    body.extend([1, 16, 0, 0]);
+    body.extend(clause);
+    body
+}
+
+#[test]
+fn a_rejected_edit_says_which_label_was_wrong() {
+    let unknown = (ErrorKind::UnknownLabel, None);
+    let referenced = (ErrorKind::ReferencedLabel, None);
+    let probe = Probe::builder().build().unwrap();
+
+    // br.s to the nop; nop; ret
+    let body = [0x12, 0x2b, 0x00, 0x00, 0x2a];
+    let mut editor = MethodEditor::parse(&body).unwrap();
+    let labels: Vec<_> = editor.labels().collect();
+    // The target of a branch stays, and so does the body.
+    assert_eq!(failure(editor.remove(labels[1])), referenced);
+    assert_eq!(editor.emit().unwrap(), body);
+    // A label whose instruction was removed names nothing, whatever the edit.
+    let gone = editor
+        .insert_before(labels[2], [Instruction::nop()])
+        .unwrap()[0];
+    editor.remove(gone).unwrap();
+    assert_eq!(editor.instruction(gone), None);
+    for result in [
+        editor.insert_before(gone, [Instruction::nop()]).map(drop),
+        editor.insert_after(gone, [Instruction::nop()]).map(drop),
+        editor.insert_probe_before(gone, &probe).map(drop),
+        editor.insert_probe_after(gone, &probe).map(drop),
+        editor
+            .insert_branch_before(gone, Opcode::BR_S, labels[2])
+            .map(drop),
+        editor
+            .insert_branch_before(labels[2], Opcode::BR_S, gone)
+            .map(drop),
+        editor.replace(gone, Instruction::nop()),
+        editor.remove(gone),
+    ] {
+        assert_eq!(failure(result), unknown);
+    }
+    // So does a label of a longer body.
+    let longer = MethodEditor::parse(&[0x12, 0x00, 0x00, 0x00, 0x2a]).unwrap();
+    let beyond = longer.labels().last().unwrap();
+    assert_eq!(failure(editor.remove(beyond)), unknown);
+    assert_eq!(editor.emit().unwrap(), body);
+    // The branch can go once nothing refers to it, and then its target can.
+    editor.remove(labels[0]).unwrap();
+    editor.remove(labels[1]).unwrap();
+    // The last instruction cannot be removed, which no label is to blame for.
+    assert_eq!(
+        failure(editor.remove(labels[2])),
+        (ErrorKind::InvalidCil, None)
+    );
+
+    // ldc.i4.0; switch with one case, the nop; nop; ret
+    let body = [0x32, 0x16, 0x45, 1, 0, 0, 0, 0, 0, 0, 0, 0x00, 0x2a];
+    let mut editor = MethodEditor::parse(&body).unwrap();
+    let labels: Vec<_> = editor.labels().collect();
+    assert_eq!(failure(editor.remove(labels[2])), referenced);
+
+    // try { nop; nop; leave.s } filter { pop; ldc.i4.0; endfilter } { pop; leave.s } ret
+    // Every boundary of a clause is a reference: the starts of the try block, the filter
+    // and the handler, and the instructions after the try block and after the handler.
+    let body = guarded(
+        &[
+            0x00, 0x00, 0xde, 7, 0x26, 0x16, 0xfe, 0x11, 0x26, 0xde, 0, 0x2a,
+        ],
+        [1, 0, 0, 0, 4, 8, 0, 3, 4, 0, 0, 0],
+    );
+    let editor = MethodEditor::parse(&body).unwrap();
+    let labels: Vec<_> = editor.labels().collect();
+    for (index, label) in labels.iter().enumerate() {
+        let result = editor.clone().remove(*label);
+        if [0, 3, 6, 8].contains(&index) {
+            assert_eq!(failure(result), referenced, "instruction {index}");
+        } else {
+            assert_eq!(result, Ok(()), "instruction {index}");
+        }
+    }
+    // A handler that runs to the end of the body ends at no instruction.
+    let body = guarded(
+        &[0x00, 0x2a, 0x26, 0xfe, 0x1a],
+        [0, 0, 0, 0, 1, 2, 0, 3, 2, 0, 0, 1],
+    );
+    let mut editor = MethodEditor::parse(&body).unwrap();
+    let last = editor.labels().last().unwrap();
+    assert_eq!(editor.remove(last), Ok(()));
+}
+
+#[test]
+fn each_kind_of_rejected_edit_has_its_own_message() {
+    let messages: Vec<String> = [
+        ErrorKind::InvalidCil,
+        ErrorKind::UnknownLabel,
+        ErrorKind::SplitPrefix,
+        ErrorKind::ReferencedLabel,
+        ErrorKind::StackDepth,
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+    assert_eq!(
+        messages[1],
+        "label of another editor or of a removed instruction"
+    );
+    assert_eq!(
+        messages[2],
+        "edit of a prefix and the instruction it qualifies"
+    );
+    assert_eq!(messages[3], "removal of an instruction that is referred to");
+    for (index, message) in messages.iter().enumerate() {
+        assert!(!messages[..index].contains(message), "{message}");
+    }
 }
 
 #[test]

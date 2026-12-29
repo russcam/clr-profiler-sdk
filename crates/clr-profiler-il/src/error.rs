@@ -23,7 +23,8 @@ pub enum ErrorKind {
     /// unsupported.
     InvalidSectionHeader,
     /// An instruction or operand is truncated or malformed, a branch target is not an
-    /// instruction, or an edit is not allowed.
+    /// instruction, or an edit was given an instruction that it cannot take or would
+    /// leave no instruction.
     InvalidCil,
     /// The byte sequence does not identify an opcode, or the opcode is an internal or
     /// reserved entry of the runtime's table that no method body may contain.
@@ -35,6 +36,15 @@ pub enum ErrorKind {
     /// A probe takes a value from the evaluation stack that it did not push or leaves one
     /// behind, or an edit takes the stack bound past what a method header can state.
     StackDepth,
+    /// A label does not name an instruction of the editor, as when its instruction was
+    /// removed. A label of another editor is only detected when it names nothing here.
+    UnknownLabel,
+    /// An edit would come between a prefix and the instruction that it qualifies, or
+    /// would replace or remove one of the two.
+    SplitPrefix,
+    /// An instruction cannot be removed while a branch, a switch or an exception region
+    /// refers to it.
+    ReferencedLabel,
 }
 
 impl ErrorKind {
@@ -55,6 +65,9 @@ impl fmt::Display for ErrorKind {
                 "malformed or unsupported method data section or exception clause"
             }
             Self::InvalidCil => "invalid instruction, operand or edit",
+            Self::UnknownLabel => "label of another editor or of a removed instruction",
+            Self::SplitPrefix => "edit of a prefix and the instruction it qualifies",
+            Self::ReferencedLabel => "removal of an instruction that is referred to",
             Self::InvalidCilOpcode => "unknown or unsupported opcode",
             Self::InvalidSignature => "truncated, malformed or unsupported signature",
             Self::CodeSize => "size, instruction index or displacement out of range",
