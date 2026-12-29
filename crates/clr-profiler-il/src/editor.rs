@@ -63,29 +63,34 @@ impl MethodEditor {
     ///
     /// Rejects malformed bodies, targets outside instruction boundaries and split prefix
     /// groups. It does not resolve metadata tokens or verify stack/type semantics.
+    ///
+    /// # Errors
+    /// Every failure but a malformed method header says where it is; see
+    /// [`Error::offset`]. An exception clause that is malformed or off an instruction
+    /// boundary is [`ErrorKind::InvalidSectionHeader`] at the clause, and a prefix
+    /// separated from its instruction is [`ErrorKind::InvalidCil`] at the prefix.
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         let mut method = Method::parse(bytes)?;
+        // Clauses are reported where they are in `bytes`, so find them before the small
+        // ones are rewritten as fat ones.
+        let clause_offsets = method.clause_offsets();
         method.expand_small_sections_to_fat();
         let end = Label(method.instructions.len());
         // Positions in errors count from the start of `bytes`, so add the header length.
         let code_start = method.header.instructions().start;
         let mut labels = HashMap::new();
+        // Where each instruction starts in `bytes`, in instruction order.
+        let mut positions = Vec::with_capacity(method.instructions.len());
         let mut offset = 0usize;
         for (i, instruction) in method.instructions.iter().enumerate() {
             validate_instruction(instruction).map_err(|error| error.at(code_start + offset))?;
             labels.insert(offset, Label(i));
+            positions.push(code_start + offset);
             offset = offset
                 .checked_add(instruction.len())
                 .ok_or(ErrorKind::CodeSize)?;
         }
         labels.insert(offset, end);
-        // An exception region must start and end on an instruction boundary.
-        let boundary = |offset: usize| {
-            labels
-                .get(&offset)
-                .copied()
-                .ok_or(Error::from(ErrorKind::InvalidSectionHeader))
-        };
         let mut nodes = Vec::with_capacity(method.instructions.len());
         offset = 0;
         for (i, instruction) in method.instructions.into_iter().enumerate() {
@@ -118,21 +123,29 @@ impl MethodEditor {
             });
         }
         let mut regions = Vec::new();
+        let mut clause_offsets = clause_offsets.into_iter();
         for section in method.sections {
             let Section::FatSection(_, clauses) = section else {
                 return Err(ErrorKind::InvalidSectionHeader.into());
             };
             for clause in clauses {
+                // Every failure of a clause is reported at the first byte of that clause.
+                let invalid = match clause_offsets.next() {
+                    Some(offset) => ErrorKind::InvalidSectionHeader.at(offset),
+                    None => ErrorKind::InvalidSectionHeader.into(),
+                };
+                // An exception region must start and end on an instruction boundary.
+                let boundary = |offset: usize| labels.get(&offset).copied().ok_or(invalid);
                 let try_end = clause
                     .try_offset
                     .checked_add(clause.try_length)
-                    .ok_or(ErrorKind::InvalidSectionHeader)?;
+                    .ok_or(invalid)?;
                 let handler_end = clause
                     .handler_offset
                     .checked_add(clause.handler_length)
-                    .ok_or(ErrorKind::InvalidSectionHeader)?;
+                    .ok_or(invalid)?;
                 if clause.try_length == 0 || clause.handler_length == 0 {
-                    return Err(ErrorKind::InvalidSectionHeader.into());
+                    return Err(invalid);
                 }
                 regions.push(Region {
                     flags: clause.flag,
@@ -162,7 +175,7 @@ impl MethodEditor {
                 && method.header.to_bytes()[0] & 0x10 != 0,
             max_stack: method.header.max_stack(),
         };
-        result.validate_prefixes()?;
+        result.validate_prefixes(&positions)?;
         Ok(result)
     }
     /// Iterate instruction labels in their current order, excluding the end-of-body sentinel.
@@ -361,23 +374,24 @@ impl MethodEditor {
                 || r.filter == Some(at)
         })
     }
-    fn validate_prefixes(&self) -> Result<(), Error> {
-        for (i, node) in self.nodes.iter().enumerate() {
-            if i > 0
-                && self.nodes[i - 1].instruction.opcode.opcode_kind == OpcodeKind::Prefix
-                && self.referenced(node.label)
-            {
-                return Err(ErrorKind::InvalidCil.into());
+    /// Reject a prefix that is separated from the instruction it qualifies: one that a
+    /// branch, a switch or an exception boundary lands just after, or one that ends the body.
+    ///
+    /// `positions` holds the byte offset of each node in the parsed input, and the failure
+    /// is reported at the first byte of the prefix.
+    fn validate_prefixes(&self, positions: &[usize]) -> Result<(), Error> {
+        let is_prefix = |node: &Node| node.instruction.opcode.opcode_kind == OpcodeKind::Prefix;
+        for (i, node) in self.nodes.iter().enumerate().skip(1) {
+            if is_prefix(&self.nodes[i - 1]) && self.referenced(node.label) {
+                return Err(ErrorKind::InvalidCil.at(positions[i - 1]));
             }
         }
-        if self
-            .nodes
-            .last()
-            .is_some_and(|n| n.instruction.opcode.opcode_kind == OpcodeKind::Prefix)
-        {
-            return Err(ErrorKind::InvalidCil.into());
+        match self.nodes.last() {
+            Some(last) if is_prefix(last) => {
+                Err(ErrorKind::InvalidCil.at(positions[self.nodes.len() - 1]))
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
     /// Relocate branches, switches and exception regions and encode the method body.
     ///

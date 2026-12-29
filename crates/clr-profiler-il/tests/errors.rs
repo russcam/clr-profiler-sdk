@@ -172,24 +172,249 @@ fn rejected_edits_and_sizes_report_no_position() {
     );
 }
 
+/// A small exception clause: flags, try offset and length, handler offset and length,
+/// then a class token or filter offset.
+fn small_clause(flags: u8, try_range: (u16, u8), handler: (u16, u8), extra: u32) -> Vec<u8> {
+    SmallSectionClause {
+        flag: CorExceptionFlag::from_bits(flags).unwrap(),
+        try_offset: try_range.0,
+        try_length: try_range.1,
+        handler_offset: handler.0,
+        handler_length: handler.1,
+        class_token_or_filter_offset: extra,
+    }
+    .to_bytes()
+}
+
+/// The same clause in the fat encoding.
+fn fat_clause(flags: u8, try_range: (u32, u32), handler: (u32, u32), extra: u32) -> Vec<u8> {
+    FatSectionClause {
+        flag: CorExceptionFlag::from_bits(flags).unwrap(),
+        try_offset: try_range.0,
+        try_length: try_range.1,
+        handler_offset: handler.0,
+        handler_length: handler.1,
+        class_token_or_filter_offset: extra,
+    }
+    .to_bytes()
+}
+
+/// ldc.i4 0; pop; ret. Instructions start at code offsets 0, 5 and 6, and the code ends at 7.
+const REGION_CODE: [u8; 7] = [0x20, 0, 0, 0, 0, 0x26, 0x2a];
+/// Where the first clause of the first section starts: a twelve-byte header, the code padded
+/// to eight bytes, and a four-byte section header.
+const FIRST_CLAUSE: usize = 24;
+
+/// `REGION_CODE` behind a fat header, followed by one small exception section.
+fn small_section_body(clauses: &[Vec<u8>]) -> Vec<u8> {
+    let mut body = fat_body(true, &REGION_CODE);
+    body.extend([0x01, 4 + 12 * clauses.len() as u8, 0, 0]);
+    body.extend(clauses.concat());
+    body
+}
+
+/// `REGION_CODE` behind a fat header, followed by one fat exception section.
+fn fat_section_body(clauses: &[Vec<u8>]) -> Vec<u8> {
+    let mut body = fat_body(true, &REGION_CODE);
+    body.extend([0x41, 4 + 24 * clauses.len() as u8, 0, 0]);
+    body.extend(clauses.concat());
+    body
+}
+
 #[test]
-fn an_exception_region_off_an_instruction_boundary_is_a_section_failure() {
-    // ldc.i4 0; pop; ret, with a region that starts inside the operand of ldc.i4.
-    let mut body = fat_body(true, &[0x20, 0, 0, 0, 0, 0x26, 0x2a]);
-    body.extend([0x01, 16, 0, 0]);
-    let clause = body.len();
-    // Flags, try offset and length, handler offset and length, class token.
-    body.extend([0, 0, 1, 0, 4, 5, 0, 1, 0, 0, 0, 0]);
+fn an_exception_region_off_an_instruction_boundary_is_reported_at_its_clause() {
+    // The region starts inside the operand of ldc.i4.
+    let body = small_section_body(&[small_clause(0, (1, 4), (5, 1), 0)]);
     // The parser does not relate clauses to instructions; the editor has to.
     assert!(Method::parse(&body).is_ok());
     assert_eq!(
         failure(MethodEditor::parse(&body)),
-        (ErrorKind::InvalidSectionHeader, None)
+        (ErrorKind::InvalidSectionHeader, Some(FIRST_CLAUSE))
     );
     // The same region moved to cover the whole of ldc.i4 can be edited.
-    body[clause + 2] = 0;
-    body[clause + 4] = 5;
-    assert!(MethodEditor::parse(&body).is_ok());
+    let valid = small_clause(0, (0, 5), (5, 1), 0);
+    assert!(MethodEditor::parse(&small_section_body(std::slice::from_ref(&valid))).is_ok());
+    // Each boundary is checked: the end of the try block, then both ends of the handler.
+    for clause in [
+        small_clause(0, (0, 4), (5, 1), 0),
+        small_clause(0, (0, 5), (4, 2), 0),
+        small_clause(0, (0, 5), (5, 3), 0),
+    ] {
+        assert_eq!(
+            failure(MethodEditor::parse(&small_section_body(&[clause]))),
+            (ErrorKind::InvalidSectionHeader, Some(FIRST_CLAUSE))
+        );
+    }
+    // A later clause is reported at its own offset, twelve bytes on in a small section.
+    let body = small_section_body(&[valid, small_clause(0, (0, 5), (5, 3), 0)]);
+    assert_eq!(
+        failure(MethodEditor::parse(&body)),
+        (ErrorKind::InvalidSectionHeader, Some(FIRST_CLAUSE + 12))
+    );
+}
+
+#[test]
+fn a_malformed_exception_clause_is_reported_at_its_clause() {
+    // A try block and a handler have to cover at least one byte.
+    for clause in [
+        small_clause(0, (0, 0), (5, 1), 0),
+        small_clause(0, (0, 5), (5, 0), 0),
+    ] {
+        assert_eq!(
+            failure(MethodEditor::parse(&small_section_body(&[clause]))),
+            (ErrorKind::InvalidSectionHeader, Some(FIRST_CLAUSE))
+        );
+    }
+    // A filter has to start on an instruction as well; this one starts inside ldc.i4.
+    let filter = small_clause(1, (0, 5), (6, 1), 2);
+    assert_eq!(
+        failure(MethodEditor::parse(&small_section_body(&[filter]))),
+        (ErrorKind::InvalidSectionHeader, Some(FIRST_CLAUSE))
+    );
+    assert!(
+        MethodEditor::parse(&small_section_body(&[small_clause(1, (0, 5), (6, 1), 5)])).is_ok()
+    );
+    // A fat clause whose offset plus length does not fit 32 bits, for either block.
+    let valid = fat_clause(0, (0, 5), (5, 1), 0);
+    assert!(MethodEditor::parse(&fat_section_body(std::slice::from_ref(&valid))).is_ok());
+    for clause in [
+        fat_clause(0, (u32::MAX, 2), (5, 1), 0),
+        fat_clause(0, (0, 5), (u32::MAX - 1, 5), 0),
+    ] {
+        // The second clause of a fat section starts twenty-four bytes after the first.
+        let body = fat_section_body(&[valid.clone(), clause]);
+        assert!(Method::parse(&body).is_ok());
+        assert_eq!(
+            failure(MethodEditor::parse(&body)),
+            (ErrorKind::InvalidSectionHeader, Some(FIRST_CLAUSE + 24))
+        );
+    }
+}
+
+#[test]
+fn a_clause_in_a_later_section_is_reported_at_its_own_offset() {
+    // A small section that promises another one, which holds the clause that is wrong.
+    let mut body = fat_body(true, &REGION_CODE);
+    body.extend([0x81, 16, 0, 0]);
+    body.extend(small_clause(0, (0, 5), (5, 1), 0));
+    let second = body.len();
+    assert_eq!(second, FIRST_CLAUSE + 12);
+    body.extend([0x41, 28, 0, 0]);
+    body.extend(fat_clause(0, (0, 5), (5, 3), 0));
+    assert_eq!(Method::parse(&body).unwrap().sections.len(), 2);
+    assert_eq!(
+        failure(MethodEditor::parse(&body)),
+        (ErrorKind::InvalidSectionHeader, Some(second + 4))
+    );
+}
+
+#[test]
+fn a_split_prefix_group_is_reported_at_the_prefix() {
+    // volatile. without the instruction it qualifies, behind a tiny header.
+    assert_eq!(
+        failure(MethodEditor::parse(&[0x0a, 0xfe, 0x13])),
+        (ErrorKind::InvalidCil, Some(1))
+    );
+    // br.s over the prefix; volatile. ldsfld; pop; ret. The branch lands between the
+    // prefix and its instruction, and the prefix is what is reported.
+    let code = [0x2b, 0x02, 0xfe, 0x13, 0x7e, 1, 0, 0, 4, 0x26, 0x2a];
+    let mut body = vec![(code.len() as u8) << 2 | 2];
+    body.extend(code);
+    assert!(Method::parse(&body).is_ok());
+    assert_eq!(
+        failure(MethodEditor::parse(&body)),
+        (ErrorKind::InvalidCil, Some(3))
+    );
+    // A switch target between the two, behind a fat header: ldc.i4.0; switch; then the group.
+    let code = [
+        0x16, 0x45, 1, 0, 0, 0, 2, 0, 0, 0, 0xfe, 0x13, 0x7e, 1, 0, 0, 4, 0x26, 0x2a,
+    ];
+    assert_eq!(
+        failure(MethodEditor::parse(&fat_body(false, &code))),
+        (ErrorKind::InvalidCil, Some(12 + 10))
+    );
+    // An exception region that starts between them.
+    let code = [0xfe, 0x13, 0x7e, 1, 0, 0, 4, 0x26, 0x2a];
+    let mut body = fat_body(true, &code);
+    body.extend([0x01, 16, 0, 0]);
+    body.extend(small_clause(0, (2, 5), (7, 1), 0));
+    assert_eq!(
+        failure(MethodEditor::parse(&body)),
+        (ErrorKind::InvalidCil, Some(12))
+    );
+    // br.s over unaligned. 1 and volatile. to the ldsfld they qualify. Of two prefixes in
+    // a row, the one just before the target is reported.
+    let code = [
+        0x2b, 0x05, 0xfe, 0x12, 1, 0xfe, 0x13, 0x7e, 1, 0, 0, 4, 0x26, 0x2a,
+    ];
+    let mut body = vec![(code.len() as u8) << 2 | 2];
+    body.extend(code);
+    assert_eq!(
+        failure(MethodEditor::parse(&body)),
+        (ErrorKind::InvalidCil, Some(6))
+    );
+}
+
+/// A small deterministic generator, so the sweep below needs no dependency.
+fn next(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+#[test]
+fn every_editor_parse_failure_but_a_malformed_header_has_a_position_in_the_input() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/managed");
+    let manifest = include_str!("fixtures/managed/manifest.txt");
+    let mut state = 0x9e37_79b9_7f4a_7c15;
+    // Miri interprets every parse, so it gets a sample of the sweep.
+    let rounds = if cfg!(miri) { 20 } else { 400 };
+    let (mut failures, mut kinds) = (0, std::collections::HashSet::new());
+    for line in manifest.lines().filter(|line| !line.starts_with('#')) {
+        let name = line.split_whitespace().next().unwrap();
+        let original = std::fs::read(directory.join(format!("{name}.bin"))).unwrap();
+        for _ in 0..rounds {
+            // Corrupt one to three bytes, and sometimes cut the body short.
+            let mut body = original.clone();
+            for _ in 0..1 + next(&mut state) % 3 {
+                let index = next(&mut state) as usize % body.len();
+                body[index] = next(&mut state) as u8;
+            }
+            if next(&mut state).is_multiple_of(8) {
+                body.truncate(next(&mut state) as usize % body.len());
+            }
+            let Err(error) = MethodEditor::parse(&body) else {
+                continue;
+            };
+            failures += 1;
+            kinds.insert(error.kind());
+            if error.kind() == ErrorKind::InvalidMethodHeader {
+                assert_eq!(error.offset(), None, "{name}: {error}");
+            } else {
+                let offset = error.offset();
+                assert!(
+                    offset.is_some_and(|offset| offset <= body.len()),
+                    "{name}: {error} for {body:02x?}"
+                );
+            }
+        }
+    }
+    // The sweep is only evidence if it reaches the failures it is about.
+    assert!(
+        failures > rounds,
+        "{failures} corrupted bodies failed to parse"
+    );
+    for kind in [
+        ErrorKind::InvalidCil,
+        ErrorKind::InvalidCilOpcode,
+        ErrorKind::InvalidSectionHeader,
+    ] {
+        assert!(
+            kinds.contains(&kind),
+            "no corrupted body failed with {kind}"
+        );
+    }
 }
 
 #[test]

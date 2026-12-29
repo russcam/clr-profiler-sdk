@@ -93,15 +93,33 @@ impl Error {
     /// Where the failure was found, when it belongs to a position in the input.
     ///
     /// The offset counts bytes from the start of the slice passed to the function that
-    /// returned the error. For a method body it is the first byte of the instruction or
-    /// extra section that could not be decoded, or of the instruction that failed
-    /// validation; for a signature it is where decoding stopped, at or just after the
-    /// element that could not be decoded.
+    /// returned the error. For a method body it is the first byte of:
+    ///
+    /// - the instruction or extra section that could not be decoded;
+    /// - the instruction that failed validation, such as a branch whose target is not an
+    ///   instruction;
+    /// - the exception clause that is malformed, or whose try block, handler or filter does
+    ///   not start and end on an instruction;
+    /// - the prefix that is separated from the instruction it qualifies, because a branch,
+    ///   a switch or an exception region lands between them or the body ends after it.
+    ///
+    /// For a signature it is where decoding stopped, at or just after the element that
+    /// could not be decoded.
     ///
     /// Failures without a position return `None`: a malformed method header, an edit that
     /// names an unknown label, a size that cannot be encoded. So do the functions that
     /// decode one element from the start of a slice, such as
     /// [`Instruction::parse`](crate::Instruction::parse), where the element is the input.
+    ///
+    /// # Examples
+    /// ```
+    /// use clr_profiler_il::{ErrorKind, MethodEditor};
+    ///
+    /// // A tiny header for two bytes of code: volatile., with nothing for it to qualify.
+    /// let error = MethodEditor::parse(&[0x0a, 0xfe, 0x13]).unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::InvalidCil);
+    /// assert_eq!(error.offset(), Some(1));
+    /// ```
     pub const fn offset(&self) -> Option<usize> {
         self.offset
     }

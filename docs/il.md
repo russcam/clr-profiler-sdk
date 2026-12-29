@@ -43,7 +43,10 @@ Methods, headers, sections and signatures compare structurally in the same way.
 
 The parsers and the editor return `Error`, which has a `kind()` and an `offset()`.
 The offset counts bytes from the start of the input: it is the first byte of the instruction or section that could not be decoded, or of the instruction the editor rejected, such as a branch whose target is not an instruction.
-Failures without a position, such as a malformed header or an edit that names an unknown label, report no offset.
+An exception clause that is malformed, or whose try block, handler or filter does not start and end on an instruction, is reported at the first byte of that clause.
+A prefix separated from the instruction it qualifies, because a branch, a switch or an exception region lands between them or the body ends after it, is reported at the first byte of the prefix.
+When `MethodEditor::parse` fails, only a malformed header is left without a position.
+An edit that names an unknown label, or a size that cannot be encoded, reports no offset because it does not belong to a position in the input.
 `ErrorKind` is `#[non_exhaustive]`, so match it with a wildcard arm.
 The message says both the kind and the offset, as in `unknown or unsupported opcode at byte offset 12`.
 

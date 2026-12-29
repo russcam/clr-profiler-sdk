@@ -204,7 +204,7 @@ pub struct SmallSectionClause {
     pub class_token_or_filter_offset: u32,
 }
 impl SmallSectionClause {
-    const LENGTH: usize = 12;
+    pub(crate) const LENGTH: usize = 12;
     /// Decode section data at the start of `il`, rejecting truncation and unsupported flags.
     /// Offsets are retained as numbers; this does not check their instruction boundaries.
     pub fn parse(il: &[u8]) -> Result<Self, Error> {
