@@ -358,7 +358,9 @@ mod tests {
             fake.kind.store(kind, Ordering::Relaxed);
             let (status, given) = fake.create;
             *handle = if given {
-                *fake.slot.get() = object as *mut c_void;
+                // The slot holds the address of the object as the runtime does, and
+                // nothing reads through it.
+                *fake.slot.get() = ptr::without_provenance_mut(object);
                 fake.slot.get()
             } else {
                 ptr::null_mut()
@@ -384,7 +386,7 @@ mod tests {
         unsafe {
             assert_eq!(handle, fake(this).slot.get());
             assert!(!own_notification());
-            *object = *handle as usize;
+            *object = (*handle).addr();
         }
         0
     }
