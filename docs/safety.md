@@ -192,6 +192,12 @@ The API does not add a module lease or a COM Send/Sync implementation.
 Diagnostic limits/failures preserve token numbers with annotations.
 Method addresses are ignored; branches and EH ranges use numeric code offsets only.
 
+`ModuleMetadata::standalone_signature` reads the blob of a StandAloneSig token, such as the local signature that a method body names.
+It checks the table and the row of the token before the call, enters the operation gate, and calls `IMetaDataImport::GetSigFromToken`, which [takes the metadata read lock](https://github.com/dotnet/runtime/blob/db819c2bdb5aa4c2efc4de8d935de245dd100e36/src/coreclr/md/compiler/import.cpp#L1818-L1838), reads one row and returns a pointer into the blob heap.
+The blob is copied while the guard is held, and the copy is what the caller gets, so nothing that is returned points into the module.
+The call loads no type, runs no managed code and calls nothing of the profiler's, and no user closure runs under the guard.
+Like the other metadata reads, it must not be made while holding a lock that another callback needs.
+
 Parsers check lengths, switch counts, section sizes and signature recursion.
 The label editor relocates branches, switches and EH boundaries and rejects split prefix groups.
 Syntactic validity is distinct from executable/verifiable IL: arbitrary installation is unsafe, with signature, token and exception semantics owned by the caller.
