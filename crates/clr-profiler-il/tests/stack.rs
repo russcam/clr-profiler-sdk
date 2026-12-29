@@ -330,6 +330,10 @@ fn a_probe_uses_and_leaves_only_its_own_values() {
     assert_eq!(editor.emit().unwrap(), unchanged);
     assert_eq!(editor.labels().count(), 5);
     // A header cannot state more than 65,535 values, and neither can a probe.
+    if cfg!(miri) {
+        // Miri takes minutes to interpret a probe of that many instructions.
+        return;
+    }
     let full = Probe::builder()
         .instructions(vec![Instruction::ldnull(); usize::from(u16::MAX)])
         .unwrap();
@@ -568,8 +572,10 @@ fn an_edit_that_would_pass_the_largest_bound_is_rejected_whole() {
         failure(editor.insert_before(labels[0], [Instruction::nop(), Instruction::ldnull()])),
         overflow
     );
+    // Miri takes minutes to interpret the larger insertion.
+    let many = if cfg!(miri) { 4 } else { 40_000 };
     assert_eq!(
-        failure(editor.insert_after(labels[0], vec![Instruction::dup(); 40_000])),
+        failure(editor.insert_after(labels[0], vec![Instruction::dup(); many])),
         overflow
     );
     assert_eq!(

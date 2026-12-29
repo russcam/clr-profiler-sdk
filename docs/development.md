@@ -178,7 +178,7 @@ cargo install cargo-audit --locked
 - `cargo xtask safety` runs cargo-audit, Miri on the IL and COM ownership tests, Miri on the SDK unit tests, and a fuzz campaign.
   `--skip-fuzz` leaves out the campaign, which is how CI runs the task.
   The IL tests read the checked-in method-body fixtures, so that Miri run disables host isolation.
-  The IL crate has no unsafe code, and Miri takes seconds to interpret each emitted body, so the relocation sweeps are sampled or ignored under Miri and run in full by `cargo test`.
+  The IL crate has no unsafe code, and Miri takes seconds to interpret each emitted body, so the relocation sweeps and the largest stack bounds are sampled or ignored under Miri and run in full by `cargo test`.
   The SDK's panic-containment tests intentionally leak quarantined panic payloads, so that Miri run ignores leaks while keeping strict provenance checks.
   The Miri runs take a few minutes in total.
 
