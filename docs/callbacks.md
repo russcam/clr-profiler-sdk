@@ -79,7 +79,8 @@ A provider need not exist yet; the session gets its events from when it is creat
 The session is started in `initialize`, for the reason that a provider is created there, and runs until the process exits unless it is stopped.
 
 The runtime calls `Profiler::event_pipe_event_delivered` for each event, on the thread that writes the event and before the write returns.
-The `EventPipeEventDelivered` value borrows what the event carries: the provider, the number and version of the event, its description, its values, its activities, the thread that it is about and the stack of the writer.
+The `EventPipeEventDelivered` value borrows what the event carries: the provider, the number and version of the event, its description, its values, its activities, the thread that it is about and a stack, if the writer gave one.
+The runtime does not walk the stack of the writing thread for the session of a profiler, as it does for a session that keeps a buffer: the stack is empty unless the writer supplies one, which only the runtime's sample profiler does.
 `payload()` gives an `EventPayload`, a cursor that reads the values in the layout of the table above and checks every read against the bytes that are left; `description()` gives one over the description, which starts with the number and the name of the event.
 The reader of an event has to know its fields: nothing in the values says what they are.
 

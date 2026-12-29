@@ -123,8 +123,10 @@ pub struct EventPipeEventDelivered<'a> {
     /// The callback runs on the thread that writes the event, which is often but not
     /// always this one.
     pub thread: ThreadId,
-    /// The instruction pointers of the stack of the writer, innermost first, if the
-    /// event asks for a stack and the runtime gives one to a session of a profiler.
+    /// The instruction pointers of a stack, innermost first, if the writer of the
+    /// event gave one with it. The runtime walks the stack of the writing thread for
+    /// the sessions that keep a buffer and not for the session of a profiler, so this
+    /// is empty for every event but the samples of the runtime's sample profiler.
     pub stack: &'a [usize],
 }
 
