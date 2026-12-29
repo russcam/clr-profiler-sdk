@@ -561,7 +561,9 @@ struct Loading {
     detaches: std::sync::Mutex<Vec<u32>>,
     /// The hooks and the function mapper that it was given last.
     hooks: std::sync::Mutex<Option<Hooks>>,
-    mapper: std::sync::Mutex<Option<(sys::FunctionIDMapper2, usize)>>,
+    mapper: std::sync::Mutex<Option<sys::FunctionIDMapper2>>,
+    /// What the mapper is to be called with: a pointer, so that it stays one.
+    mapper_data: std::sync::atomic::AtomicPtr<c_void>,
     /// What it answers the next requests to set hooks with, before it accepts.
     refusals: std::sync::Mutex<Vec<i32>>,
 }
@@ -618,7 +620,8 @@ unsafe extern "system" fn set_mapper(
 ) -> i32 {
     // SAFETY: the test keeps the fake alive while a reference to it exists.
     let fake: &Loading = unsafe { crate::runtime::fake::fake(this) };
-    *fake.mapper.lock().unwrap() = mapper.map(|mapper| (mapper, data as usize));
+    *fake.mapper.lock().unwrap() = mapper;
+    fake.mapper_data.store(data.cast_mut(), Ordering::Release);
     0
 }
 
@@ -699,6 +702,7 @@ impl Loading {
             detaches: std::sync::Mutex::default(),
             hooks: std::sync::Mutex::default(),
             mapper: std::sync::Mutex::default(),
+            mapper_data: std::sync::atomic::AtomicPtr::default(),
             refusals: std::sync::Mutex::default(),
         })
     }
@@ -1037,14 +1041,14 @@ fn compiled_code_reaches_the_profiler_through_the_hooks_that_it_set() {
         let (enter, leave, tail_call) = fake.hooks.lock().unwrap().unwrap();
         let (enter, tail_call) = (enter.unwrap(), tail_call.unwrap());
         assert!(leave.is_none());
-        let (mapper, data) = fake.mapper.lock().unwrap().unwrap();
-        assert_eq!(data, object as usize);
+        let mapper = fake.mapper.lock().unwrap().unwrap();
+        let data = fake.mapper_data.load(Ordering::Acquire).cast_const();
+        assert_eq!(data, object.cast_const().cast());
         assert_eq!(HOOKED.load(Ordering::Acquire), object.cast());
         let user = (*object).user.get().unwrap();
 
         // The mapper answers for each function that the runtime compiles: whether it
         // calls the hooks, and with what. An error and a panic leave it alone.
-        let data = data as *const c_void;
         let map = |function: usize| {
             let mut hook = -1;
             let value = mapper(function, data, &mut hook);
@@ -1158,9 +1162,10 @@ fn hooks_that_the_runtime_refuses_leave_nothing_behind() {
         assert_eq!(HOOKED.load(Ordering::Acquire), object.cast());
         // The default mapper hooks every function with its own identifier, and the
         // default hooks do nothing.
-        let (mapper, data) = fake.mapper.lock().unwrap().unwrap();
+        let mapper = fake.mapper.lock().unwrap().unwrap();
+        let data = fake.mapper_data.load(Ordering::Acquire).cast_const();
         let mut hook = 0;
-        assert_eq!(mapper(21, data as *const c_void, &mut hook), 21);
+        assert_eq!(mapper(21, data, &mut hook), 21);
         assert_eq!(hook, 1);
         enter.unwrap()(sys::FunctionIDOrClientID { clientID: 21 }, 0);
         assert_eq!(object_release::<Refused>(this.cast()), 0);
