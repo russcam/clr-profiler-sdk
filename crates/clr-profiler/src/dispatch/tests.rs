@@ -353,34 +353,32 @@ impl Profiler for EventPipeReports {
 }
 
 /// A profiling interface that no test calls, for the runtime of a callback context.
-fn uncalled_runtime() -> (Box<crate::runtime::fake::Object>, Runtime) {
+fn uncalled_fake() -> Box<crate::runtime::fake::Object> {
     use crate::runtime::fake;
     static TABLE: OnceLock<Box<fake::Table>> = OnceLock::new();
     // SAFETY: no function is written to the table.
     let table = TABLE.get_or_init(|| unsafe { fake::table(|_| {}) });
-    let object = Box::new(fake::Object::new(table));
-    // SAFETY: the object is its own fake, and the caller keeps it for as long as the
-    // runtime.
-    let runtime = unsafe { crate::runtime::fake::Object::runtime(&*object, true) };
-    (object, runtime)
+    Box::new(fake::Object::new(table))
 }
 
-/// An object that `Initialize` has given a profiler and a runtime, with the fake that
-/// the runtime refers to.
-fn event_pipe_object() -> (
-    *mut Object<EventPipeReports>,
-    Box<crate::runtime::fake::Object>,
-) {
-    let (fake, runtime) = uncalled_runtime();
+/// An object that `Initialize` has given a profiler and a runtime that refers to `fake`.
+///
+/// The fake stays where the test has it. The runtime holds pointers to it, and moving
+/// the box that owns it would end what those pointers may do.
+fn event_pipe_object(fake: &crate::runtime::fake::Object) -> *mut Object<EventPipeReports> {
+    // SAFETY: the object is its own fake, and the test keeps it until it has released
+    // the object that holds the runtime.
+    let runtime = unsafe { crate::runtime::fake::Object::runtime(fake, true) };
     let object = initialized(EventPipeReports::default());
     assert!(object.runtime.set(runtime).is_ok());
-    (Box::into_raw(object), fake)
+    Box::into_raw(object)
 }
 
 #[test]
 fn an_event_reaches_the_profiler_as_the_runtime_delivers_it() {
     let _serial = TEST_LOCK.lock().unwrap();
-    let (object, _fake) = event_pipe_object();
+    let fake = uncalled_fake();
+    let object = event_pipe_object(&fake);
     let this = NonNull::new(object.cast()).unwrap();
     let table = &Object::<EventPipeReports>::ICORPROFILERCALLBACK10;
     let activity = parse_guid("176FBED1-A55C-4796-98CA-A9DA0EF883E7");
@@ -496,7 +494,8 @@ fn an_event_reaches_the_profiler_as_the_runtime_delivers_it() {
 #[test]
 fn a_profiler_is_not_told_about_the_providers_and_events_that_the_sdk_makes_for_it() {
     let _serial = TEST_LOCK.lock().unwrap();
-    let (object, _fake) = event_pipe_object();
+    let fake = uncalled_fake();
+    let object = event_pipe_object(&fake);
     let this = NonNull::new(object.cast()).unwrap();
     let table = &Object::<EventPipeReports>::ICORPROFILERCALLBACK10;
     let counts = || {
