@@ -361,7 +361,8 @@ impl Instruction {
     /// Return the table's push count, treating signature-dependent pushes as one.
     /// This does not subtract popped values or compute a method's maximum stack depth.
     pub fn stack_size(&self) -> usize {
-        self.opcode.stack_behavior_push.size()
+        // A call pushes its result or nothing.
+        self.opcode.stack_behavior_push.size().unwrap_or(1)
     }
 
     /// Return the encoded length in bytes, including opcode and operand.
