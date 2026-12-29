@@ -71,6 +71,14 @@
     "SDK_HOOKS function=EnterLeaveWork.Wide enter=1000 leave=1000 tail_call=0",
     "SDK_SHUTDOWN hooked=11 skipped=[1-9]\\d* compiled_again=\\d+ stray=0"
   ],
+  "cpu-sampling-profiler": [
+    "CPU_SAMPLING_FIXTURE spin_ms=[1-9]\\d* asked_ms=1200 checksum_ok=True",
+    "SDK_CPU_TOP function=CpuSamplingWork.Spin own=[1-9]\\d*",
+    "SDK_CPU_SAMPLES function=CpuSamplingWork.Drive own=\\d+ total=[1-9]\\d* waiting=\\d+",
+    "SDK_CPU_SAMPLES function=CpuSamplingWork.Idle own=\\d+ total=[1-9]\\d* waiting=[1-9]\\d*",
+    "SDK_CPU_SAMPLES function=CpuSamplingWork.Spin own=[1-9]\\d* total=[1-9]\\d* waiting=\\d+",
+    "SDK_SHUTDOWN samples=[1-9]\\d* managed=[1-9]\\d* external=[1-9]\\d* frames=[1-9]\\d* unresolved=\\d+ threads=[1-9]\\d* deliverers=1 suspended=[1-9]\\d* running=0 functions=[1-9]\\d* passed_over=\\d+ errors=0"
+  ],
   "gc-profiler": [
     "SDK_GC generations=",
     "collections=[1-9]\\d*"

@@ -250,6 +250,7 @@ impl Config {
                 "entry-exit-profiler" => &["hook-only", "no-hook"],
                 "handle-profiler" | "eventpipe-profiler" => &["unprofiled"],
                 "enter-leave-profiler" => &["fast", "unprofiled"],
+                "cpu-sampling-profiler" => &["unprofiled"],
                 "allocation-sampling-profiler" => &["ticks"],
                 ATTACHED => &["unattached", "refused"],
                 "assembly-loader-profiler" => {

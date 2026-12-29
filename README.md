@@ -141,6 +141,7 @@ Running the examples requires a .NET SDK that can build `net10.0` projects.
 | [allocation](examples/allocation-profiler/src/lib.rs) | Lock-free allocation counts and sizes |
 | [handles](examples/handle-profiler/src/lib.rs) | Weak, strong and pinned object handles, read again in a later callback and destroyed from a profiler thread |
 | [allocation sampling](examples/allocation-sampling-profiler/src/lib.rs) | The bytes that each type allocates, estimated from the allocation samples of the runtime at a cost that does not grow with the number of objects |
+| [CPU sampling](examples/cpu-sampling-profiler/src/lib.rs) | Where the threads spend their time, from the stacks that the runtime's own sampler takes about once a millisecond, with the function of each frame looked up while the runtime is suspended |
 | [enter-leave](examples/enter-leave-profiler/src/lib.rs) | Enter, leave and tail-call hooks for the functions that a function mapper selects, counted without a lookup, through the runtime's helper or on its fast path |
 | [attach](examples/attach-profiler/src/lib.rs) | Loading into a process that is already running, with the data of the request, the events that the runtime allows after attach and an allocation sampling session; then detaching, and attaching again |
 | [EventPipe](examples/eventpipe-profiler/src/lib.rs) | An EventPipe session on an event source of the application, and events of the profiler's own provider for `dotnet-trace` and other readers |

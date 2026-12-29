@@ -24,6 +24,7 @@ pub(crate) fn covers(profiler: &str) -> bool {
             | "allocation-sampling-profiler"
             | "attach-profiler"
             | "enter-leave-profiler"
+            | "cpu-sampling-profiler"
     )
 }
 
@@ -64,6 +65,8 @@ pub(crate) fn verify(profiler: &str, mode: &str, output: &str) -> Check {
         ("enter-leave-profiler", "success") => enter_leave(output, Some("with-info")),
         ("enter-leave-profiler", "fast") => enter_leave(output, Some("fast")),
         ("enter-leave-profiler", "unprofiled") => enter_leave(output, None),
+        ("cpu-sampling-profiler", "success") => cpu_sampling(output, true),
+        ("cpu-sampling-profiler", "unprofiled") => cpu_sampling(output, false),
         _ => Err(format!("no {mode:?} oracle for {profiler}")),
     }
 }
@@ -1371,6 +1374,108 @@ fn allocation_sampling(output: &str, ticks: bool) -> Check {
     ensure(counted == randomized + ticked, || {
         format!("the samples by type do not add up to {total:?}")
     })
+}
+
+/// Thread samples: the fixture says how long one thread spent the processor in one
+/// function while another waited, and the profiler says what the samples of the
+/// runtime found.
+///
+/// The number of samples depends on the machine, so the bounds on it are loose. What
+/// the samples say does not: the function that spends the processor is the one that
+/// the most samples find a thread running in, its caller is in every one of those
+/// stacks, and the thread that waits is found waiting.
+fn cpu_sampling(output: &str, profiled: bool) -> Check {
+    let line = |prefix: &str| -> Check<&str> {
+        let mut found = output.lines().filter(|line| line.starts_with(prefix));
+        match (found.next(), found.next()) {
+            (Some(line), None) => Ok(line),
+            _ => Err(format!("expected exactly one {prefix} line")),
+        }
+    };
+    let number = |line: &str, name: &str| -> Check<u64> {
+        match counts(line, name, ',')?[..] {
+            [count] => Ok(count),
+            _ => Err(format!("{name} of {line:?} is not one count")),
+        }
+    };
+    let fixture = line("CPU_SAMPLING_FIXTURE ")?;
+    let (spun, asked) = (number(fixture, "spin_ms")?, number(fixture, "asked_ms")?);
+    ensure(
+        asked > 0 && spun >= asked && fixture.ends_with(" checksum_ok=True"),
+        || format!("the fixture did not spin for the time that it was asked to: {fixture:?}"),
+    )?;
+    if !profiled {
+        return absent(output, "SDK_");
+    }
+    present(output, "SDK_INITIALIZED")?;
+    present(output, "event_pipe=true")?;
+
+    let function = |name: &str| -> Check<(u64, u64, u64)> {
+        let samples = line(&format!("SDK_CPU_SAMPLES function=CpuSamplingWork.{name} "))?;
+        let (own, total, waiting) = (
+            number(samples, "own")?,
+            number(samples, "total")?,
+            number(samples, "waiting")?,
+        );
+        ensure(own <= total && waiting <= total, || {
+            format!("{samples:?} counts a sample more than once")
+        })?;
+        Ok((own, total, waiting))
+    };
+    let (spin, spin_total, _) = function("Spin")?;
+    let (drive, drive_total, _) = function("Drive")?;
+    let (idle, idle_total, idle_waiting) = function("Idle")?;
+
+    // The runtime sleeps for a millisecond between two rounds of samples, so there is
+    // at most one round for each millisecond, and a machine that is busy takes fewer.
+    ensure(spin >= 50 && spin <= spun * 2, || {
+        format!("{spin} samples do not show {spun} ms in the function that spins")
+    })?;
+    let top = line("SDK_CPU_TOP ")?;
+    ensure(
+        top == format!("SDK_CPU_TOP function=CpuSamplingWork.Spin own={spin}"),
+        || format!("the function that spins is not where the processor went: {top:?}"),
+    )?;
+    // The caller is in the stack of every sample that the function that spins is in,
+    // and is itself where the thread is for an instant at most.
+    ensure(
+        drive_total >= spin_total && spin_total >= spin && drive * 20 <= spin,
+        || {
+            format!(
+                "the caller of the function that spins is not in its stacks: {drive_total} of {spin_total}"
+            )
+        },
+    )?;
+    // The thread that waits is sampled as often as the one that runs, is found
+    // outside managed code, and takes none of the processor.
+    ensure(
+        idle_total >= 50 && idle_waiting * 10 >= idle_total * 9 && idle * 20 <= spin,
+        || format!("the thread that waits was not found waiting: {idle_waiting} of {idle_total}"),
+    )?;
+
+    let total = line("SDK_SHUTDOWN ")?;
+    let count = |name: &str| number(total, name);
+    let (samples, frames) = (count("samples")?, count("frames")?);
+    ensure(
+        count("errors")? == 0
+            && count("threads")? >= 2
+            && count("managed")? + count("external")? <= samples
+            && samples >= spin_total + idle_total,
+        || format!("{total:?} is not the samples of two threads"),
+    )?;
+    // Every sample is delivered by the one sampling thread of the runtime, while the
+    // runtime says that it is suspended.
+    ensure(
+        count("deliverers")? == 1 && count("suspended")? == samples && count("running")? == 0,
+        || format!("{total:?} has samples from outside a suspension of the sampling thread"),
+    )?;
+    // A stack has at least one frame and at most the 100 that the runtime keeps, and
+    // its frames are in functions. A stack that is read past its end is mostly words
+    // that are in no function.
+    ensure(
+        frames >= samples && frames <= samples * 100 && count("unresolved")? * 2 <= frames,
+        || format!("{total:?} has stacks that are not made of frames"),
+    )
 }
 
 /// Branch coverage: the profiler says which instructions it gave edge probes and how it
@@ -3207,6 +3312,118 @@ SDK_SHUTDOWN randomized=0 ticks=1908 passed_over=597 errors=0
             assert!(success.contains(from), "{from:?} is not in the log");
             let error = verify(
                 "allocation-sampling-profiler",
+                "success",
+                &success.replace(from, to),
+            )
+            .unwrap_err();
+            assert!(error.contains(needle), "{from:?} to {to:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn cpu_sampling_finds_the_function_that_spends_the_processor() {
+        let success = "\
+SDK_INITIALIZED runtime=10.0.16 event_pipe=true
+CPU_SAMPLING_FIXTURE spin_ms=1200 asked_ms=1200 checksum_ok=True
+SDK_CPU_TOP function=CpuSamplingWork.Spin own=781
+SDK_CPU_SAMPLES function=CpuSamplingWork.Drive own=0 total=783 waiting=2
+SDK_CPU_SAMPLES function=CpuSamplingWork.Idle own=0 total=784 waiting=784
+SDK_CPU_SAMPLES function=CpuSamplingWork.Spin own=781 total=783 waiting=2
+SDK_SHUTDOWN samples=1756 managed=814 external=942 frames=7162 unresolved=202 threads=2 deliverers=1 suspended=1756 running=0 functions=182 passed_over=1 errors=0
+";
+        verify("cpu-sampling-profiler", "success", success).unwrap();
+        let unprofiled = "CPU_SAMPLING_FIXTURE spin_ms=1201 asked_ms=1200 checksum_ok=True\n";
+        verify("cpu-sampling-profiler", "unprofiled", unprofiled).unwrap();
+        let error = verify("cpu-sampling-profiler", "unprofiled", success).unwrap_err();
+        assert!(error.contains("SDK_"), "{error}");
+        let error = verify("cpu-sampling-profiler", "success", unprofiled).unwrap_err();
+        assert!(error.contains("SDK_INITIALIZED"), "{error}");
+
+        for (from, to, needle) in [
+            ("spin_ms=1200", "spin_ms=1100", "did not spin"),
+            ("checksum_ok=True", "checksum_ok=False", "did not spin"),
+            // Too few samples to say anything, and more than the runtime can take.
+            (
+                "Spin own=781\nSDK_CPU_SAMPLES",
+                "Spin own=49\nSDK_CPU_SAMPLES",
+                "not where the processor went",
+            ),
+            (
+                "Spin own=781 total=783",
+                "Spin own=49 total=783",
+                "do not show",
+            ),
+            (
+                "Spin own=781 total=783",
+                "Spin own=2401 total=2783",
+                "do not show",
+            ),
+            // Another function has more samples of its own.
+            (
+                "TOP function=CpuSamplingWork.Spin own=781",
+                "TOP function=unnamed own=900",
+                "not where the processor went",
+            ),
+            // A stack of the function that spins without its caller.
+            (
+                "Drive own=0 total=783",
+                "Drive own=0 total=782",
+                "not in its stacks",
+            ),
+            (
+                "Drive own=0 total=783",
+                "Drive own=40 total=783",
+                "not in its stacks",
+            ),
+            // A thread that waits and is found running, or not found.
+            (
+                "Idle own=0 total=784 waiting=784",
+                "Idle own=0 total=784 waiting=700",
+                "not found waiting",
+            ),
+            (
+                "Idle own=0 total=784 waiting=784",
+                "Idle own=40 total=784 waiting=744",
+                "not found waiting",
+            ),
+            (
+                "Idle own=0 total=784 waiting=784",
+                "Idle own=0 total=49 waiting=49",
+                "not found waiting",
+            ),
+            ("waiting=784", "waiting=785", "more than once"),
+            ("threads=2", "threads=1", "not the samples of two threads"),
+            ("errors=0", "errors=1", "not the samples of two threads"),
+            (
+                "samples=1756",
+                "samples=1566",
+                "not the samples of two threads",
+            ),
+            // A sample from another thread, or from outside a suspension.
+            ("deliverers=1", "deliverers=2", "outside a suspension"),
+            (
+                "suspended=1756 running=0",
+                "suspended=1755 running=1",
+                "outside a suspension",
+            ),
+            // Stacks that were read past their end: eight times as long, and mostly
+            // words that are in no function.
+            (
+                "frames=7162 unresolved=202",
+                "frames=57296 unresolved=50336",
+                "not made of frames",
+            ),
+            ("frames=7162", "frames=1755", "not made of frames"),
+            ("frames=7162", "frames=175601", "not made of frames"),
+            (
+                "SDK_CPU_TOP function",
+                "SDK_CPU_TOPS function",
+                "exactly one SDK_CPU_TOP",
+            ),
+        ] {
+            assert!(success.contains(from), "{from:?} is not in the log");
+            let error = verify(
+                "cpu-sampling-profiler",
                 "success",
                 &success.replace(from, to),
             )

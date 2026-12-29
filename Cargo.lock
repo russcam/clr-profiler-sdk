@@ -207,6 +207,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpu-sampling-profiler"
+version = "0.1.0"
+dependencies = [
+ "clr-profiler",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

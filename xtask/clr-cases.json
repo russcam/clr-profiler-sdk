@@ -146,6 +146,20 @@
     ]
   ],
   [
+    "cpu_sampling_profiler",
+    "CpuSamplingFixture",
+    [],
+    [
+      "SDK_INITIALIZED runtime=\\S+ event_pipe=true",
+      "CPU_SAMPLING_FIXTURE spin_ms=[1-9]\\d* asked_ms=1200 checksum_ok=True",
+      "SDK_CPU_TOP function=CpuSamplingWork.Spin own=[1-9]\\d*",
+      "SDK_CPU_SAMPLES function=CpuSamplingWork.Drive own=\\d+ total=[1-9]\\d* waiting=\\d+",
+      "SDK_CPU_SAMPLES function=CpuSamplingWork.Idle own=\\d+ total=[1-9]\\d* waiting=[1-9]\\d*",
+      "SDK_CPU_SAMPLES function=CpuSamplingWork.Spin own=[1-9]\\d* total=[1-9]\\d* waiting=\\d+",
+      "SDK_SHUTDOWN samples=[1-9]\\d* managed=[1-9]\\d* external=[1-9]\\d* frames=[1-9]\\d* unresolved=\\d+ threads=[1-9]\\d* deliverers=1 suspended=[1-9]\\d* running=0 functions=[1-9]\\d* passed_over=\\d+ errors=0"
+    ]
+  ],
+  [
     "gc_profiler",
     "RuntimeFixture",
     [],
